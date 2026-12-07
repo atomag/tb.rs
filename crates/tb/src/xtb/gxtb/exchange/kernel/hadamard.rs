@@ -27,53 +27,56 @@ pub struct GxtbKfockHadamardScaleViews<'a> {
     pub onsite_ri_tensor: ArrayView4<'a, Real>,
 }
 
-/// Table-backed cluster-1 scale fields with unresolved shell-pair scale input.
-///
-/// The reviewed `get_kfock` cluster-1 calls read BO, onsite-FX, and onsite-RI
-/// scales from the primary exchange object as `iVar43 + 0x350`,
-/// `iVar43 + 0x1a0`, and `iVar43 + 0x290`. The onsite slots have table-backed
-/// Rust builders. The molecular BO matrix uses the finite `get_gbocorr_0d`
-/// table wrapper; bulk Gamma uses the captured zero `get_gbocorr_3d` branch.
-/// For the BO correction scale descriptor, x64 stores that descriptor
-/// at `+0x350`, while ARM64 stores the same source-level role at `+0x310`.
-/// The shell-pair scale is passed as visible arg4 `iStack_d0 + 0x140` and
-/// remains explicit because that descriptor is current workspace state, while
-/// visible arg1 `iVar47 + 0x4c` is only the shell extent descriptor for
-/// `fcn.08031839`.
+/// Table-backed cluster-1 scale field: the molecular or bulk bond-order damping
+/// matrix (x64 slot `0x350`, ARM64 `0x310`). The molecular matrix uses the
+/// finite `get_gbocorr_0d` table wrapper; bulk Gamma uses the captured zero
+/// `get_gbocorr_3d` branch. The onsite-FX and onsite-RI tensors of slots
+/// `0x1a0` and `0x290` are built on demand by the audit code from
+/// `gxtb_fock_onsite_fx_scaling_tensor_from_tables` and
+/// `gxtb_fock_onsite_ri_scaling_tensor_from_tables`; production reads neither.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockLocalCorrectionScales {
     pub atom_bond_order_damping_matrix: Array2<Real>,
-    pub onsite_fock_exchange_tensor: Array4<Real>,
-    pub onsite_rotational_invariance_tensor: Array4<Real>,
 }
 
 impl GxtbKfockLocalCorrectionScales {
-    /// Build known cluster-1 scale slots from recovered g-xTB tables.
+    /// Build the cluster-1 bond-order damping from recovered g-xTB tables.
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
-        let fields = Self {
-            atom_bond_order_damping_matrix: if structure.periodic == PeriodicBoundary::Bulk {
-                crate::xtb::gxtb::exchange::periodic::bocorr(structure, None)?.0
-            } else {
-                gxtb_bocorr_damping_matrix_from_tables(structure)?
-            },
-            onsite_fock_exchange_tensor: gxtb_fock_onsite_fx_scaling_tensor_from_tables(
-                structure, basis,
-            )?,
-            onsite_rotational_invariance_tensor: gxtb_fock_onsite_ri_scaling_tensor_from_tables(
-                basis,
-            )?,
+        let (_, nat) = validate_gxtb_fock_atom_shell_basis(basis, "cluster-1 scale fields")?;
+        let atom_bond_order_damping_matrix = if structure.periodic == PeriodicBoundary::Bulk {
+            crate::xtb::gxtb::exchange::periodic::bocorr(structure, None)?.0
+        } else {
+            gxtb_bocorr_damping_matrix_from_tables(structure)?
         };
-        fields.validate_against_basis(basis)?;
-        Ok(fields)
+        if atom_bond_order_damping_matrix.dim() != (nat, nat) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB cluster-1 BO scale slot 0x350 must have shape ({nat}, {nat}), got {:?}",
+                atom_bond_order_damping_matrix.dim()
+            )));
+        }
+        Ok(Self { atom_bond_order_damping_matrix })
     }
 
-    /// Return cluster-1 scale views, keeping shell-pair scale arg4 `0x140` explicit.
-    pub fn scale_views<'a>(
+    /// Audit-only: cluster-1 scale inputs with the recovered x64 literal
+    /// prefactors. The onsite tensors come from the caller, keeping the
+    /// unresolved shell-pair scale arg4 `0x140` explicit.
+    #[cfg(feature = "gxtb-audit")]
+    pub fn scale_inputs_with_prefactors<'a>(
         &'a self,
         basis: &BasisSet,
+        onsite_fx_tensor: &'a Array4<Real>,
+        onsite_ri_tensor: &'a Array4<Real>,
         shell_pair_scale: ArrayView2<'a, Real>,
-    ) -> Result<GxtbKfockHadamardScaleViews<'a>> {
-        self.validate_against_basis(basis)?;
+    ) -> Result<GxtbKfockHadamardScaleInputs<'a>> {
+        let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(basis, "cluster-1 scale fields")?;
+        let tensor_shape = (max_shells, max_shells, nat, nat);
+        if onsite_fx_tensor.dim() != tensor_shape || onsite_ri_tensor.dim() != tensor_shape {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB cluster-1 onsite tensors must have shape {tensor_shape:?}, got {:?} and {:?}",
+                onsite_fx_tensor.dim(),
+                onsite_ri_tensor.dim()
+            )));
+        }
         if shell_pair_scale.dim() != (basis.nsh, basis.nsh) {
             return Err(Error::InvalidInput(format!(
                 "g-xTB cluster-1 shell scale arg4 slot 0x140 must have shape ({}, {}), got {:?}",
@@ -82,51 +85,14 @@ impl GxtbKfockLocalCorrectionScales {
                 shell_pair_scale.dim()
             )));
         }
-        Ok(GxtbKfockHadamardScaleViews {
-            shell_scale: shell_pair_scale,
-            atom_scale: self.atom_bond_order_damping_matrix.view(),
-            onsite_fx_tensor: self.onsite_fock_exchange_tensor.view(),
-            onsite_ri_tensor: self.onsite_rotational_invariance_tensor.view(),
-        })
-    }
-
-    /// Attach recovered cluster-1 x64 literal prefactors to the known scale slots.
-    pub fn scale_inputs_with_prefactors<'a>(
-        &'a self,
-        basis: &BasisSet,
-        shell_pair_scale: ArrayView2<'a, Real>,
-    ) -> Result<GxtbKfockHadamardScaleInputs<'a>> {
-        let views = self.scale_views(basis, shell_pair_scale)?;
-        Ok(gxtb_kfock_hadamard_prefactors()
-            .overlap_density_terms
-            .with_scale_views(views))
-    }
-
-    fn validate_against_basis(&self, basis: &BasisSet) -> Result<()> {
-        let (max_shells, nat) =
-            validate_gxtb_fock_atom_shell_basis(basis, "cluster-1 scale fields")?;
-        if self.atom_bond_order_damping_matrix.dim() != (nat, nat) {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB cluster-1 BO scale slot 0x350 must have shape ({nat}, {nat}), got {:?}",
-                self.atom_bond_order_damping_matrix.dim()
-            )));
-        }
-        let expected_tensor_shape = (max_shells, max_shells, nat, nat);
-        if self.onsite_fock_exchange_tensor.dim() != expected_tensor_shape {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB cluster-1 onsite-FX tensor slot 0x1a0 must have shape {:?}, got {:?}",
-                expected_tensor_shape,
-                self.onsite_fock_exchange_tensor.dim()
-            )));
-        }
-        if self.onsite_rotational_invariance_tensor.dim() != expected_tensor_shape {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB cluster-1 onsite-RI tensor slot 0x290 must have shape {:?}, got {:?}",
-                expected_tensor_shape,
-                self.onsite_rotational_invariance_tensor.dim()
-            )));
-        }
-        Ok(())
+        Ok(gxtb_kfock_hadamard_prefactors().overlap_density_terms.with_scale_views(
+            GxtbKfockHadamardScaleViews {
+                shell_scale: shell_pair_scale,
+                atom_scale: self.atom_bond_order_damping_matrix.view(),
+                onsite_fx_tensor: onsite_fx_tensor.view(),
+                onsite_ri_tensor: onsite_ri_tensor.view(),
+            },
+        ))
     }
 }
 

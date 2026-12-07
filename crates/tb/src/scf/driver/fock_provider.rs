@@ -148,33 +148,17 @@ fn build_raw_focks_for_wavefunction_with_method_hooks(
     )?;
 
     let mut focks = vec![Array2::<f64>::zeros((overlap.nrows(), overlap.ncols())); nspin];
-    let charge_shell_charges = wfn.qsh.first().map(|charges| charges.view());
-    let method_built_fock = method_hooks.build_fock_channels(
-        ScfExecutionFockInput {
-            structure,
-            basis,
-            h0: h0_matrix,
-            integrals,
-            potential: &scratch.scc_potential,
-            density: &wfn.density,
-            charge_shell_charges,
-            nspin,
-        },
-        &mut focks[..nspin],
+    build_ao_fock_channels_from_scratch(
+        &mut focks,
+        nspin,
+        gxtb_fock_storage,
+        h0_matrix,
+        overlap,
+        &scratch.scc_potential,
+        basis,
+        integrals,
+        sparse_cache,
     )?;
-    if !method_built_fock {
-        build_ao_fock_channels_from_scratch(
-            &mut focks,
-            nspin,
-            gxtb_fock_storage,
-            h0_matrix,
-            overlap,
-            &scratch.scc_potential,
-            basis,
-            integrals,
-            sparse_cache,
-        )?;
-    }
     for fock in &mut focks {
         symmetrize_fock_storage(fock);
     }
@@ -477,9 +461,6 @@ impl<'a> ScfAoSigmaResponse<'a> {
                 gxtb_pre_scf_components,
                 model,
                 &mut model_cache,
-                gxtb::scf::IterationPolicy::CpuF64,
-                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-                None,
             );
             Self::new_with_method_hooks(
                 base_wfn,

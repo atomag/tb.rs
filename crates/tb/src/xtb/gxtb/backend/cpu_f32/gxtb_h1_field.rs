@@ -1,4 +1,6 @@
+#[cfg(test)]
 use super::portable_erf_f32;
+#[cfg(test)]
 use crate::error::{Error, Result};
 
 /// One signed contribution in the released g-xTB static-H1 atom field.
@@ -32,6 +34,7 @@ pub(crate) struct GxtbH1FieldInputF32 {
     pub steepness: f32,
 }
 
+#[cfg(test)]
 pub(crate) fn validate_gxtb_h1_field_input_f32(input: &GxtbH1FieldInputF32) -> Result<()> {
     if input.atom_count == 0 {
         return Err(Error::InvalidInput(
@@ -87,6 +90,7 @@ pub(crate) fn validate_gxtb_h1_field_input_f32(input: &GxtbH1FieldInputF32) -> R
 }
 
 /// Evaluate the released static-H1 atom field through deterministic adjacency reductions.
+#[cfg(test)]
 pub(crate) fn gxtb_h1_anisotropy_field_f32(input: &GxtbH1FieldInputF32) -> Result<Vec<[f32; 3]>> {
     validate_gxtb_h1_field_input_f32(input)?;
     let atom_count = input.atom_count as usize;

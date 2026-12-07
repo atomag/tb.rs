@@ -11,7 +11,6 @@ pub(crate) mod dense_fock;
 pub(crate) mod diis;
 pub(crate) mod driver;
 pub(crate) mod energy;
-pub(crate) mod execution;
 #[cfg(feature = "webgpu")]
 pub(crate) mod f32_native;
 pub(crate) mod fock;
@@ -34,6 +33,7 @@ pub mod runtime;
 pub(crate) mod scc_potential;
 pub mod solver;
 pub mod spin;
+pub(crate) mod pseudo_diag;
 pub(crate) mod subspace_solver;
 pub(crate) mod trah;
 pub mod types;

@@ -467,7 +467,7 @@ fn molecular_li_corrected_2p8_real_stability_probe() {
         energy_tolerance: 1e-11, density_tolerance: 1e-10,
         max_iter: 250, ..ScfOptions::default()
     };
-    let mut search = GxtbCpuRootSearch::new_coherent(method, structure, opts).unwrap();
+    let mut search = GxtbCpuRootSearch::new(method, structure, opts).unwrap();
     search.qualify_with_polish(250).unwrap();
     let state = search.calculation().state().unwrap().unwrap();
     assert!(state.kt == 0.0 && state.nspin == 2 && (state.nocc - 31.0).abs() < 1e-8);

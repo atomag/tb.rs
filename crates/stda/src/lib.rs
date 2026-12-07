@@ -581,7 +581,12 @@ mod tests {
             Lattice::new(Matrix3::new(20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0)),
             PeriodicBoundary::Bulk,
         );
-        let periodic_calculation = synthetic_gxtb_calculation(&periodic);
+        let mut periodic_calculation = Gxtb::default()
+            .with_gamma_exchange_truncation(2.0, 4.0)
+            .unwrap()
+            .prepare(periodic.clone())
+            .unwrap();
+        install_synthetic_state(&mut periodic_calculation);
         assert!(matches!(
             validate_gxtb_tda_request(&periodic_calculation, convergence(), gxtb_tda_request(),),
             Err(Error::UnsupportedProperty(_))

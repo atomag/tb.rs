@@ -36,10 +36,7 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub(crate) enum ScfGeometryStorage {
     Owned(Arc<(HamiltonianIntegrals, Array2<Real>)>),
-    Prepared {
-        owner: Arc<PreparedSystem>,
-        h0_override: Option<Arc<Array2<Real>>>,
-    },
+    Prepared { owner: Arc<PreparedSystem> },
 }
 
 #[derive(Debug, Clone)]
@@ -53,12 +50,9 @@ impl ScfGeometryCache {
     pub(crate) fn as_problem(&self) -> ScfProblem<'_> {
         let (integrals, h0_matrix) = match &self.storage {
             ScfGeometryStorage::Owned(owner) => (&owner.0, &owner.1),
-            ScfGeometryStorage::Prepared { owner, h0_override } => (
-                &owner.scf_integrals,
-                h0_override
-                    .as_deref()
-                    .unwrap_or(&owner.one_electron.hamiltonian),
-            ),
+            ScfGeometryStorage::Prepared { owner } => {
+                (&owner.scf_integrals, &owner.one_electron.hamiltonian)
+            }
         };
         ScfProblem {
             integrals,
@@ -128,17 +122,10 @@ pub(crate) struct PreparedSinglepointScfState {
     method_runtime: Option<PreparedMethodScfRuntime>,
     // Populated only before the method runtime takes ownership.
     pending_gxtb_pre_scf_components: Option<Arc<PreparedSystem>>,
-    // A backend may replace H0 without cloning the geometry/integral owner.
-    h0_override: Option<Arc<Array2<Real>>>,
     pending_dense_fock_override: Option<Box<dyn DenseFockContribution>>,
 }
 
 impl PreparedSinglepointScfState {
-    /// Install a backend-produced H0 while retaining all prepared integral storage.
-    pub(crate) fn set_h0_override(&mut self, matrix: Option<Arc<Array2<Real>>>) {
-        self.h0_override = matrix;
-    }
-
     /// A new SCF run must not reuse an earlier run's generation-labelled Fock.
     pub(crate) fn begin_run(&mut self) {
         if let Some(runtime) = self.gxtb_runtime_mut() {
@@ -233,11 +220,6 @@ impl PreparedSinglepointScfState {
         policy: gxtb::scf::IterationPolicy,
         adapter: &gxtb::scf::AdapterSelector,
     ) -> Result<()> {
-        if policy.requires_dimension_resolution() {
-            return Err(Error::InvalidInput(
-                "g-xTB SCF crossover policy must be resolved from the AO dimension".to_string(),
-            ));
-        }
         let runtime = self.gxtb_runtime_mut().ok_or_else(|| {
             Error::InvalidInput("WebGPU SCF policy requires a prepared g-xTB runtime".to_string())
         })?;
@@ -259,37 +241,23 @@ impl PreparedSinglepointScfState {
         runtime.webgpu_policy = policy;
         #[cfg(feature = "webgpu")]
         {
-            if !policy.uses_webgpu() {
+            if !policy.uses_resident_scf() {
                 runtime.webgpu = None;
-                return Ok(());
+            } else if runtime.webgpu.is_none() {
+                runtime.webgpu = Some(
+                    crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(adapter)?,
+                );
             }
-            if runtime.webgpu.is_some() {
-                return Ok(());
-            }
-            match crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(adapter) {
-                Ok(context) => {
-                    runtime.webgpu = Some(context);
-                    Ok(())
-                }
-                Err(_error) if policy.allows_cpu_fallback() => {
-                    runtime.webgpu_policy = gxtb::scf::IterationPolicy::CpuF64;
-                    runtime.webgpu = None;
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            }
+            Ok(())
         }
         #[cfg(not(feature = "webgpu"))]
         {
-            if policy.allows_cpu_fallback() {
-                runtime.webgpu_policy = gxtb::scf::IterationPolicy::CpuF64;
-                Ok(())
-            } else if !policy.uses_webgpu() {
-                Ok(())
-            } else {
+            if policy.uses_resident_scf() {
                 Err(Error::InvalidInput(
                     "required g-xTB WebGPU SCF is unavailable in this build or target".to_string(),
                 ))
+            } else {
+                Ok(())
             }
         }
     }
@@ -390,22 +358,6 @@ impl PreparedSinglepointScfState {
         }
     }
 
-    pub(crate) fn update_gxtb_dispersion_cache(
-        &self,
-        structure: &Structure,
-        cache: &mut ContainerCache,
-    ) -> Result<()> {
-        let dispersion = self
-            .gxtb_runtime()
-            .and_then(|runtime| runtime.dispersion.as_ref())
-            .ok_or_else(|| {
-                Error::InvalidInput(
-                    "g-xTB SCF preparation did not install its binary-wired D4 object".to_string(),
-                )
-            })?;
-        dispersion.update(structure, cache)
-    }
-
     pub(crate) fn prepare<'a>(
         &mut self,
         structure: &Structure,
@@ -473,36 +425,6 @@ impl PreparedSinglepointScfState {
                         });
                     #[cfg(not(feature = "webgpu"))]
                     let defer_second_order_cache = false;
-                    let shell_tb_runtime = match pre_scf_components.as_ref() {
-                        Some(components) if defer_second_order_cache => {
-                            Expansion::from_gxtb_tables_with_translations_deferred_periodic_static(
-                                structure,
-                                basis,
-                                cn,
-                                components.state.translations(),
-                            )?
-                        }
-                        Some(components) => Expansion::from_gxtb_tables_with_translations(
-                            structure,
-                            basis,
-                            cn,
-                            components.state.translations(),
-                        )?,
-                        None if structure.periodic == PeriodicBoundary::None => {
-                            Expansion::from_gxtb_tables(structure, basis, cn)?
-                        }
-                        None => {
-                            return Err(Error::InvalidInput(
-                                "periodic g-xTB SCF requires shared pre-SCF lattice translations"
-                                    .to_string(),
-                            ));
-                        }
-                    };
-                    let model = match pre_scf_components.as_deref() {
-                        Some(components) => Model::from_prepared_source(structure, components)?,
-                        None => Model::from_gxtb_tables(structure)?,
-                    };
-                    let model_cache = model.new_cache();
                     let retained_override = match previous_runtime {
                         Some(PreparedMethodScfRuntime::Gxtb(mut runtime))
                             if !runtime.dense_fock_auto =>
@@ -515,21 +437,73 @@ impl PreparedSinglepointScfState {
                         .pending_dense_fock_override
                         .take()
                         .or(retained_override);
-                    let (dense_fock, dense_fock_auto) = match dense_override {
-                        Some(contribution) => (Some(contribution), false),
-                        None => (
-                            Some(Box::new(
-                                ExchangeFock::from_gxtb_tables_with_gxtb_production_defaults_and_truncation(
+                    // The exchange owner, the shell expansion and the g-xTB model are
+                    // independent functions of the geometry. Build the exchange owner
+                    // (the longest at large atom counts) on a scoped thread.
+                    let components_ref = pre_scf_components.as_deref();
+                    let (shell_tb_runtime, model, exchange) = std::thread::scope(|scope| {
+                        let exchange = dense_override.is_none().then(|| {
+                            scope.spawn(|| -> Result<ExchangeFock> {
+                                let started = std::time::Instant::now();
+                                let owner = ExchangeFock::from_gxtb_tables_with_gxtb_production_defaults_and_truncation(
                                     structure, basis,
-                                    pre_scf_components.as_ref().and_then(|p| p.gamma_exchange_truncation),
+                                    components_ref.and_then(|p| p.gamma_exchange_truncation),
                                 )?.with_local_response(
-                                    pre_scf_components.as_ref().and_then(|p| p.local_response_table.as_ref()), basis, structure,
-                                    pre_scf_components.as_ref().map(|p|p.state.qvszp_effective_charges()).unwrap_or(&[]),
-                                )?,
-                            )
-                                as Box<dyn DenseFockContribution>),
+                                    components_ref.and_then(|p| p.local_response_table.as_ref()), basis, structure,
+                                    components_ref.map(|p| p.state.qvszp_effective_charges()).unwrap_or(&[]),
+                                )?;
+                                if diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some() {
+                                    eprintln!(
+                                        "DBG_RUNTIME_TIMING name=scf_prepare.exchange_thread total_ms={:.3}",
+                                        1.0e3 * started.elapsed().as_secs_f64()
+                                    );
+                                }
+                                Ok(owner)
+                            })
+                        });
+                        let shell_tb_runtime = match pre_scf_components.as_ref() {
+                            Some(components) if defer_second_order_cache => {
+                                Expansion::from_gxtb_tables_with_translations_deferred_periodic_static(
+                                    structure,
+                                    basis,
+                                    cn,
+                                    components.state.translations(),
+                                )
+                            }
+                            Some(components) => Expansion::from_gxtb_tables_with_translations(
+                                structure,
+                                basis,
+                                cn,
+                                components.state.translations(),
+                            ),
+                            None if structure.periodic == PeriodicBoundary::None => {
+                                Expansion::from_gxtb_tables(structure, basis, cn)
+                            }
+                            None => Err(Error::InvalidInput(
+                                "periodic g-xTB SCF requires shared pre-SCF lattice translations"
+                                    .to_string(),
+                            )),
+                        };
+                        let model = match components_ref {
+                            Some(components) => Model::from_prepared_source(structure, components),
+                            None => Model::from_gxtb_tables(structure),
+                        };
+                        let exchange = exchange.map(|handle| match handle.join() {
+                            Ok(result) => result,
+                            Err(payload) => std::panic::resume_unwind(payload),
+                        });
+                        (shell_tb_runtime, model, exchange)
+                    });
+                    let shell_tb_runtime = shell_tb_runtime?;
+                    let model = model?;
+                    let model_cache = model.new_cache();
+                    let (dense_fock, dense_fock_auto) = match (dense_override, exchange) {
+                        (Some(contribution), _) => (Some(contribution), false),
+                        (None, Some(owner)) => (
+                            Some(Box::new(owner?) as Box<dyn DenseFockContribution>),
                             true,
                         ),
+                        (None, None) => unreachable!("exchange owner is built when no override exists"),
                     };
                     self.method_runtime =
                         Some(PreparedMethodScfRuntime::Gxtb(GxtbSinglepointScfRuntime {
@@ -711,7 +685,6 @@ impl PreparedSinglepointScfState {
             structure,
             basis,
             cn,
-            self.h0_override.is_some(),
         )?;
         if components.scf_integrals.overlap.dim() != (basis.nao(), basis.nao()) {
             return Err(Error::InvalidInput(format!(
@@ -725,17 +698,9 @@ impl PreparedSinglepointScfState {
             SparseIntegralKernelCache::from_integrals(&prepared_owner.scf_integrals);
         let mulliken_projection_cache =
             MullikenProjectionCache::from_basis(basis, basis.nsh(), structure.natoms);
-        if let Some(matrix) = self.h0_override.as_ref() {
-            if matrix.dim() != (basis.nao(), basis.nao()) || !matrix.is_standard_layout() {
-                return Err(Error::InvalidInput(
-                    "backend H0 must be a contiguous row-major AO square matrix".to_string(),
-                ));
-            }
-        }
         Ok(ScfGeometryCache {
             storage: ScfGeometryStorage::Prepared {
                 owner: prepared_owner,
-                h0_override: self.h0_override.clone(),
             },
             sparse_kernel_cache,
             mulliken_projection_cache,
@@ -754,6 +719,7 @@ impl PreparedSinglepointScfState {
             .is_some_and(|runtime| runtime.dispersion_cache.is_some())
     }
 
+    #[cfg(test)]
     pub(crate) fn set_gxtb_self_consistent_dispersion(
         &mut self,
         dispersion: Option<D4Dispersion>,
@@ -785,7 +751,6 @@ fn validate_gxtb_pre_scf_components_for_geometry(
     structure: &Structure,
     basis: &BasisSet,
     cn: &[Real],
-    has_h0_override: bool,
 ) -> Result<()> {
     if !components
         .state
@@ -844,8 +809,7 @@ fn validate_gxtb_pre_scf_components_for_geometry(
     }
     let prepared_dim = components.one_electron.hamiltonian.dim();
     let expected_dim = (basis.nao(), basis.nao());
-    let deferred_to_override = has_h0_override && prepared_dim == (0, 0);
-    if !deferred_to_override && prepared_dim != expected_dim {
+    if prepared_dim != expected_dim {
         return Err(Error::InvalidInput(format!(
             "g-xTB prepared one-electron matrix dimensions {:?} do not match basis AO dimensions {}x{}",
             prepared_dim,

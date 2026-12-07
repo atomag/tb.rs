@@ -14,6 +14,7 @@ pub(super) fn resident_dispatch(
     bindings: &[(u32, &wgpu::Buffer)],
     workgroups: [u32; 3],
 ) -> Result<ResidentDispatch> {
+    check_workgroup_dimensions(entry_point, workgroups)?;
     let pipeline = context.pipeline(find_kernel(entry_point)?);
     let layout = pipeline.get_bind_group_layout(0);
     let entries = bindings

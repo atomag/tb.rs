@@ -251,130 +251,69 @@ pub(crate) fn gxtb_kfock_support_discovery_call_count() -> usize {
     GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS.with(std::cell::Cell::get)
 }
 
-const SPARSE_OVERLAP_MIN_NAO: usize = 512;
-const SPARSE_OVERLAP_MAX_DENSITY: f64 = 0.20;
+/// Square AO matrices recycled across the Fock builds of one geometry.
+///
+/// A fresh `nao^2` allocation is page-faulted and zeroed by the kernel on its
+/// first touch, inside the GEMMs that write it; a recycled one is already
+/// mapped. The SCF releases the pool when it exits.
+#[derive(Debug, Default)]
+pub(crate) struct GxtbMatrixPool(std::sync::Mutex<Vec<Array2<Real>>>);
 
-#[derive(Debug, Clone)]
-pub(crate) struct SparseAoMatrix {
-    pub(crate) nao: usize,
-    pub(crate) row_offsets: Vec<usize>,
-    pub(crate) col_indices: Vec<usize>,
-    pub(crate) values: Vec<Real>,
+impl Clone for GxtbMatrixPool {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
-impl SparseAoMatrix {
-    /// Build a CSR representation of `matrix` when `nao >= SPARSE_OVERLAP_MIN_NAO`
-    /// and its exact nonzero density is at most `SPARSE_OVERLAP_MAX_DENSITY`.
-    pub(crate) fn try_from_sparse_dense(matrix: ArrayView2<'_, Real>) -> Option<Self> {
-        let nao = matrix.nrows();
-        if nao < SPARSE_OVERLAP_MIN_NAO || matrix.ncols() != nao {
-            return None;
-        }
-        let max_nnz = ((nao * nao) as f64 * SPARSE_OVERLAP_MAX_DENSITY) as usize;
-        let mut nnz = 0usize;
-        for &val in matrix.iter() {
-            if val != 0.0 {
-                nnz += 1;
-                if nnz > max_nnz {
-                    return None;
-                }
-            }
-        }
-        let mut row_offsets = Vec::with_capacity(nao + 1);
-        let mut col_indices = Vec::with_capacity(nnz);
-        let mut values = Vec::with_capacity(nnz);
-        row_offsets.push(0);
-        for row in 0..nao {
-            for col in 0..nao {
-                let val = matrix[[row, col]];
-                if val != 0.0 {
-                    col_indices.push(col);
-                    values.push(val);
-                }
-            }
-            row_offsets.push(col_indices.len());
-        }
-        #[cfg(test)]
-        SPARSE_AO_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
-        Some(Self {
-            nao,
-            row_offsets,
-            col_indices,
-            values,
-        })
+impl GxtbMatrixPool {
+    /// Matrices kept between builds: the four a build retains (`P*S`,
+    /// `0.5*S*P*S`, the first product and the cache) and four temporaries.
+    const CAPACITY: usize = 8;
+
+    fn take(&self, n: usize) -> Option<Array2<Real>> {
+        let mut free = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let index = free.iter().position(|matrix| matrix.dim() == (n, n))?;
+        Some(free.swap_remove(index))
     }
 
-    /// Evaluate `target += alpha * self * rhs` (left sparse, right dense).
-    pub(crate) fn add_scaled_left_mul_into(
-        &self,
-        rhs: ArrayView2<'_, Real>,
-        mut target: ArrayViewMut2<'_, Real>,
-        alpha: Real,
-    ) {
-        let n = self.nao;
-        for row in 0..n {
-            let start = self.row_offsets[row];
-            let end = self.row_offsets[row + 1];
-            for idx in start..end {
-                let k = self.col_indices[idx];
-                let scale = alpha * self.values[idx];
-                for col in 0..n {
-                    target[[row, col]] += scale * rhs[[k, col]];
-                }
-            }
+    /// An `n x n` matrix with unspecified values, for a caller that writes
+    /// every element.
+    pub(crate) fn scratch(&self, n: usize) -> Array2<Real> {
+        self.take(n).unwrap_or_else(|| Array2::zeros((n, n)))
+    }
+
+    /// An `n x n` zero matrix.
+    pub(crate) fn zeroed(&self, n: usize) -> Array2<Real> {
+        let Some(mut matrix) = self.take(n) else {
+            return Array2::zeros((n, n));
+        };
+        // A fill is a memset: a worker needs megabytes of it to repay the
+        // cohort dispatch. At nao 330 one thread fills the 0.9 MB matrix.
+        const ZERO_FILL_ELEMENTS_PER_WORKER: usize = 1 << 18;
+        let workers = crate::parallel::thread_count(
+            n.min(EXACT_BLOCK_ROW_CHUNKS),
+            n * n,
+            ZERO_FILL_ELEMENTS_PER_WORKER,
+        );
+        let data = matrix.as_slice_mut().expect("pooled matrices are standard layout");
+        let rows: Vec<&mut [Real]> = data.chunks_mut(n.max(1) * n.div_ceil(EXACT_BLOCK_ROW_CHUNKS).max(1)).collect();
+        crate::parallel::map_dynamic(rows, workers, |_, rows| rows.fill(0.0));
+        matrix
+    }
+
+    /// Keep `matrix` for a later build when it is square and contiguous.
+    pub(crate) fn recycle(&self, matrix: Array2<Real>) {
+        if matrix.nrows() == 0 || matrix.nrows() != matrix.ncols() || !matrix.is_standard_layout() {
+            return;
+        }
+        let mut free = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if free.len() < Self::CAPACITY {
+            free.push(matrix);
         }
     }
 
-    /// Evaluate `target += alpha * lhs * self` (left dense, right sparse, assuming `self` is symmetric or using CSR of `self`).
-    /// Since `self` stores CSR rows `(k, col)` of the right factor `R`, `(L * R)[row, col] = sum_k L[row, k] * R[k, col]`.
-    pub(crate) fn add_scaled_right_mul_into(
-        &self,
-        lhs: ArrayView2<'_, Real>,
-        mut target: ArrayViewMut2<'_, Real>,
-        alpha: Real,
-    ) {
-        let n = self.nao;
-        for row in 0..n {
-            for k in 0..n {
-                let l_val = lhs[[row, k]];
-                if l_val == 0.0 {
-                    continue;
-                }
-                let scaled_l = alpha * l_val;
-                let start = self.row_offsets[k];
-                let end = self.row_offsets[k + 1];
-                for idx in start..end {
-                    let col = self.col_indices[idx];
-                    target[[row, col]] += scaled_l * self.values[idx];
-                }
-            }
-        }
-    }
-
-    /// Evaluate symmetric product `product = lhs * self` where the result is symmetric,
-    /// computing lower triangle (`col <= row`) and reflecting to upper triangle.
-    pub(crate) fn symmetric_right_mul_into(
-        &self,
-        lhs: ArrayView2<'_, Real>,
-        mut product: ArrayViewMut2<'_, Real>,
-    ) {
-        let n = self.nao;
-        // Since product is symmetric and self is symmetric (S^T = S),
-        // product[row, col] = sum_k lhs[row, k] * S[k, col] = sum_k S[col, k] * lhs[row, k].
-        // Using the sparse row of S at `col` gives a tight inner dot product for each `(row, col)` with `col <= row`!
-        for col in 0..n {
-            let start = self.row_offsets[col];
-            let end = self.row_offsets[col + 1];
-            for row in col..n {
-                let mut sum = 0.0;
-                for idx in start..end {
-                    let k = self.col_indices[idx];
-                    sum += lhs[[row, k]] * self.values[idx];
-                }
-                product[[row, col]] = sum;
-                product[[col, row]] = sum;
-            }
-        }
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 }
 
@@ -399,10 +338,14 @@ struct OverlapPanel {
 }
 
 impl OverlapComponent {
-    // Keep fine inner bounds while giving the BLAS kernel useful output widths.
-    // These fixed grains apply to every component and every matrix density.
+    // Fine inner bounds, wide output panels. Every panel GEMM repacks its
+    // full shared operand (nao x inner), so narrow panels are bound by that
+    // repacking rather than by FLOPs: on caffeine42 (nao 2772, 2026-12-07,
+    // M4 Max, T=16) 64-wide panels saved 8% of the FLOPs but the Fock build
+    // took 550 ms with faer and 279 ms with Accelerate; 512-wide panels take
+    // 320 and 232 ms. These fixed grains apply to every component and density.
     const INNER_TILE: usize = 16;
-    const OUTER_PANEL: usize = 64;
+    const OUTER_PANEL: usize = 512;
 
     fn new(indices: &[usize], overlap: ArrayView2<'_, Real>) -> Self {
         let contiguous = indices.first().zip(indices.last())
@@ -463,7 +406,7 @@ impl OverlapComponent {
 
     fn product_into<const LEFT: bool, const SYMMETRIC: bool>(
         &self, lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>,
-        mut out: ArrayViewMut2<'_, Real>, span: std::ops::Range<usize>,
+        mut out: ArrayViewMut2<'_, Real>, span: std::ops::Range<usize>, scale: Real,
     ) -> Result<()> {
         let error = |error: algebra::Error| Error::Linalg(error.to_string());
         let offset = span.start;
@@ -503,15 +446,53 @@ impl OverlapComponent {
                 }
             }
             if SYMMETRIC {
-                for row in span.clone() {
-                    for col in span.start..row {
-                        out[[col, row]] = out[[row, col]];
-                    }
-                }
+                scale_and_reflect_lower(out.slice_mut(s![span.clone(), span]), scale);
             }
         }
         Ok(())
     }
+}
+
+/// Scale the lower triangle of a square view and copy it onto the upper one.
+///
+/// Rows run over fixed chunks. The owner of row `r` reads and writes `(r, c)`
+/// and writes `(c, r)` for `c < r`; no other chunk touches those elements, so
+/// the pass is race-free and its values do not depend on the worker count.
+fn scale_and_reflect_lower(mut out: ArrayViewMut2<'_, Real>, scale: Real) {
+    struct Base(*mut Real);
+    // SAFETY: chunks write disjoint elements (see above) and finish before the
+    // borrowed view expires.
+    unsafe impl Sync for Base {}
+    const COLUMN_TILE: usize = 64;
+    let n = out.nrows();
+    debug_assert_eq!(n, out.ncols());
+    let [row_stride, col_stride] = *out.strides() else { unreachable!("rank-two view") };
+    let base = Base(out.as_mut_ptr());
+    let base = &base;
+    crate::parallel::map_chunks(EXACT_BLOCK_ROW_CHUNKS, exact_block_row_workers(n), |chunk| {
+        let rows = crate::parallel::chunk_range(n, EXACT_BLOCK_ROW_CHUNKS, chunk);
+        let at = |row: usize, col: usize| {
+            // SAFETY: row, col < n index the view.
+            unsafe { base.0.offset(row as isize * row_stride + col as isize * col_stride) }
+        };
+        // Column tiles keep the transposed writes of the chunk's rows in cache.
+        for tile in (0..rows.end).step_by(COLUMN_TILE) {
+            for row in rows.clone() {
+                for col in tile..(tile + COLUMN_TILE).min(row) {
+                    // SAFETY: `(row, col)` and `(col, row)` belong to this chunk.
+                    unsafe {
+                        let value = *at(row, col) * scale;
+                        *at(row, col) = value;
+                        *at(col, row) = value;
+                    }
+                }
+            }
+        }
+        for row in rows {
+            // SAFETY: the diagonal element belongs to this chunk.
+            unsafe { *at(row, row) *= scale };
+        }
+    });
 }
 
 impl GxtbPreparedOverlap {
@@ -532,14 +513,14 @@ impl GxtbPreparedOverlap {
 
     fn product<const LEFT: bool, const SYMMETRIC: bool>(
         &self, blocks: &GxtbExactAoBlocks,
-        lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>,
+        lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>, scale: Real, pool: &GxtbMatrixPool,
     ) -> Result<Array2<Real>> {
         blocks.validate_matrix_pair("prepared overlap product", lhs, rhs)?;
-        let mut out = Array2::zeros((blocks.nao, blocks.nao));
+        let mut out = pool.zeroed(blocks.nao);
         for (component, indices) in self.components.iter().zip(&blocks.blocks) {
             if let Some(span) = &component.contiguous {
                 component.product_into::<LEFT, SYMMETRIC>(
-                    lhs, rhs, out.view_mut(), span.clone(),
+                    lhs, rhs, out.view_mut(), span.clone(), scale,
                 )?;
             } else {
                 let n = indices.len();
@@ -547,7 +528,7 @@ impl GxtbPreparedOverlap {
                 let right = Array2::from_shape_fn((n, n), |(i, j)| rhs[[indices[i], indices[j]]]);
                 let mut product = Array2::zeros((n, n));
                 component.product_into::<LEFT, SYMMETRIC>(
-                    left.view(), right.view(), product.view_mut(), 0..n,
+                    left.view(), right.view(), product.view_mut(), 0..n, scale,
                 )?;
                 for (i, &row) in indices.iter().enumerate() {
                     for (j, &col) in indices.iter().enumerate() {
@@ -561,110 +542,36 @@ impl GxtbPreparedOverlap {
 
     pub(crate) fn right_product(
         &self, blocks: &GxtbExactAoBlocks,
-        lhs: ArrayView2<'_, Real>, overlap: ArrayView2<'_, Real>,
+        lhs: ArrayView2<'_, Real>, overlap: ArrayView2<'_, Real>, pool: &GxtbMatrixPool,
     ) -> Result<Array2<Real>> {
-        self.product::<false, false>(blocks, lhs, overlap)
+        self.product::<false, false>(blocks, lhs, overlap, 1.0, pool)
     }
 
     pub(crate) fn left_product(
         &self, blocks: &GxtbExactAoBlocks,
-        overlap: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>,
+        overlap: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>, pool: &GxtbMatrixPool,
     ) -> Result<Array2<Real>> {
-        self.product::<true, false>(blocks, overlap, rhs)
+        self.product::<true, false>(blocks, overlap, rhs, 1.0, pool)
     }
 
+    /// `scale * lhs * overlap` for a product known to be symmetric: only the
+    /// lower triangle is multiplied. A power-of-two `scale` gives the bits of
+    /// scaling the unscaled product.
     pub(crate) fn symmetric_right_product(
         &self, blocks: &GxtbExactAoBlocks,
-        lhs: ArrayView2<'_, Real>, overlap: ArrayView2<'_, Real>,
+        lhs: ArrayView2<'_, Real>, overlap: ArrayView2<'_, Real>, scale: Real, pool: &GxtbMatrixPool,
     ) -> Result<Array2<Real>> {
         #[cfg(feature = "gxtb-audit")]
         GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(|calls| {
             calls.set(calls.get().saturating_add(1));
         });
-        self.product::<false, true>(blocks, lhs, overlap)
+        self.product::<false, true>(blocks, lhs, overlap, scale, pool)
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    static SPARSE_AO_CONSTRUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 mod prepared_overlap_tests {
     use super::*;
-
-    #[test]
-    fn prepared_overlap_reuses_support_for_four_products_without_changing_results() {
-        let n = 512;
-        let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
-            if i.abs_diff(j) <= 2 { ((i + j) % 11 + 1) as Real / 32.0 } else { 0.0 }
-        });
-        let dense = Array2::from_shape_fn((n, n), |(i, j)| (((i + j) * 7 + i * j * 3) % 19 + 1) as Real / 64.0);
-        let blocks = GxtbExactAoBlocks::from_joint_support(dense.view(), overlap.view()).unwrap();
-        SPARSE_AO_CONSTRUCTIONS.with(|count| count.set(0));
-        let expected_ps = blocks.product(dense.view(), overlap.view()).unwrap();
-        let expected_sps = blocks.symmetric_product(expected_ps.t(), overlap.view()).unwrap();
-        let expected_left = blocks.product(overlap.view(), dense.view()).unwrap();
-        let expected_right = blocks.product(expected_left.view(), overlap.view()).unwrap();
-        assert_eq!(SPARSE_AO_CONSTRUCTIONS.with(std::cell::Cell::get), 4);
-        SPARSE_AO_CONSTRUCTIONS.with(|count| count.set(0));
-        let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
-        let ps = prepared.right_product(&blocks, dense.view(), overlap.view()).unwrap();
-        let sps = prepared.symmetric_right_product(&blocks, ps.t(), overlap.view()).unwrap();
-        let left = prepared.left_product(&blocks, overlap.view(), dense.view()).unwrap();
-        let right = prepared.right_product(&blocks, left.view(), overlap.view()).unwrap();
-        assert_eq!(SPARSE_AO_CONSTRUCTIONS.with(std::cell::Cell::get), 0);
-        assert_eq!(ps, expected_ps);
-        assert_eq!(sps, expected_sps);
-        assert_eq!(left, expected_left);
-        assert_eq!(right, expected_right);
-    }
-
-    #[test]
-    #[ignore = "explicit paired KFOCK timing benchmark"]
-    fn prepared_overlap_work_reduction_benchmark() {
-        for n in [512_usize, 1024] {
-            let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
-                if i.abs_diff(j) <= 2 { ((i + j) % 11 + 1) as Real / 32.0 } else { 0.0 }
-            });
-            let dense = Array2::from_shape_fn((n, n), |(i, j)| (((i + j) * 7 + i * j * 3) % 19 + 1) as Real / 64.0);
-            let blocks = GxtbExactAoBlocks::from_joint_support(dense.view(), overlap.view()).unwrap();
-            let run = |cached: bool| {
-                let (ps, sps, left, right) = if cached {
-                    let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
-                    let ps = prepared.right_product(&blocks, dense.view(), overlap.view()).unwrap();
-                    let sps = prepared.symmetric_right_product(&blocks, ps.t(), overlap.view()).unwrap();
-                    let left = prepared.left_product(&blocks, overlap.view(), dense.view()).unwrap();
-                    let right = prepared.right_product(&blocks, left.view(), overlap.view()).unwrap();
-                    (ps, sps, left, right)
-                } else {
-                    let ps = blocks.product(dense.view(), overlap.view()).unwrap();
-                    let sps = blocks.symmetric_product(ps.t(), overlap.view()).unwrap();
-                    let left = blocks.product(overlap.view(), dense.view()).unwrap();
-                    let right = blocks.product(left.view(), overlap.view()).unwrap();
-                    (ps, sps, left, right)
-                };
-                std::hint::black_box((ps, sps, left, right));
-            };
-            run(false);
-            run(true);
-            let mut baseline = Vec::new();
-            let mut prepared = Vec::new();
-            for sample in 0..9 {
-                for cached in [sample % 2 == 0, sample % 2 != 0] {
-                    let started = std::time::Instant::now();
-                    for _ in 0..3 { run(cached); }
-                    let ms = started.elapsed().as_secs_f64() * 1000.0 / 3.0;
-                    if cached { prepared.push(ms); } else { baseline.push(ms); }
-                }
-            }
-            baseline.sort_by(f64::total_cmp);
-            prepared.sort_by(f64::total_cmp);
-            eprintln!("KFOCK_CSR_BENCH n={n} baseline_ms={} prepared_ms={} time_reduction={}",
-                baseline[4], prepared[4], 1.0 - prepared[4] / baseline[4]);
-        }
-    }
 
     #[test]
     fn prepared_overlap_coalesces_dense_support_at_every_dimension() {
@@ -696,14 +603,17 @@ mod prepared_overlap_tests {
         });
         let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
         let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
+        let pool = GxtbMatrixPool::default();
         assert_eq!(prepared.components.len(), 2);
         assert_eq!(prepared.components[1].contiguous, Some(67..n));
-        let ps = prepared.right_product(&blocks, density.view(), overlap.view()).unwrap();
+        let ps = prepared.right_product(&blocks, density.view(), overlap.view(), &pool).unwrap();
         assert_eq!(ps, blocks.product(density.view(), overlap.view()).unwrap());
-        assert_eq!(prepared.left_product(&blocks, overlap.view(), density.view()).unwrap(),
+        assert_eq!(prepared.left_product(&blocks, overlap.view(), density.view(), &pool).unwrap(),
             blocks.product(overlap.view(), density.view()).unwrap());
-        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view()).unwrap(),
+        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view(), 1.0, &pool).unwrap(),
             blocks.symmetric_product(ps.t(), overlap.view()).unwrap());
+        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view(), 0.5, &pool).unwrap(),
+            blocks.symmetric_product(ps.t(), overlap.view()).unwrap() * 0.5);
     }
 
     #[test]
@@ -720,11 +630,12 @@ mod prepared_overlap_tests {
         let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
         assert_eq!(blocks.blocks.len(), 2);
         let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
-        let ps = prepared.right_product(&blocks, density.view(), overlap.view()).unwrap();
+        let pool = GxtbMatrixPool::default();
+        let ps = prepared.right_product(&blocks, density.view(), overlap.view(), &pool).unwrap();
         assert_eq!(ps, blocks.product(density.view(), overlap.view()).unwrap());
-        assert_eq!(prepared.left_product(&blocks, overlap.view(), density.view()).unwrap(),
+        assert_eq!(prepared.left_product(&blocks, overlap.view(), density.view(), &pool).unwrap(),
             blocks.product(overlap.view(), density.view()).unwrap());
-        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view()).unwrap(),
+        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view(), 1.0, &pool).unwrap(),
             blocks.symmetric_product(ps.t(), overlap.view()).unwrap());
     }
 
@@ -739,9 +650,10 @@ mod prepared_overlap_tests {
             let dense = Array2::from_shape_fn((n, n), |(i, j)| ((i + 2 * j) % 7 + 1) as Real / 32.0);
             let blocks = GxtbExactAoBlocks::from_joint_support(dense.view(), overlap.view()).unwrap();
             let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
-            assert_eq!(prepared.right_product(&blocks, dense.view(), overlap.view()).unwrap(),
+            let pool = GxtbMatrixPool::default();
+            assert_eq!(prepared.right_product(&blocks, dense.view(), overlap.view(), &pool).unwrap(),
                 blocks.product(dense.view(), overlap.view()).unwrap());
-            assert_eq!(prepared.left_product(&blocks, overlap.view(), dense.view()).unwrap(),
+            assert_eq!(prepared.left_product(&blocks, overlap.view(), dense.view(), &pool).unwrap(),
                 blocks.product(overlap.view(), dense.view()).unwrap());
         }
     }
@@ -894,14 +806,6 @@ impl GxtbExactAoBlocks {
         self.validate_matrix_pair("product", lhs, rhs)?;
         let mut product = Array2::<Real>::zeros((self.nao, self.nao));
         if self.blocks.len() <= 1 {
-            if let Some(sparse_rhs) = SparseAoMatrix::try_from_sparse_dense(rhs) {
-                sparse_rhs.add_scaled_right_mul_into(lhs, product.view_mut(), 1.0);
-                return Ok(product);
-            }
-            if let Some(sparse_lhs) = SparseAoMatrix::try_from_sparse_dense(lhs) {
-                sparse_lhs.add_scaled_left_mul_into(rhs, product.view_mut(), 1.0);
-                return Ok(product);
-            }
             Self::product_into(lhs, rhs, product.view_mut())?;
             return Ok(product);
         }
@@ -951,10 +855,6 @@ impl GxtbExactAoBlocks {
         });
         let mut product = Array2::<Real>::zeros((self.nao, self.nao));
         if self.blocks.len() <= 1 {
-            if let Some(sparse_rhs) = SparseAoMatrix::try_from_sparse_dense(rhs) {
-                sparse_rhs.symmetric_right_mul_into(lhs, product.view_mut());
-                return Ok(product);
-            }
             Self::symmetric_product_into(lhs, rhs, product.view_mut())?;
             return Ok(product);
         }
@@ -1007,14 +907,6 @@ impl GxtbExactAoBlocks {
             )));
         }
         if self.blocks.len() <= 1 {
-            if let Some(sparse_rhs) = SparseAoMatrix::try_from_sparse_dense(rhs) {
-                sparse_rhs.add_scaled_right_mul_into(lhs, target.view_mut(), alpha);
-                return Ok(());
-            }
-            if let Some(sparse_lhs) = SparseAoMatrix::try_from_sparse_dense(lhs) {
-                sparse_lhs.add_scaled_left_mul_into(rhs, target.view_mut(), alpha);
-                return Ok(());
-            }
             crate::blas::gemm_update_into(lhs, rhs, target.view_mut(), alpha, 1.0).map_err(
                 |error| {
                     Error::Linalg(format!(
@@ -1124,28 +1016,36 @@ impl GxtbExactAoBlocks {
         rhs: ArrayView2<'_, Real>,
     ) -> Result<Array1<Real>> {
         self.validate_matrix_pair("Hadamard column sum", lhs, rhs)?;
-        let mut sums = Array1::<Real>::zeros(self.nao);
-        self.for_each_pair(|row, col| {
-            let value = lhs[[row, col]] * rhs[[row, col]];
-            if !value.is_finite() {
-                return Err(Error::Numerical(format!(
-                    "g-xTB exact AO block Hadamard product ({row},{col}) is invalid: {value}"
-                )));
+        let n = self.nao;
+        let mut row_block = vec![0; n];
+        for (block, indices) in self.blocks.iter().enumerate() {
+            for &row in indices {
+                row_block[row] = block;
             }
-            let updated = sums[col] + value;
-            if !updated.is_finite() {
-                return Err(Error::Numerical(format!(
-                    "g-xTB exact AO block Hadamard column sum {col} is invalid: {updated}"
-                )));
+        }
+        // Column chunks of at least 64 columns; each column adds its block
+        // rows in ascending order, as the serial row-major visit did, so the
+        // chunking does not change any bit.
+        let chunks = n.div_ceil(64).clamp(1, EXACT_BLOCK_ROW_CHUNKS);
+        let parts = crate::parallel::map_chunks(chunks, exact_block_row_workers(n).min(chunks), |chunk| {
+            let span = crate::parallel::chunk_range(n, chunks, chunk);
+            let mut sums = vec![0.0; span.len()];
+            for row in 0..n {
+                let Some(indices) = self.blocks.get(row_block[row]) else { continue };
+                let columns = &indices[indices.partition_point(|&col| col < span.start)
+                    ..indices.partition_point(|&col| col < span.end)];
+                for &col in columns {
+                    sums[col - span.start] += lhs[[row, col]] * rhs[[row, col]];
+                }
             }
-            sums[col] = updated;
-            Ok(())
-        })?;
-        Ok(sums)
+            sums
+        });
+        Ok(Array1::from_iter(parts.into_iter().flatten()))
     }
 
     // Keep the pair-loop invariants visible to each caller so dimensions,
     // strides, and basis pointers are hoisted instead of reloaded per AO pair.
+    #[cfg(all(test, feature = "gxtb-audit"))]
     #[inline(always)]
     pub(crate) fn for_each_pair(
         &self,
@@ -1159,6 +1059,93 @@ impl GxtbExactAoBlocks {
             }
         }
         Ok(())
+    }
+
+    /// Visit every block row of `target` once: `visit(row, columns, target_row)`
+    /// receives the row's ascending block columns and the whole row. Rows run
+    /// over fixed chunks, and each element is written by the chunk owning its
+    /// row, so the pass gives the same bits for any `TB_THREADS`.
+    pub(crate) fn par_rows_mut(
+        &self,
+        target: &mut Array2<Real>,
+        visit: impl Fn(usize, &[usize], &mut [Real]) -> Result<()> + Sync,
+    ) -> Result<()> {
+        self.par_rows_mut_n([target], |row, columns, [target]| visit(row, columns, target))
+    }
+
+    /// `target += scale * source` over whole rows, in parallel: the bits of
+    /// `target += &(source * scale)`.
+    pub(crate) fn par_add_scaled(
+        &self,
+        target: &mut Array2<Real>,
+        source: ArrayView2<'_, Real>,
+        scale: Real,
+    ) -> Result<()> {
+        self.validate_matrix_pair("scaled add", target.view(), source)?;
+        self.par_rows_mut(target, |row, _, target| {
+            for (value, &add) in target.iter_mut().zip(source.row(row)) {
+                *value += add * scale;
+            }
+            Ok(())
+        })
+    }
+
+    /// [`Self::par_rows_mut`] over the same row of `K` targets at once.
+    pub(crate) fn par_rows_mut_n<const K: usize>(
+        &self,
+        mut targets: [&mut Array2<Real>; K],
+        visit: impl Fn(usize, &[usize], [&mut [Real]; K]) -> Result<()> + Sync,
+    ) -> Result<()> {
+        let n = self.nao;
+        if let Some(target) = targets.iter().find(|target| target.dim() != (n, n)) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB exact AO row pass needs ({n},{n}) targets, got {:?}",
+                target.dim()
+            )));
+        }
+        let mut row_block = vec![usize::MAX; n];
+        for (block, indices) in self.blocks.iter().enumerate() {
+            for &row in indices {
+                row_block[row] = block;
+            }
+        }
+        let visit_rows = |span: std::ops::Range<usize>, mut rows: [&mut [Real]; K]| -> Result<()> {
+            for row in span.clone() {
+                if let Some(columns) = self.blocks.get(row_block[row]) {
+                    let offset = (row - span.start) * n;
+                    visit(row, columns, rows.each_mut().map(|rows| &mut rows[offset..][..n]))?;
+                }
+            }
+            Ok(())
+        };
+        if targets.iter().any(|target| !target.is_standard_layout()) {
+            for row in 0..n {
+                let mut owned: [Vec<Real>; K] = std::array::from_fn(|k| targets[k].row(row).to_vec());
+                visit_rows(row..row + 1, owned.each_mut().map(|owned| owned.as_mut_slice()))?;
+                for (target, owned) in targets.iter_mut().zip(&owned) {
+                    target.row_mut(row).assign(&ndarray::ArrayView1::from(owned));
+                }
+            }
+            return Ok(());
+        }
+        let mut rest = targets.map(|target| target.as_slice_mut().expect("standard layout"));
+        let mut chunks = Vec::with_capacity(EXACT_BLOCK_ROW_CHUNKS);
+        for chunk in 0..EXACT_BLOCK_ROW_CHUNKS {
+            let span = crate::parallel::chunk_range(n, EXACT_BLOCK_ROW_CHUNKS, chunk);
+            let split = rest.map(|data| data.split_at_mut(span.len() * n));
+            let mut heads = Vec::with_capacity(K);
+            rest = split.map(|(head, tail)| {
+                heads.push(head);
+                tail
+            });
+            let heads: [&mut [Real]; K] = heads.try_into().unwrap_or_else(|_| unreachable!());
+            chunks.push((span, heads));
+        }
+        crate::parallel::map_dynamic(chunks, exact_block_row_workers(n), |_, (span, rows)| {
+            visit_rows(span, rows)
+        })
+        .into_iter()
+        .collect()
     }
 
     fn scaled_axis_daxpy(
@@ -1186,9 +1173,11 @@ impl GxtbExactAoBlocks {
                 )));
             }
         }
-        self.for_each_pair(|row, column| {
-            let scale = scales[axis.scale_index(row, column)];
-            target[[row, column]] += prefactor * scale * source[[row, column]];
+        self.par_rows_mut(target, |row, columns, target| {
+            for &column in columns {
+                let scale = scales[axis.scale_index(row, column)];
+                target[column] += prefactor * scale * source[[row, column]];
+            }
             Ok(())
         })
     }
@@ -1223,55 +1212,88 @@ impl GxtbExactAoBlocks {
         &self,
         target: &mut Array2<Real>,
         worker_scale: Real,
+        pool: &GxtbMatrixPool,
     ) -> Result<()> {
-        self.symmetric_worker_update_with(target, worker_scale, |_, _, value| value)
+        self.symmetric_worker_update_with(target, worker_scale, pool, |_, _, value| value)
     }
 
     pub(crate) fn symmetric_worker_update_with(
         &self,
         target: &mut Array2<Real>,
         worker_scale: Real,
-        mut finish: impl FnMut(usize, usize, Real) -> Real,
+        pool: &GxtbMatrixPool,
+        finish: impl Fn(usize, usize, Real) -> Real + Sync,
     ) -> Result<()> {
         self.validate_matrix_pair("symmetric worker", target.view(), target.view())?;
         let scales = post_cluster_scales(worker_scale)?;
-        for indices in &self.blocks {
-            for (local_row, &row) in indices.iter().enumerate() {
-                let diagonal = finish(row, row, target[[row, row]] * scales.diagonal);
-                if !diagonal.is_finite() {
-                    return Err(Error::Numerical(format!(
-                        "g-xTB exact AO block diagonal update ({row},{row}) is invalid: {diagonal}"
-                    )));
-                }
-                target[[row, row]] = diagonal;
-                for &col in &indices[..local_row] {
-                    let pair = finish(row, col, scales.symmetric_pair * (target[[row, col]] + target[[col, row]]));
-                    if !pair.is_finite() {
-                        return Err(Error::Numerical(format!(
-                            "g-xTB exact AO block symmetric update ({row},{col}) is invalid: {pair}"
-                        )));
-                    }
-                    target[[row, col]] = pair;
-                    target[[col, row]] = pair;
-                }
+        // Out of place so rows run in parallel: both mirror entries evaluate
+        // `finish(high, low, ...)` on the same inputs, so each pair keeps the
+        // value the serial lower-triangle sweep wrote. Every block row is
+        // written whole, and the blocks cover every row.
+        let owned = std::mem::replace(target, pool.scratch(self.nao));
+        let source = owned.as_standard_layout();
+        let n = self.nao;
+        let values = source.as_slice().expect("standard-layout matrix is contiguous");
+        self.par_rows_mut(target, |row, columns, out| {
+            out.copy_from_slice(&values[row * n..][..n]);
+            for &col in columns {
+                out[col] = if col == row {
+                    finish(row, row, values[row * n + row] * scales.diagonal)
+                } else {
+                    let (high, low) = if row > col { (row, col) } else { (col, row) };
+                    finish(
+                        high,
+                        low,
+                        scales.symmetric_pair * (values[high * n + low] + values[low * n + high]),
+                    )
+                };
             }
-        }
+            Ok(())
+        })?;
+        drop(source);
+        pool.recycle(owned);
         Ok(())
     }
 }
 
+/// Fixed AO row chunks of exact-block element passes.
+const EXACT_BLOCK_ROW_CHUNKS: usize = 128;
+/// Matrix elements (a few ns each) per worker of an element pass, about
+/// 100 us. At 120 atoms (nao 330, 2026-12-07, M4 Max, T=16) the 65_536 floor
+/// ran the passes on one thread (dense_fock 2.0 ms/call); this floor gives
+/// three workers (1.25 ms/call, below the 1.31 ms of an 8_192 floor).
+const EXACT_BLOCK_ELEMENTS_PER_WORKER: usize = 32_768;
+
+fn exact_block_row_workers(nao: usize) -> usize {
+    crate::parallel::thread_count(
+        nao.min(EXACT_BLOCK_ROW_CHUNKS),
+        nao * nao,
+        EXACT_BLOCK_ELEMENTS_PER_WORKER,
+    )
+}
+
 fn matrix_is_symmetric_within_roundoff(matrix: ArrayView2<'_, Real>) -> bool {
-    if matrix.nrows() != matrix.ncols() {
+    const TILE: usize = 64;
+    let n = matrix.nrows();
+    if n != matrix.ncols() {
         return false;
     }
     let mut max_abs = 0.0_f64;
     let mut max_asymmetry = 0.0_f64;
-    for row in 0..matrix.nrows() {
-        for col in row + 1..matrix.ncols() {
-            let upper = matrix[[row, col]];
-            let lower = matrix[[col, row]];
-            max_abs = max_abs.max(upper.abs()).max(lower.abs());
-            max_asymmetry = max_asymmetry.max((upper - lower).abs());
+    // Max reductions are order independent; scan cache tiles so the
+    // transposed reads stay resident.
+    for row_block in (0..n).step_by(TILE) {
+        let row_end = (row_block + TILE).min(n);
+        for col_block in (row_block..n).step_by(TILE) {
+            let col_end = (col_block + TILE).min(n);
+            for row in row_block..row_end {
+                for col in col_block.max(row + 1)..col_end {
+                    let upper = matrix[[row, col]];
+                    let lower = matrix[[col, row]];
+                    max_abs = max_abs.max(upper.abs()).max(lower.abs());
+                    max_asymmetry = max_asymmetry.max((upper - lower).abs());
+                }
+            }
         }
     }
     max_asymmetry <= 32.0 * f64::EPSILON * max_abs.max(1.0)

@@ -459,18 +459,11 @@ impl GxtbCalculation {
     }
 
     fn supports_gamma_nuclear_response(&self) -> bool {
-        use crate::xtb::gxtb::scf::{IterationPolicy, OneElectronPolicy};
+        use crate::xtb::gxtb::scf::IterationPolicy;
         let structure = self.structure();
-        let nao = self.basis().nao();
-        let execution = self.method.execution();
         structure.periodic == PeriodicBoundary::Bulk
             && self.periodic.is_none()
-            && execution.scf.resolve_for_geometry(nao, structure.periodic)
-                == IterationPolicy::CpuF64
-            && execution
-                .one_electron
-                .resolve_for_geometry(nao, structure.periodic)
-                == OneElectronPolicy::CpuF64
+            && self.method.execution().scf == IterationPolicy::CpuF64
     }
 
     pub(in crate::xtb::gxtb) fn interaction_curvature(&mut self, hessian_requested: bool) -> Result<Option<InteractionCurvature>> {

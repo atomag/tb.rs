@@ -553,12 +553,12 @@ pub fn repulsion_gradient_sigma(
 
 /// Evaluate an explicitly selected repulsion derivative convention.
 #[allow(clippy::too_many_arguments)]
-pub fn repulsion_gradient_sigma_with_convention(
+pub fn repulsion_gradient_sigma_with_convention<'a>(
     positions: ArrayView2<'_, Real>,
     element_ids: &[usize],
     atomic_numbers: &[usize],
     coordination_numbers: &[Real],
-    coordination_derivatives: ArrayView3<'_, Real>,
+    coordination_derivatives: impl Into<crate::coordination::CartesianDerivatives<'a>>,
     coordination_strain_derivatives: ArrayView3<'_, Real>,
     charges: &[Real],
     charge_derivatives: ArrayView3<'_, Real>,
@@ -703,7 +703,12 @@ pub fn repulsion_gradient_sigma_with_convention(
         cn_adjoint[iat] = alpha_adjoint[iat]
             * coordination_dependent_alpha_derivative(alpha0, cn_scale, coordination_numbers[iat]);
     }
-    add_atomic_adjoint_cartesian(&cn_adjoint, coordination_derivatives, gradient);
+    match coordination_derivatives.into() {
+        crate::coordination::CartesianDerivatives::Dense(view) => {
+            add_atomic_adjoint_cartesian(&cn_adjoint, view, gradient);
+        }
+        pairs => pairs.add_gradient(&cn_adjoint, gradient),
+    }
     add_atomic_adjoint_strain(&cn_adjoint, coordination_strain_derivatives, sigma);
 
     let mut charge_adjoint = vec![0.0; natoms];

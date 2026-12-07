@@ -28,10 +28,12 @@ pub(crate) use curvature::{contracted_descriptor_response, first_descriptor_resp
 mod metric;
 pub use metric::{cartesian_metric_response, MolecularMetricResponse};
 pub(crate) use metric::{
-    metric_and_populations, molecular_metric_curvature, molecular_shell_derivatives, nuclear_shells,
+    metric_and_populations, molecular_metric_curvature, nuclear_shells,
     AtomicChargeDerivatives, MetricProductSupport, MetricTangents, MolecularBasisDerivatives,
     NuclearMetricResponse,
 };
+#[cfg(test)]
+pub(crate) use metric::molecular_shell_derivatives;
 
 /// Closed/source q-vSZP guarded square-root shift for the CN term.
 pub const QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS: Real = 1.0e-12;
@@ -543,13 +545,9 @@ impl QvszpBasisTable {
             )));
         }
 
-        let mut atom_cgtos = Vec::with_capacity(structure.natoms);
-        for iat in 0..structure.natoms {
-            let atomic_number = structure.elements[iat].atomic_number() as usize;
-            let shells =
-                self.gxtb_normalized_element_shells(atomic_number, effective_charges[iat])?;
-            atom_cgtos.push(adapted_shells_to_cgtos(shells));
-        }
+        let atom_cgtos = per_atom_cgtos(structure, |iat, atomic_number| {
+            self.gxtb_normalized_element_shells(atomic_number, effective_charges[iat])
+        })?;
 
         Ok(BasisSet::from_atom_cgtos(structure, atom_cgtos)?)
     }
@@ -572,13 +570,9 @@ impl QvszpBasisTable {
             )));
         }
 
-        let mut atom_cgtos = Vec::with_capacity(structure.natoms);
-        for iat in 0..structure.natoms {
-            let atomic_number = structure.elements[iat].atomic_number() as usize;
-            let shells = self
-                .gxtb_descriptor_normalized_element_shells(atomic_number, effective_charges[iat])?;
-            atom_cgtos.push(adapted_shells_to_cgtos(shells));
-        }
+        let atom_cgtos = per_atom_cgtos(structure, |iat, atomic_number| {
+            self.gxtb_descriptor_normalized_element_shells(atomic_number, effective_charges[iat])
+        })?;
 
         Ok(BasisSet::from_atom_cgtos(structure, atom_cgtos)?)
     }
@@ -596,13 +590,9 @@ impl QvszpBasisTable {
             )));
         }
 
-        let mut atom_cgtos = Vec::with_capacity(structure.natoms);
-        for iat in 0..structure.natoms {
-            let atomic_number = structure.elements[iat].atomic_number() as usize;
-            let shells =
-                self.gxtb_h0_normalized_element_shells(atomic_number, h0_effective_charges[iat])?;
-            atom_cgtos.push(adapted_shells_to_cgtos(shells));
-        }
+        let atom_cgtos = per_atom_cgtos(structure, |iat, atomic_number| {
+            self.gxtb_h0_normalized_element_shells(atomic_number, h0_effective_charges[iat])
+        })?;
 
         Ok(BasisSet::from_atom_cgtos(structure, atom_cgtos)?)
     }
@@ -638,6 +628,33 @@ impl QvszpBasisTable {
 
 fn adapted_shells_to_cgtos(shells: Vec<QvszpAdaptedShell>) -> Vec<Cgto> {
     shells.into_iter().map(adapted_shell_to_cgto).collect()
+}
+
+/// CGTOs of every atom from `shells(iat, atomic_number)`, built on fixed atom
+/// chunks of the TB_THREADS cohort and returned in atom order. Atoms are
+/// independent, so the result does not depend on the worker count.
+fn per_atom_cgtos<F>(structure: &Structure, shells: F) -> Result<Vec<Vec<Cgto>>>
+where
+    F: Fn(usize, usize) -> Result<Vec<QvszpAdaptedShell>> + Sync,
+{
+    const ATOM_CHUNKS: usize = 64;
+    let natoms = structure.natoms;
+    let chunks = ATOM_CHUNKS.min(natoms.max(1));
+    // About 10 us per atom (one self-overlap per shell).
+    let workers = crate::parallel::thread_count(chunks, natoms, 32);
+    let parts = crate::parallel::map_chunks(chunks, workers, |chunk| {
+        crate::parallel::chunk_range(natoms, chunks, chunk)
+            .map(|iat| {
+                let atomic_number = structure.elements[iat].atomic_number() as usize;
+                Ok(adapted_shells_to_cgtos(shells(iat, atomic_number)?))
+            })
+            .collect::<Result<Vec<_>>>()
+    });
+    let mut atom_cgtos = Vec::with_capacity(natoms);
+    for part in parts {
+        atom_cgtos.extend(part?);
+    }
+    Ok(atom_cgtos)
 }
 
 fn adapted_shell_to_cgto(shell: QvszpAdaptedShell) -> Cgto {
@@ -755,34 +772,46 @@ pub(crate) fn qvszp_descriptor_derivative_cgtos(
             effective_charges.len()
         )));
     }
+    const ATOM_CHUNKS: usize = 128;
+    const ATOMS_PER_WORKER: usize = 32;
     let table = gxtb_qvszp_basis_table();
-    let mut derivatives = Vec::with_capacity(structure.natoms);
-    for atom in 0..structure.natoms {
-        let atomic_number = structure.elements[atom].atomic_number() as usize;
-        let descriptors = if h0_descriptor {
-            table.gxtb_h0_element_shell_descriptors(atomic_number)?
-        } else {
-            table.gxtb_element_shell_descriptors(atomic_number)?
-        };
-        let shells = descriptors
-            .iter()
-            .map(|descriptor| {
-                let state = descriptor.normalization_state(effective_charges[atom])?;
-                let coefficients = descriptor.materialized_coefficient_derivatives(state)?;
-                Ok(Cgto {
-                    angular: descriptor.angular,
-                    nprim: descriptor.primitives.len(),
-                    exponents: descriptor
-                        .primitives
-                        .iter()
-                        .map(|primitive| primitive.exponent)
-                        .collect(),
-                    coefficients: coefficients.to_vec(),
-                    gamma: 0.0,
-                })
+    let natoms = structure.natoms;
+    let chunks = natoms.clamp(1, ATOM_CHUNKS);
+    let workers = crate::parallel::thread_count(chunks, natoms, ATOMS_PER_WORKER);
+    // Atoms are independent; chunks are concatenated in atom order.
+    let parts = crate::parallel::map_chunks(chunks, workers, |chunk| -> Result<Vec<Vec<Cgto>>> {
+        crate::parallel::chunk_range(natoms, chunks, chunk)
+            .map(|atom| {
+                let atomic_number = structure.elements[atom].atomic_number() as usize;
+                let descriptors = if h0_descriptor {
+                    table.gxtb_h0_element_shell_descriptors(atomic_number)?
+                } else {
+                    table.gxtb_element_shell_descriptors(atomic_number)?
+                };
+                descriptors
+                    .iter()
+                    .map(|descriptor| {
+                        let state = descriptor.normalization_state(effective_charges[atom])?;
+                        let coefficients = descriptor.materialized_coefficient_derivatives(state)?;
+                        Ok(Cgto {
+                            angular: descriptor.angular,
+                            nprim: descriptor.primitives.len(),
+                            exponents: descriptor
+                                .primitives
+                                .iter()
+                                .map(|primitive| primitive.exponent)
+                                .collect(),
+                            coefficients: coefficients.to_vec(),
+                            gamma: 0.0,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()
             })
-            .collect::<Result<Vec<_>>>()?;
-        derivatives.push(shells);
+            .collect()
+    });
+    let mut derivatives = Vec::with_capacity(natoms);
+    for part in parts {
+        derivatives.extend(part?);
     }
     Ok(derivatives)
 }
@@ -1331,6 +1360,173 @@ fn qvszp_coordination_response(
     }
 
     Ok((coordination_numbers, dcndr, dcnd_l))
+}
+
+/// Fixed `iat` chunks of the q-vSZP CN adjoint contraction.
+const QVSZP_CN_ADJOINT_CHUNKS: usize = 128;
+/// Pair evaluations (one `exp` each) per worker.
+const QVSZP_CN_ADJOINT_PAIRS_PER_WORKER: usize = 8_192;
+
+/// `sum_A adjoint_A dCN_A/dR` and `sum_A adjoint_A dCN_A/depsilon`.
+///
+/// Equal to contracting the dense derivatives of
+/// [`qvszp_coordination_numbers_with_derivatives`] with `adjoint`, without
+/// forming them: pair `(A, B)` moves both counts, so its radial derivative
+/// carries the weight `adjoint_A + adjoint_B`.  Fixed `A` chunks keep private
+/// partials summed in chunk order, so the result does not depend on the
+/// worker count.
+pub fn qvszp_coordination_number_adjoint_gradient(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+    adjoint: &[Real],
+) -> Result<(Array2<Real>, Array2<Real>)> {
+    const KN: Real = -3.75;
+    const EPS: Real = 1.0e-12;
+    let natoms = structure.natoms;
+    if natoms != structure.elements.len()
+        || natoms != structure.positions.len()
+        || natoms != adjoint.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "q-vSZP CN adjoint needs matching atom/element/position/adjoint counts: natoms={natoms}, elements={}, positions={}, adjoint={}",
+            structure.elements.len(),
+            structure.positions.len(),
+            adjoint.len()
+        )));
+    }
+    if translations.ncols() != 3 || !translations.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(
+            "q-vSZP CN adjoint translations need three finite columns".to_string(),
+        ));
+    }
+    let mut radii = Vec::with_capacity(natoms);
+    for (iat, element) in structure.elements.iter().enumerate() {
+        let atomic_number = element.atomic_number() as usize;
+        radii.push(qvszp_coordination_covalent_radius(atomic_number).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "q-vSZP CN adjoint does not cover atom {iat} with atomic number {atomic_number}"
+            ))
+        })?);
+        let position = structure.positions[iat];
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "q-vSZP CN adjoint position for atom {iat} contains a non-finite value"
+            )));
+        }
+    }
+    let ntranslations = translations.nrows().max(1);
+    let translation = |itr: usize| -> [Real; 3] {
+        if translations.nrows() == 0 {
+            [0.0; 3]
+        } else {
+            [translations[[itr, 0]], translations[[itr, 1]], translations[[itr, 2]]]
+        }
+    };
+    let work: Vec<usize> = (0..natoms).map(|iat| (iat + 1) * ntranslations).collect();
+    let chunks = crate::parallel::balanced_ranges(&work, QVSZP_CN_ADJOINT_CHUNKS);
+    let workers = crate::parallel::thread_count(
+        chunks.len(),
+        natoms * (natoms + 1) / 2 * ntranslations,
+        QVSZP_CN_ADJOINT_PAIRS_PER_WORKER,
+    );
+    let parts = crate::parallel::map_dynamic(chunks, workers, |_, atoms| {
+        let mut gradient = Array2::<Real>::zeros((natoms, 3));
+        let mut sigma = [[0.0; 3]; 3];
+        for iat in atoms {
+            let pi = structure.positions[iat];
+            for jat in 0..=iat {
+                let pj = structure.positions[jat];
+                let covalent_radius = radii[iat] + radii[jat];
+                let weight = if iat == jat { adjoint[iat] } else { adjoint[iat] + adjoint[jat] };
+                for itr in 0..ntranslations {
+                    let shift = translation(itr);
+                    let vector = [
+                        pi.x - pj.x - shift[0],
+                        pi.y - pj.y - shift[1],
+                        pi.z - pj.z - shift[2],
+                    ];
+                    let r2 = vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2];
+                    if r2 < EPS {
+                        continue;
+                    }
+                    let distance = r2.sqrt();
+                    let argument = (distance - covalent_radius) / covalent_radius;
+                    let radial_derivative = KN / (std::f64::consts::PI.sqrt() * covalent_radius)
+                        * (-(KN * argument) * (KN * argument)).exp();
+                    let mut cartesian = [0.0; 3];
+                    for cart in 0..3 {
+                        cartesian[cart] = radial_derivative * vector[cart] / distance;
+                        if iat != jat {
+                            gradient[[iat, cart]] += weight * cartesian[cart];
+                            gradient[[jat, cart]] -= weight * cartesian[cart];
+                        }
+                    }
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            sigma[row][col] += weight * (cartesian[row] * vector[col]);
+                        }
+                    }
+                }
+            }
+        }
+        (gradient, sigma)
+    });
+    let mut gradient = Array2::<Real>::zeros((natoms, 3));
+    let mut sigma = Array2::<Real>::zeros((3, 3));
+    for (part_gradient, part_sigma) in parts {
+        gradient += &part_gradient;
+        for row in 0..3 {
+            for col in 0..3 {
+                sigma[[row, col]] += part_sigma[row][col];
+            }
+        }
+    }
+    Ok((gradient, sigma))
+}
+
+#[cfg(test)]
+mod cn_adjoint_tests {
+    use super::*;
+    use mctc::io::Element;
+    use nalgebra::Point3;
+
+    #[test]
+    fn adjoint_contraction_matches_dense_derivatives() {
+        let structure = Structure::new(
+            vec![Element::Carbon, Element::Hydrogen, Element::Oxygen, Element::Nitrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 0.3, -0.1),
+                Point3::new(-1.2, 2.1, 0.4),
+                Point3::new(0.4, -2.5, 1.1),
+                Point3::new(3.1, 2.2, 1.5),
+            ],
+        )
+        .unwrap();
+        let adjoint = [0.7, -0.3, 1.1, 0.25, -0.9];
+        let zero = Array2::zeros((1, 3));
+        let images = ndarray::array![[0.0, 0.0, 0.0], [7.5, 0.0, 0.0], [-7.5, 0.0, 0.0]];
+        for translations in [zero.view(), images.view()] {
+            let (_, dcndr, dcnd_l) =
+                qvszp_coordination_numbers_with_derivatives(&structure, translations).unwrap();
+            let (gradient, sigma) =
+                qvszp_coordination_number_adjoint_gradient(&structure, translations, &adjoint).unwrap();
+            for moved in 0..structure.natoms {
+                for cart in 0..3 {
+                    let expected: Real =
+                        (0..structure.natoms).map(|atom| adjoint[atom] * dcndr[[cart, moved, atom]]).sum();
+                    assert!((gradient[[moved, cart]] - expected).abs() < 1.0e-13);
+                }
+            }
+            for row in 0..3 {
+                for col in 0..3 {
+                    let expected: Real =
+                        (0..structure.natoms).map(|atom| adjoint[atom] * dcnd_l[[row, col, atom]]).sum();
+                    assert!((sigma[[row, col]] - expected).abs() < 1.0e-13);
+                }
+            }
+        }
+    }
 }
 
 /// q-vSZP coordination numbers for an explicit periodic image set.

@@ -39,7 +39,7 @@ pub fn gemv(matrix: &Array2<Real>, vector: &Array1<Real>) -> Result<Array1<Real>
 /// Elementwise single-precision exponential.
 ///
 /// Default macOS builds use Accelerate vForce. Non-Apple, system-OpenBLAS,
-/// and `force-portable-math` builds use the in-tree SIMD implementation.
+/// and `portable-math` builds use the in-tree SIMD implementation.
 pub fn exp_f32_slice(input: &[f32], output: &mut [f32]) -> Result<()> {
     crate::blas_backend::exp_f32_slice(input, output)
 }
@@ -47,7 +47,7 @@ pub fn exp_f32_slice(input: &[f32], output: &mut [f32]) -> Result<()> {
 /// Elementwise double-precision exponential.
 ///
 /// Default macOS builds use Accelerate vForce. Non-Apple, system-OpenBLAS,
-/// and `force-portable-math` builds use the in-tree SIMD implementation.
+/// and `portable-math` builds use the in-tree SIMD implementation.
 pub fn exp_f64_slice(input: &[f64], output: &mut [f64]) -> Result<()> {
     crate::blas_backend::exp_f64_slice(input, output)
 }
@@ -445,7 +445,7 @@ pub fn gemm2(
     let transb = parse_trans(transb, "gemm2")?;
     let a_view = if transa { a.t() } else { a.view() };
     let b_view = if transb { b.t() } else { b.view() };
-    crate::blas_backend::dgemm_portable(alpha, a_view, b_view, beta, c.view_mut())
+    crate::blas_backend::dgemm(alpha, a_view, b_view, beta, c.view_mut())
 }
 
 /// Matrix-matrix multiply over ndarray views.

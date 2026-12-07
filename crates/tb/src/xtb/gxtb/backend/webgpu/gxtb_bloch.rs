@@ -193,6 +193,7 @@ struct Params {
     values: [f32; 4],
 }
 
+#[cfg(test)]
 pub(crate) struct BlochExchangeGraph {
     pub(crate) fock: wgpu::Buffer,
     pub(crate) overlap_adjoint: wgpu::Buffer,
@@ -200,6 +201,7 @@ pub(crate) struct BlochExchangeGraph {
     response_start: usize,
     passes: Vec<resident_dispatch::ResidentDispatch>,
 }
+#[cfg(test)]
 impl BlochExchangeGraph {
     pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
         for step in &self.passes[..self.response_start] {
@@ -220,6 +222,7 @@ impl BlochExchangeGraph {
 }
 
 impl WebGpuContext {
+    #[cfg(test)]
     pub(crate) fn gxtb_bloch_exchange_f32(
         &self,
         n: usize,
@@ -236,6 +239,7 @@ impl WebGpuContext {
         Ok(graph.fock)
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_gxtb_bloch_exchange_f32(
         &self,
         n: usize,

@@ -71,25 +71,15 @@ fn run() -> Result<()> {
         if accuracy_filter.is_some_and(|requested| requested != accuracy) {
             continue;
         }
-        for (policy, one_electron, scf) in [
-            ("cpu", gxtb::scf::OneElectronPolicy::CpuF64, gxtb::scf::IterationPolicy::CpuF64),
-            (
-                "gpu",
-                gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-                gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
-            ),
-            (
-                "cpu_h0_gpu_scf",
-                gxtb::scf::OneElectronPolicy::CpuF64,
-                gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
-            ),
-            ("gpu_h0_cpu_scf", gxtb::scf::OneElectronPolicy::WebGpuF32Required, gxtb::scf::IterationPolicy::CpuF64),
+        for (policy, scf) in [
+            ("cpu", gxtb::scf::IterationPolicy::CpuF64),
+            ("gpu", gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired),
         ] {
             if policy_filter.is_some_and(|requested| requested != policy) {
                 continue;
             }
             let mut session = Gxtb::default()
-                .with_execution(gxtb::scf::ExecutionPolicy { one_electron, scf })
+                .with_execution(gxtb::scf::ExecutionPolicy { scf })
                 .prepare(structure.clone())?;
             let options = ScfOptions {
                 eigensolver: tb::scf::ScfEigensolver::Sygvd,

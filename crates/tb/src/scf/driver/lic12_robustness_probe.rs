@@ -17,9 +17,6 @@ fn lic12_probe_functional(s: &Structure, basis: &BasisSet, h0: &CoreHamiltonian,
     let mut hooks = GxtbScfHooks::new(
         &gxtb.aes, &mut gxtb.shell_tb_runtime, &gxtb.spin_polarization,
         gxtb.pre_scf_components.as_deref(), &gxtb.model, &mut gxtb.model_cache,
-        crate::xtb::gxtb::scf::IterationPolicy::CpuF64,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        None,
     );
     let mut multipole_input = crate::coulomb::multipole::MultipoleInputScratch::default();
     let energy = evaluate_wavefunction_scf_energy(
@@ -445,9 +442,7 @@ fn doubled_lic12_orbital_derivative_gate() {
             let PreparedMethodScfRuntimeMut::Gxtb(gxtb)=runtime.method else {panic!("gxtb")};
             let hooks=GxtbScfHooks::new(&gxtb.aes,&mut gxtb.shell_tb_runtime,
                 &gxtb.spin_polarization,gxtb.pre_scf_components.as_deref(),
-                &gxtb.model,&mut gxtb.model_cache,
-                crate::xtb::gxtb::scf::IterationPolicy::CpuF64,
-                #[cfg(all(feature="webgpu",not(target_arch="wasm32")))] None);
+                &gxtb.model,&mut gxtb.model_cache,);
             let mut response=ScfAoSigmaResponse::new_with_method_hooks(
                 wfn,&h0,false,true,&s,&basis,&geometry.integrals.overlap,geometry.integrals,
                 geometry.sparse_kernel_cache,geometry.mulliken_projection_cache,
@@ -612,8 +607,7 @@ fn lic12_probe_spin_energy(
         s,basis,geometry.integrals,density).unwrap();
     let mut hooks=GxtbScfHooks::new(&gxtb.aes,&mut gxtb.shell_tb_runtime,
         &gxtb.spin_polarization,gxtb.pre_scf_components.as_deref(),
-        &gxtb.model,&mut gxtb.model_cache,crate::xtb::gxtb::scf::IterationPolicy::CpuF64,
-        #[cfg(all(feature="webgpu",not(target_arch="wasm32")))] None);
+        &gxtb.model,&mut gxtb.model_cache,);
     let mut multipole_input=crate::coulomb::multipole::MultipoleInputScratch::default();
     let energy=evaluate_wavefunction_scf_energy(1,&wfn,s,basis,
         &geometry.integrals.overlap,geometry.h0_matrix,h0,None,None,None,&mut hooks,
@@ -1098,9 +1092,7 @@ fn lic12_prepared_spin_focks(s:&Structure,basis:&BasisSet,h0:&CoreHamiltonian,
     let runtime=prepared.runtime_view_mut().unwrap();let geometry=runtime.geometry.unwrap();
     let PreparedMethodScfRuntimeMut::Gxtb(gxtb)=runtime.method else {panic!("gxtb")};
     let mut hooks=GxtbScfHooks::new(&gxtb.aes,&mut gxtb.shell_tb_runtime,
-        &gxtb.spin_polarization,gxtb.pre_scf_components.as_deref(),&gxtb.model,&mut gxtb.model_cache,
-        crate::xtb::gxtb::scf::IterationPolicy::CpuF64,
-        #[cfg(all(feature="webgpu",not(target_arch="wasm32")))] None);
+        &gxtb.spin_polarization,gxtb.pre_scf_components.as_deref(),&gxtb.model,&mut gxtb.model_cache,);
     let mut raw=build_raw_focks_for_wavefunction_with_method_hooks(
         wfn,h0,false,true,s,basis,geometry.h0_matrix,&geometry.integrals.overlap,
         geometry.integrals,geometry.sparse_kernel_cache,None,None,None,&mut hooks,
@@ -1130,9 +1122,7 @@ fn lic12_check_production_difference(
     let before=format!("{:?}",gxtb.dense_fock.as_mut().unwrap().as_any_mut()
         .downcast_ref::<crate::xtb::gxtb::exchange::Fock>().unwrap());
     let hooks=GxtbScfHooks::new(&gxtb.aes,&mut gxtb.shell_tb_runtime,
-        &gxtb.spin_polarization,gxtb.pre_scf_components.as_deref(),&gxtb.model,&mut gxtb.model_cache,
-        crate::xtb::gxtb::scf::IterationPolicy::CpuF64,
-        #[cfg(all(feature="webgpu",not(target_arch="wasm32")))] None);
+        &gxtb.spin_polarization,gxtb.pre_scf_components.as_deref(),&gxtb.model,&mut gxtb.model_cache,);
     let mut call=|trial:&ElectronicState,budget:usize,owner:bool,f1:&[Array2<f64>]| {
         isolated_trah_density_energy_difference(TrahDensityEnergyContext {
             hamiltonian:h0,structure:s,basis,h0:geometry.h0_matrix,
@@ -1187,13 +1177,6 @@ fn lic12_check_production_difference(
     assert_eq!(direct.ratio,expected.ratio);
     assert_eq!(direct.next_trust_radius,expected.next_trust_radius);
     drop(decide);drop(hooks);
-    for policy in [crate::xtb::gxtb::scf::IterationPolicy::WebGpuF32Required,
-        crate::xtb::gxtb::scf::IterationPolicy::WebGpuF32FusedHybridRequired] {
-        let unsupported=GxtbScfHooks::new(&gxtb.aes,&mut gxtb.shell_tb_runtime,
-            &gxtb.spin_polarization,gxtb.pre_scf_components.as_deref(),&gxtb.model,&mut gxtb.model_cache,
-            policy,#[cfg(all(feature="webgpu",not(target_arch="wasm32")))] None);
-        assert!(!unsupported.supports_density_energy_difference());
-    }
     let standalone=crate::xtb::gxtb::scf::hooks::standalone_gxtb_hooks(s,basis,runtime.cn.unwrap()).unwrap();
     assert!(!standalone.supports_density_energy_difference());
     let after=format!("{:?}",gxtb.dense_fock.as_mut().unwrap().as_any_mut()
@@ -1745,8 +1728,7 @@ fn doubled_lic12_saved_micro_step_gate() {
             let PreparedMethodScfRuntimeMut::Gxtb(gxtb)=runtime.method else {panic!("gxtb")};
             let hooks=GxtbScfHooks::new(&gxtb.aes,&mut gxtb.shell_tb_runtime,
                 &gxtb.spin_polarization,gxtb.pre_scf_components.as_deref(),
-                &gxtb.model,&mut gxtb.model_cache,crate::xtb::gxtb::scf::IterationPolicy::CpuF64,
-                #[cfg(all(feature="webgpu",not(target_arch="wasm32")))] None);
+                &gxtb.model,&mut gxtb.model_cache,);
             let mut response=ScfAoSigmaResponse::new_with_method_hooks(
                 &state,&h0,false,true,&s,&basis,&geometry.integrals.overlap,geometry.integrals,
                 geometry.sparse_kernel_cache,geometry.mulliken_projection_cache,

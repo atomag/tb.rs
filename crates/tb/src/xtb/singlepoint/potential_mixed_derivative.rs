@@ -756,9 +756,6 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
                 gxtb.pre_scf_components.as_deref(),
                 &gxtb.model,
                 &mut gxtb.model_cache,
-                gxtb::scf::IterationPolicy::CpuF64,
-                #[cfg(feature = "webgpu")]
-                None,
             );
             hooks.add_potential(
                 crate::scf::model::ScfMethodInput {
@@ -1329,9 +1326,6 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
                 gxtb.pre_scf_components.as_deref(),
                 &gxtb.model,
                 &mut gxtb.model_cache,
-                gxtb::scf::IterationPolicy::CpuF64,
-                #[cfg(feature = "webgpu")]
-                None,
             );
             hooks.add_potential(
                 crate::scf::model::ScfMethodInput {

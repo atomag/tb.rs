@@ -2,6 +2,11 @@
 // Associated items included inside impl CoreHamiltonian; preserve writer order.
 
 impl CoreHamiltonian {
+    /// Fixed atom chunks of the Hamiltonian gradient traversal.
+    const H0_GRADIENT_CHUNKS: usize = 128;
+    /// Shell pairs (about 4 us each with q-vSZP adjoints) per gradient worker.
+    const H0_GRADIENT_SHELL_PAIRS_PER_WORKER: usize = 500;
+
     /// Compute Hamiltonian gradient and stress tensor
     ///
     /// This computes:
@@ -65,6 +70,8 @@ impl CoreHamiltonian {
             basis,
             None,
             None,
+            None,
+            None,
             spin_inputs,
             pot,
             shell_selfenergy,
@@ -121,6 +128,8 @@ impl CoreHamiltonian {
             scf_basis,
             None,
             None,
+            None,
+            None,
             spin_inputs,
             pot,
             shell_selfenergy,
@@ -157,6 +166,49 @@ impl CoreHamiltonian {
         sigma: &mut Array2<Real>,
         workspace: &mut HamiltonianGradientWorkspace,
     ) -> Result<()> {
+        self.get_gxtb_hamiltonian_gradient_and_qvszp_adjoints_into_dual_basis(
+            structure,
+            h0_context,
+            h0_basis,
+            scf_basis,
+            spin_inputs,
+            pot,
+            shell_selfenergy,
+            dsedcn,
+            h0_derivative_cgtos,
+            h0_qeff_adjoint,
+            None,
+            d_edcn,
+            gradient,
+            sigma,
+            workspace,
+        )
+    }
+
+    /// As [`Self::get_gxtb_hamiltonian_gradient_and_qvszp_adjoint_into_dual_basis`],
+    /// optionally also accumulating the offsite normal-basis q-vSZP
+    /// coefficient adjoint from the same normal-basis multipole blocks.
+    /// `pot.vdp` must already contain the static anisotropy field; the onsite
+    /// owner is left to `gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn get_gxtb_hamiltonian_gradient_and_qvszp_adjoints_into_dual_basis(
+        &self,
+        structure: &Structure,
+        h0_context: &HamiltonianDerivativeContext,
+        h0_basis: &BasisSet,
+        scf_basis: &BasisSet,
+        spin_inputs: &HamiltonianSpinInputs<'_>,
+        pot: &FinalizedScfPotential<'_>,
+        shell_selfenergy: &[Real],
+        dsedcn: &[Real],
+        h0_derivative_cgtos: &[Vec<Cgto>],
+        h0_qeff_adjoint: &mut Array1<Real>,
+        normal_offsite: Option<(&[Vec<Cgto>], &mut Array1<Real>)>,
+        d_edcn: &mut Array1<Real>,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+        workspace: &mut HamiltonianGradientWorkspace,
+    ) -> Result<()> {
         if !self.is_gxtb() {
             return Err(Error::InvalidInput(
                 "fused q-vSZP Hamiltonian gradients are defined only for g-xTB".to_string(),
@@ -173,6 +225,7 @@ impl CoreHamiltonian {
                 h0_basis.nao, h0_basis.nsh, scf_basis.nao, scf_basis.nsh
             )));
         }
+        let (normal_derivative_cgtos, normal_qeff_adjoint) = normal_offsite.unzip();
         self.get_hamiltonian_gradient_into_with_multipole_basis(
             structure,
             h0_context,
@@ -180,6 +233,8 @@ impl CoreHamiltonian {
             scf_basis,
             Some(h0_derivative_cgtos),
             Some(h0_qeff_adjoint),
+            normal_derivative_cgtos,
+            normal_qeff_adjoint,
             spin_inputs,
             pot,
             shell_selfenergy,
@@ -200,6 +255,8 @@ impl CoreHamiltonian {
         multipole_basis: &BasisSet,
         h0_derivative_cgtos: Option<&[Vec<Cgto>]>,
         mut h0_qeff_adjoint: Option<&mut Array1<Real>>,
+        normal_derivative_cgtos: Option<&[Vec<Cgto>]>,
+        mut normal_qeff_adjoint: Option<&mut Array1<Real>>,
         spin_inputs: &HamiltonianSpinInputs<'_>,
         pot: &FinalizedScfPotential<'_>,
         shell_selfenergy: &[Real],
@@ -250,6 +307,16 @@ impl CoreHamiltonian {
                     adjoint.len()
                 )));
             }
+            adjoint.fill(0.0);
+        }
+        if normal_derivative_cgtos.is_some_and(|cgtos| cgtos.len() != nat)
+            || normal_qeff_adjoint.as_ref().is_some_and(|adjoint| adjoint.len() != nat)
+        {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB fused normal q-vSZP adjoint needs {nat} atom CGTO lists and outputs"
+            )));
+        }
+        if let Some(adjoint) = normal_qeff_adjoint.as_deref_mut() {
             adjoint.fill(0.0);
         }
         d_edcn.fill(0.0);
@@ -303,78 +370,45 @@ impl CoreHamiltonian {
             stats.preparation_time += started.elapsed();
         }
 
-        let atom_work = context.atom_work();
-        let total_work = context.total_shell_pair_work();
-        let thread_count = thread_count(nat, total_work, 20_000);
-        let ranges = balanced_ranges(atom_work, thread_count);
+        // Fixed atom chunks balanced by shell-pair work, independent of the
+        // thread count, claimed dynamically and summed in chunk order: the
+        // result has the same bits for every `TB_THREADS`.
+        let chunks = balanced_ranges(context.atom_work(), Self::H0_GRADIENT_CHUNKS);
+        let workers = thread_count(
+            chunks.len(),
+            context.total_shell_pair_work(),
+            Self::H0_GRADIENT_SHELL_PAIRS_PER_WORKER,
+        );
         let collect_timing = timing.is_some();
-        let partials = if ranges.len() == 1 {
-            let range = ranges
-                .into_iter()
-                .next()
-                .expect("non-empty H0 gradient range");
-            vec![h0_gradient_partial_for_range(
+        let atom_type_indices = workspace.h0_metadata.atom_type_indices();
+        let shell_meta = workspace.h0_metadata.shell_meta();
+        let shell_pair_screening_cutoff2 = workspace.h0_metadata.shell_pair_screening_cutoff2();
+        let vao_charge = vao_charge.as_slice();
+        let vao_magnet = vao_magnet.as_deref();
+        let spin_inputs = *spin_inputs;
+        let partials = crate::parallel::map_dynamic(chunks, workers, |_, range| {
+            h0_gradient_partial_for_range(
                 range,
                 self,
                 structure,
                 basis,
                 multipole_basis,
                 context,
-                workspace.h0_metadata.atom_type_indices(),
-                workspace.h0_metadata.shell_meta(),
-                workspace.h0_metadata.shell_pair_screening_cutoff2(),
+                atom_type_indices,
+                shell_meta,
+                shell_pair_screening_cutoff2,
                 multipole_shell_pair_screening_cutoff2,
                 h0_derivative_cgtos,
-                *spin_inputs,
-                vao_charge.as_slice(),
-                vao_magnet.as_deref(),
+                normal_derivative_cgtos,
+                spin_inputs,
+                vao_charge,
+                vao_magnet,
                 &atom_potentials,
                 shell_selfenergy,
                 dsedcn,
                 collect_timing,
-            )]
-        } else {
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(ranges.len());
-                for range in ranges {
-                    let vao_magnet = vao_magnet.as_deref();
-                    let vao_charge = vao_charge.as_slice();
-                    let atom_type_indices = workspace.h0_metadata.atom_type_indices();
-                    let shell_meta = workspace.h0_metadata.shell_meta();
-                    let shell_pair_screening_cutoff2 =
-                        workspace.h0_metadata.shell_pair_screening_cutoff2();
-                    let multipole_shell_pair_screening_cutoff2 =
-                        multipole_shell_pair_screening_cutoff2;
-                    let atom_potentials = &atom_potentials;
-                    handles.push(scope.spawn(move || {
-                        h0_gradient_partial_for_range(
-                            range,
-                            self,
-                            structure,
-                            basis,
-                            multipole_basis,
-                            context,
-                            atom_type_indices,
-                            shell_meta,
-                            shell_pair_screening_cutoff2,
-                            multipole_shell_pair_screening_cutoff2,
-                            h0_derivative_cgtos,
-                            *spin_inputs,
-                            vao_charge,
-                            vao_magnet,
-                            atom_potentials,
-                            shell_selfenergy,
-                            dsedcn,
-                            collect_timing,
-                        )
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .map(|handle| handle.join().expect("parallel H0 gradient worker panicked"))
-                    .collect::<Vec<_>>()
-            })
-        };
+            )
+        });
         for partial in partials {
             let partial = partial?;
             let d_edcn_slice = d_edcn
@@ -384,6 +418,11 @@ impl CoreHamiltonian {
             if let Some(adjoint) = h0_qeff_adjoint.as_deref_mut() {
                 for atom in 0..nat {
                     adjoint[atom] += partial.h0_qeff_adjoint[atom];
+                }
+            }
+            if let Some(adjoint) = normal_qeff_adjoint.as_deref_mut() {
+                for atom in 0..nat {
+                    adjoint[atom] += partial.normal_qeff_adjoint[atom];
                 }
             }
             if let Some(stats) = timing.as_mut() {

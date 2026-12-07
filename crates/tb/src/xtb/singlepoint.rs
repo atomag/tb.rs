@@ -74,7 +74,8 @@ use crate::xtb::h0::{
 };
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
-    gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers_with_derivatives,
+    gxtb_qvszp_effective_charge_parameters, qvszp_coordination_number_adjoint_gradient,
+    qvszp_coordination_numbers_with_derivatives,
     qvszp_descriptor_derivative_cgtos, qvszp_effective_charge_derivatives,
 };
 use mctc::env::Real;
@@ -166,8 +167,6 @@ pub(crate) fn xtb_singlepoint_with_runtime(
     Ok(result)
 }
 
-#[cfg(test)]
-mod lifetime_bench;
 mod pipeline;
 pub(crate) use pipeline::xtb_singlepoint_with_runtime_impl;
 
@@ -1543,10 +1542,17 @@ enum GxtbQvszpNormalAdjointSource<'a, 'potential> {
         /// Cartesian derivative traversal.  When present, the later q-vSZP
         /// chain consumes it directly instead of replaying the H0 pair graph.
         prepared_h0_basis_response: Option<&'a Array1<Real>>,
+        /// Offsite normal-basis coefficient adjoint accumulated inside the
+        /// same fused H0 traversal (its `vdp` includes the anisotropy field).
+        /// When present only the onsite owner is evaluated here.
+        prepared_normal_offsite_basis_response: Option<&'a Array1<Real>>,
         /// Whether to include the density-independent core Hamiltonian
         /// (`H0 + H_ACP + H_aniso`) q-vSZP coefficient derivatives in addition
         /// to the AO-lowering and overlap/Pulay terms.
         include_core_hamiltonian: bool,
+        /// The calculator's g-xTB core Hamiltonian. With one basis type per
+        /// atom its tables are `O(N^2)`; rebuilt only when absent.
+        h0: Option<&'a CoreHamiltonian>,
     },
     /// Focused component-test surface for the reconstructed fixed-density
     /// scalar ledger. Normal runtime never selects this route.
@@ -1745,7 +1751,24 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
             }
         }
     }
-    let h0 = CoreHamiltonian::new_gxtb(mol, h0_basis)?;
+    let runtime_h0 = match normal_source {
+        GxtbQvszpNormalAdjointSource::RuntimeFinalPotential { h0, .. } => h0,
+        GxtbQvszpNormalAdjointSource::ReconstructedDiagnostic => None,
+    };
+    let rebuilt_h0;
+    let h0 = match runtime_h0 {
+        Some(h0) => {
+            debug_assert!(
+                CoreHamiltonian::new_gxtb(mol, h0_basis).is_ok_and(|rebuilt| rebuilt == *h0),
+                "runtime g-xTB H0 differs from the q-vSZP H0 basis tables"
+            );
+            h0
+        }
+        None => {
+            rebuilt_h0 = CoreHamiltonian::new_gxtb(mol, h0_basis)?;
+            &rebuilt_h0
+        }
+    };
     let mut qeff_adjoint = Array1::<Real>::zeros(mol.natoms);
     let mut h0_qeff_adjoint = Array1::<Real>::zeros(mol.natoms);
     let acp_model = AcpModel::new(AcpParameters::from_gxtb_tables())?;
@@ -1940,11 +1963,17 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         derivative_context,
         shell_charges: _,
         prepared_finite_acp_basis_response,
+        prepared_normal_offsite_basis_response,
         include_core_hamiltonian,
         ..
     } = normal_source
     {
         let normal_started = collect_timing.then(Instant::now);
+        if prepared_normal_offsite_basis_response.is_some() && !include_core_hamiltonian {
+            return Err(Error::InvalidInput(
+                "fused normal q-vSZP offsite adjoint requires the anisotropy field".to_string(),
+            ));
+        }
         qeff_adjoint = gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy(
             &h0,
             mol,
@@ -1955,7 +1984,11 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
             potential,
             normal_derivative_cgtos,
             include_core_hamiltonian,
+            prepared_normal_offsite_basis_response.is_none(),
         )?;
+        if let Some(offsite) = prepared_normal_offsite_basis_response {
+            qeff_adjoint += offsite;
+        }
         if let Some(started) = normal_started {
             eprintln!(
                 "DBG_QVSZP_TIMING name=normal_h0_adjoint total_ms={:.3}",
@@ -2492,11 +2525,11 @@ fn gxtb_periodic_acp_response_from_charge_density(
     ))
 }
 
-fn gxtb_acp_fixed_density_response_from_charge_density(
+fn gxtb_acp_fixed_density_response_from_charge_density<'a>(
     mol: &Structure,
     components: &PreparedSystem,
     charge_density: ArrayView2<'_, Real>,
-    internal_dcndr: ArrayView3<'_, Real>,
+    internal_dcndr: impl Into<tb_gxtb::coordination::CartesianDerivatives<'a>>,
 ) -> Result<GxtbAcpFixedDensityResponse> {
     if mol.periodic != PeriodicBoundary::None {
         return Ok(gxtb_periodic_acp_response_from_charge_density(
@@ -2538,11 +2571,11 @@ fn gxtb_acp_fixed_density_response_from_charge_density(
 
 /// Evaluate the two finite ACP Cartesian owners and the q-vSZP coefficient
 /// adjoint in their exact shared AO--auxiliary traversal.
-fn gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density(
+fn gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density<'a>(
     mol: &Structure,
     components: &PreparedSystem,
     charge_density: ArrayView2<'_, Real>,
-    internal_dcndr: ArrayView3<'_, Real>,
+    internal_dcndr: impl Into<tb_gxtb::coordination::CartesianDerivatives<'a>>,
     normal_derivative_cgtos: &[Vec<Cgto>],
 ) -> Result<(GxtbAcpFixedDensityResponse, Array1<Real>)> {
     if mol.periodic != PeriodicBoundary::None {
@@ -3242,23 +3275,19 @@ fn component_with_molecular_sigma(
 
 /// Push one AES rank's dipole-response-scale adjoint through the internal-CN
 /// chain rule into that rank's gradient and sigma destinations.
-fn apply_aes_scale_adjoint_cn_chain(
+fn apply_aes_scale_adjoint_cn_chain<'a>(
     structure: &Structure,
     scale_adjoint: &[Real],
     scale_dcn: &[Real],
-    internal_dcndr: ArrayView3<'_, Real>,
+    internal_dcndr: impl Into<tb_gxtb::coordination::CartesianDerivatives<'a>>,
     internal_dcnd_l: ArrayView3<'_, Real>,
     gradient: &mut Array2<Real>,
     sigma: &mut Array2<Real>,
 ) {
+    let weights: Vec<_> = scale_adjoint.iter().zip(scale_dcn).map(|(a, b)| a * b).collect();
+    internal_dcndr.into().add_gradient(&weights, gradient);
     for cn_atom in 0..structure.natoms {
-        let d_edcn = scale_adjoint[cn_atom] * scale_dcn[cn_atom];
-        for moved_atom in 0..structure.natoms {
-            for cart in 0..3 {
-                gradient[[moved_atom, cart]] +=
-                    internal_dcndr[[cart, moved_atom, cn_atom]] * d_edcn;
-            }
-        }
+        let d_edcn = weights[cn_atom];
         for row in 0..3 {
             for col in 0..3 {
                 sigma[[row, col]] += internal_dcnd_l[[row, col, cn_atom]] * d_edcn;
@@ -3385,7 +3414,7 @@ fn gxtb_tb_aes_response_from_live_accepted_moments(
             )
         })?;
     let internal_cn = internal_coordination.coordination_numbers();
-    let internal_dcndr = internal_coordination.cartesian_derivatives();
+    let internal_dcndr = internal_coordination.cartesian();
     let internal_dcnd_l = internal_coordination.lattice_derivatives();
     let tb = grad_stage("tbaes.shell_tb_gradient", || {
         shell_tb.fixed_charge_explicit_gradient_with_cn_lattice_derivatives(
@@ -4926,15 +4955,6 @@ fn add_gxtb_qvszp_basis_response_gradient_sigma(
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_QVSZP_TIMING").is_some();
     let positions = model.positions_from_structure(mol)?;
     let mut eeqbc_cache = model.new_cache();
-    let cn_started = collect_timing.then(Instant::now);
-    let (_, qvszp_dcndr, qvszp_dcnd_l) =
-        qvszp_coordination_numbers_with_derivatives(mol, components.state.translations())?;
-    if let Some(started) = cn_started {
-        eprintln!(
-            "DBG_QVSZP_TIMING name=cn_derivatives total_ms={:.3}",
-            1.0e3 * started.elapsed().as_secs_f64()
-        );
-    }
     // The q-vSZP basis differentiated here is the immutable prepared basis
     // used by the forward H0/Fock writer.  Re-solving EEQBC through the finite
     // response path silently created a different periodic charge state and
@@ -4994,19 +5014,13 @@ fn add_gxtb_qvszp_basis_response_gradient_sigma(
     let chain_started = collect_timing.then(Instant::now);
     *gradient += &eeqbc_response.gradient;
     *sigma += &eeqbc_response.sigma;
-    for atom in 0..mol.natoms {
-        for moved_atom in 0..mol.natoms {
-            for cart in 0..3 {
-                gradient[[moved_atom, cart]] +=
-                    cn_adjoint[atom] * qvszp_dcndr[[cart, moved_atom, atom]];
-            }
-        }
-        for row in 0..3 {
-            for col in 0..3 {
-                sigma[[row, col]] += cn_adjoint[atom] * qvszp_dcnd_l[[row, col, atom]];
-            }
-        }
-    }
+    let (cn_gradient, cn_sigma) = qvszp_coordination_number_adjoint_gradient(
+        mol,
+        components.state.translations(),
+        cn_adjoint.as_slice().expect("owned q-vSZP CN adjoint"),
+    )?;
+    *gradient += &cn_gradient;
+    *sigma += &cn_sigma;
     if let Some(started) = chain_started {
         eprintln!(
             "DBG_QVSZP_TIMING name=chain_contraction total_ms={:.3}",
@@ -5171,13 +5185,14 @@ fn apply_cn_chain_rule(
     );
 }
 
-fn apply_cn_chain_rule_views(
+fn apply_cn_chain_rule_views<'a>(
     gradient: &mut Array2<Real>,
     sigma: &mut Array2<Real>,
-    dcndr: ArrayView3<'_, Real>,
+    dcndr: impl Into<tb_gxtb::coordination::CartesianDerivatives<'a>>,
     dcnd_l: ArrayView3<'_, Real>,
     d_edcn: &Array1<Real>,
 ) {
+    let dcndr = dcndr.into();
     let nat = d_edcn.len();
     assert_eq!(
         gradient.dim(),
@@ -5199,13 +5214,7 @@ fn apply_cn_chain_rule_views(
         (3, 3, nat),
         "CN lattice derivatives have the wrong shape"
     );
-    for iat in 0..nat {
-        for jat in 0..nat {
-            for cart in 0..3 {
-                gradient[[iat, cart]] += dcndr[[cart, iat, jat]] * d_edcn[jat];
-            }
-        }
-    }
+    dcndr.add_gradient(d_edcn.as_slice().expect("contiguous CN adjoint"), gradient);
 
     for iat in 0..nat {
         for row in 0..3 {
@@ -7804,7 +7813,9 @@ mod runtime_guard_tests {
                 prepared_finite_acp_basis_response: None,
                 prepared_normal_derivative_cgtos: None,
                 prepared_h0_basis_response: None,
+                prepared_normal_offsite_basis_response: None,
                 include_core_hamiltonian: true,
+                h0: None,
             },
         )
         .expect("construct recovered runtime q-vSZP adjoints");

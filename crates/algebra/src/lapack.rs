@@ -5,6 +5,7 @@ mod allocator_integration_tests;
 mod daxpy;
 mod dcopy;
 mod ddot;
+mod dense_factor;
 mod dgemm;
 #[cfg(test)]
 mod dgemv;
@@ -65,7 +66,6 @@ mod dsteqr;
 mod dsterf;
 #[cfg(test)]
 mod dswap;
-mod dsyevd;
 mod dsyevr;
 mod dsygst;
 mod dsymv;
@@ -81,8 +81,11 @@ mod idamax;
 mod iladlc;
 mod iladlr;
 mod ilaenv;
+mod occupied_update;
 mod partial_eigen;
 mod scratch;
+mod standard_eigen;
+pub(crate) mod tridiag_lower;
 mod support;
 mod sygvd;
 mod sygvr;
@@ -90,6 +93,10 @@ mod trsm_blocked;
 mod vector_view;
 mod zgeev;
 mod zheevd;
+
+pub use occupied_update::{
+    OccupiedSubspace, OccupiedUpdateOptions, OccupiedUpdateRejection, OccupiedUpdateStats,
+};
 
 use crate::{Error, Real, Result};
 use dsygst::{
@@ -99,6 +106,23 @@ use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayViewMut2, Data};
 use num_complex::Complex64;
 use std::cell::RefCell;
+
+/// Work (flop-scale units) each additional `TB_THREADS` worker must receive
+/// before a faer factorization or triangular solve takes it.
+const FAER_MIN_WORK_PER_THREAD: usize = 16_000_000;
+
+/// faer parallelism for one kernel: the `TB_THREADS` workers its work pays
+/// for, serial inside a parallel region, never faer's global default.
+pub(crate) fn faer_par(work_items: usize, total_work: usize) -> faer::Par {
+    let threads =
+        crate::parallel::thread_count(work_items, total_work, FAER_MIN_WORK_PER_THREAD);
+    #[cfg(not(target_arch = "wasm32"))]
+    if threads > 1 {
+        return faer::Par::rayon(threads);
+    }
+    let _ = threads;
+    faer::Par::Seq
+}
 
 /// Factor a symmetric positive definite matrix in its lower triangle.
 pub fn factor_lower(mut a: ArrayViewMut2<'_, Real>) -> Result<()> {
@@ -110,7 +134,7 @@ pub fn factor_lower(mut a: ArrayViewMut2<'_, Real>) -> Result<()> {
             "Cholesky requires a square matrix".into(),
         ));
     }
-    let par = faer::get_global_parallelism();
+    let par = faer_par(n, n.saturating_mul(n).saturating_mul(n) / 3);
     let params = Default::default();
     let mut scratch = MemBuffer::new(factor::cholesky_in_place_scratch::<Real>(n, par, params));
     let (rs, cs) = (a.strides()[0], a.strides()[1]);
@@ -157,10 +181,11 @@ pub fn solve_lower_view(
             ),
         )
     };
+    let work = n.saturating_mul(n).saturating_mul(m);
     faer::linalg::triangular_solve::solve_lower_triangular_in_place::<Real, _, _, _>(
         l,
         b,
-        faer::get_global_parallelism(),
+        faer_par(n, work),
     );
     Ok(())
 }
@@ -810,45 +835,6 @@ pub fn complex_general_eigenvalues_eigenvectors(
     zgeev::complex_general_eigenvalues_eigenvectors(matrix)
 }
 
-/// Compute symmetric eigenvalues and eigenvectors in place using `faer` via the
-/// upper triangle of `matrix`, overwriting `matrix` with column eigenvectors.
-pub fn faer_eigenvalues_eigenvectors_in_place(
-    matrix: &mut Array2<Real>,
-    eigenvalues: &mut Array1<Real>,
-) -> Result<()> {
-    if matrix.nrows() != matrix.ncols() || eigenvalues.len() != matrix.nrows() {
-        return Err(Error::InvalidInput(
-            "faer_eigenvalues_eigenvectors_in_place: workspace shape mismatch".to_string(),
-        ));
-    }
-    sygvd::faer_self_adjoint_eigen_into(
-        matrix,
-        eigenvalues.as_slice_mut().ok_or_else(|| {
-            Error::InvalidInput(
-                "faer_eigenvalues_eigenvectors_in_place: eigenvalues must be contiguous"
-                    .to_string(),
-            )
-        })?,
-    )?;
-    Ok(())
-}
-
-/// Compute symmetric eigenvalues and eigenvectors using `faer` from the upper
-/// triangle of `matrix`.
-pub fn faer_eigenvalues_eigenvectors(
-    matrix: &Array2<Real>,
-) -> Result<(Array1<Real>, Array2<Real>)> {
-    if matrix.nrows() != matrix.ncols() {
-        return Err(Error::InvalidInput(
-            "faer_eigenvalues_eigenvectors: matrix must be square".to_string(),
-        ));
-    }
-    let mut vectors = matrix.clone();
-    let mut eigenvalues = Array1::zeros(matrix.nrows());
-    faer_eigenvalues_eigenvectors_in_place(&mut vectors, &mut eigenvalues)?;
-    Ok((eigenvalues, vectors))
-}
-
 /// Compute Hermitian eigenvalues and eigenvectors of a complex square matrix.
 ///
 /// Returns `(eigenvalues, eigenvectors)` with eigenvectors stored as columns,
@@ -1212,44 +1198,9 @@ pub(crate) fn copy_symmetric_from_upper_into(source: &Array2<Real>, target: &mut
     }
 }
 
-pub(crate) fn cholesky_upper_in_place(matrix: &mut Array2<Real>) -> Result<()> {
-    if matrix.nrows() != matrix.ncols() {
-        return Err(Error::InvalidInput(
-            "potrf: matrix must be square".to_string(),
-        ));
-    }
+pub(crate) use dense_factor::cholesky_upper_in_place;
 
-    let n = matrix.nrows();
-    for j in 0..n {
-        let mut diag = matrix[[j, j]];
-        for k in 0..j {
-            let ukj = matrix[[k, j]];
-            diag -= ukj * ukj;
-        }
-        if !diag.is_finite() || diag <= 0.0 {
-            return Err(Error::Numerical(format!(
-                "potrf: overlap matrix is not SPD at column {}",
-                j
-            )));
-        }
-        let diag = diag.sqrt();
-        matrix[[j, j]] = diag;
-
-        for col in (j + 1)..n {
-            let mut value = matrix[[j, col]];
-            for k in 0..j {
-                value -= matrix[[k, j]] * matrix[[k, col]];
-            }
-            matrix[[j, col]] = value / diag;
-        }
-        for row in (j + 1)..n {
-            matrix[[row, j]] = 0.0;
-        }
-    }
-
-    Ok(())
-}
-
+#[cfg(test)]
 pub(crate) fn cholesky_lower_in_place(matrix: &mut Array2<Real>) -> Result<()> {
     if matrix.nrows() != matrix.ncols() {
         return Err(Error::InvalidInput(
@@ -1657,20 +1608,6 @@ impl GeneralizedEigenSolver {
             }
             _ => Err(Error::InvalidInput(
                 "sharing prepared overlap requires SYGVD".into(),
-            )),
-        }
-    }
-
-    /// Use `faer`'s self-adjoint eigensolver for the standard-space solve inside
-    /// a prepared `SYGVD` generalized eigenproblem.
-    pub fn use_faer_standard_eigensolver(&mut self) -> Result<()> {
-        match (&self.algorithm, &mut self.backend) {
-            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
-                solver.use_faer_standard_eigensolver();
-                Ok(())
-            }
-            _ => Err(Error::InvalidInput(
-                "generalized_eigenvalue: faer standard stage requires SYGVD".to_string(),
             )),
         }
     }
@@ -2659,37 +2596,9 @@ pub(crate) mod tests {
         );
     }
 
-    #[cfg(feature = "force-portable-math")]
+    #[cfg(feature = "portable-math")]
     #[test]
     fn forced_portable_hermitian_eigensolver_is_faer() {
         assert_eq!(hermitian_eigensolver_name(), "faer");
-    }
-
-    #[test]
-    fn test_faer_eigenvalues_eigenvectors_matches_symmetric_reference() {
-        let mut matrix = Array2::<Real>::zeros((9, 9));
-        for row in 0..matrix.nrows() {
-            matrix[[row, row]] = 1.5 + 0.35 * row as Real;
-            for col in (row + 1)..matrix.ncols() {
-                matrix[[row, col]] = (((row + 1) * (col + 3)) as Real * 0.29).sin() * 0.12;
-                matrix[[col, row]] = -999.0;
-            }
-        }
-        let symmetric = symmetric_from_upper(&matrix);
-        let (ref_values, _) = eigenvalues_eigenvectors(&matrix).unwrap();
-        let (values, vectors) = faer_eigenvalues_eigenvectors(&matrix).unwrap();
-
-        for i in 0..values.len() {
-            assert!(
-                (values[i] - ref_values[i]).abs() < 1.0e-12,
-                "eigenvalue {i} differed: {} vs {}",
-                values[i],
-                ref_values[i]
-            );
-        }
-        let lambda = Array2::from_diag(&values);
-        let residual = symmetric.dot(&vectors) - vectors.dot(&lambda);
-        let max_residual = residual.iter().fold(0.0_f64, |acc, v| acc.max(v.abs()));
-        assert!(max_residual < 1.0e-12, "max residual {max_residual:.3e}");
     }
 }

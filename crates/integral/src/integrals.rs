@@ -613,19 +613,6 @@ where
 /// Result of libcint-shaped primitive-pair screening for one shell pair.
 pub(crate) struct ScreenedPairBlock {
     pub block: Option<Vec<f64>>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub evaluated_primitive_pairs: usize,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub screened_primitive_pairs: usize,
-}
-
-/// Overlap and kinetic shell blocks from one primitive-pair traversal.
-#[cfg(test)]
-pub(crate) struct ScreenedOverlapKineticPairBlocks {
-    pub overlap: Option<Vec<f64>>,
-    pub kinetic: Option<Vec<f64>>,
-    pub evaluated_primitive_pairs: usize,
-    pub screened_primitive_pairs: usize,
 }
 
 pub(crate) fn pair_screening_data(sa: &Shell, sb: &Shell, angular_increment: usize) -> (f64, f64) {
@@ -748,7 +735,6 @@ where
 
     let mut block = vec![0.0; sa.n_cart() * sb.n_cart()];
     let mut evaluated_primitive_pairs = 0usize;
-    let mut screened_primitive_pairs = 0usize;
     for pj in 0..sb.n_prim() {
         let beta = sb.exponents()[pj];
         let coeff_b = sb.primitive_coeff(pj).abs();
@@ -758,7 +744,6 @@ where
             let significant =
                 primitive_pair_is_significant(rr, log_rr, alpha, beta, coeff_a, coeff_b, expcutoff);
             if !significant {
-                screened_primitive_pairs += 1;
                 continue;
             }
             evaluated_primitive_pairs += 1;
@@ -768,127 +753,6 @@ where
     }
     ScreenedPairBlock {
         block: (evaluated_primitive_pairs > 0).then_some(block),
-        evaluated_primitive_pairs,
-        screened_primitive_pairs,
-    }
-}
-
-/// Contract several ket overlap degrees from one screened primitive traversal.
-///
-/// `sb.l()` must equal the highest degree. The result stores one Cartesian
-/// shell block for each degree, in input order.
-#[cfg(test)]
-pub(crate) fn contract_pair_overlap_ket_ladder_screened(
-    sa: &Shell,
-    sb: &Shell,
-    ket_degrees: &[usize],
-    expcutoff: f64,
-) -> ScreenedPairBlock {
-    debug_assert!(!ket_degrees.is_empty());
-    debug_assert_eq!(ket_degrees.iter().copied().max(), Some(sb.l()));
-    let (rr, log_rr) = pair_screening_data(sa, sb, 0);
-    let block_len = sa.n_cart()
-        * ket_degrees
-            .iter()
-            .map(|&degree| crate::math::am::n_cart(degree))
-            .sum::<usize>();
-    let mut block = vec![0.0; block_len];
-    let mut evaluated_primitive_pairs = 0usize;
-    let mut screened_primitive_pairs = 0usize;
-
-    for pj in 0..sb.n_prim() {
-        let beta = sb.exponents()[pj];
-        let coeff_b = sb.primitive_coeff(pj).abs();
-        for pi in 0..sa.n_prim() {
-            let alpha = sa.exponents()[pi];
-            let coeff_a = sa.primitive_coeff(pi).abs();
-            if !primitive_pair_is_significant(rr, log_rr, alpha, beta, coeff_a, coeff_b, expcutoff)
-            {
-                screened_primitive_pairs += 1;
-                continue;
-            }
-            evaluated_primitive_pairs += 1;
-            let scale = sa.primitive_coeff(pi) * sb.primitive_coeff(pj);
-            os::overlap_ket_ladder_into(sa.prim(pi), sb.prim(pj), ket_degrees, scale, &mut block);
-        }
-    }
-    ScreenedPairBlock {
-        block: (evaluated_primitive_pairs > 0).then_some(block),
-        evaluated_primitive_pairs,
-        screened_primitive_pairs,
-    }
-}
-
-/// Contract overlap and kinetic shell blocks from one screened pair traversal.
-#[cfg(test)]
-pub(crate) fn contract_pair_overlap_kinetic_screened(
-    sa: &Shell,
-    sb: &Shell,
-    expcutoff: f64,
-) -> ScreenedOverlapKineticPairBlocks {
-    let (rr, overlap_log_rr) = pair_screening_data(sa, sb, 0);
-    let (_, kinetic_log_rr) = pair_screening_data(sa, sb, 2);
-    let block_len = sa.n_cart() * sb.n_cart();
-    let mut overlap = vec![0.0; block_len];
-    let mut kinetic = vec![0.0; block_len];
-    let mut evaluated_overlap_pairs = 0usize;
-    let mut evaluated_kinetic_pairs = 0usize;
-    let mut evaluated_primitive_pairs = 0usize;
-    let mut screened_primitive_pairs = 0usize;
-
-    for pj in 0..sb.n_prim() {
-        let beta = sb.exponents()[pj];
-        let coeff_b = sb.primitive_coeff(pj).abs();
-        for pi in 0..sa.n_prim() {
-            let alpha = sa.exponents()[pi];
-            let coeff_a = sa.primitive_coeff(pi).abs();
-            let include_overlap = primitive_pair_is_significant(
-                rr,
-                overlap_log_rr,
-                alpha,
-                beta,
-                coeff_a,
-                coeff_b,
-                expcutoff,
-            );
-            let include_kinetic = primitive_pair_is_significant(
-                rr,
-                kinetic_log_rr,
-                alpha,
-                beta,
-                coeff_a,
-                coeff_b,
-                expcutoff,
-            );
-            if !include_overlap && !include_kinetic {
-                screened_primitive_pairs += 1;
-                continue;
-            }
-
-            evaluated_primitive_pairs += 1;
-            evaluated_overlap_pairs += usize::from(include_overlap);
-            evaluated_kinetic_pairs += usize::from(include_kinetic);
-            let scale = sa.primitive_coeff(pi) * sb.primitive_coeff(pj);
-            match (include_overlap, include_kinetic) {
-                (true, true) => os::overlap_kinetic_into(
-                    sa.prim(pi),
-                    sb.prim(pj),
-                    scale,
-                    &mut overlap,
-                    &mut kinetic,
-                ),
-                (true, false) => os::overlap_into(sa.prim(pi), sb.prim(pj), scale, &mut overlap),
-                (false, true) => os::kinetic_into(sa.prim(pi), sb.prim(pj), scale, &mut kinetic),
-                (false, false) => unreachable!(),
-            }
-        }
-    }
-
-    ScreenedOverlapKineticPairBlocks {
-        overlap: (evaluated_overlap_pairs > 0).then_some(overlap),
-        kinetic: (evaluated_kinetic_pairs > 0).then_some(kinetic),
-        evaluated_primitive_pairs,
-        screened_primitive_pairs,
     }
 }
 

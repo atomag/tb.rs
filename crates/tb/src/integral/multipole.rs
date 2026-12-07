@@ -6,7 +6,6 @@ use mctc::env::{Error as MctcError, Real};
 use mctc::io::{Lattice, Structure};
 use ndarray::{Array1, Array2, ArrayView2};
 use std::array::from_fn;
-use std::sync::OnceLock;
 
 use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::BasisSet;
@@ -181,7 +180,6 @@ impl<'a> OverlapBasis for BasisAdapter<'a> {
 
 const MULTIPOLE_OWNER_COMPONENTS: usize = 11;
 const MULTIPOLE_OWNER_H1_COMPONENT: usize = 10;
-const MULTIPOLE_OWNER_BATCH_BYTES: usize = 4 * 1024 * 1024;
 const MULTIPOLE_OWNER_JOB_I_IS_HI: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
@@ -236,12 +234,6 @@ impl MultipoleShellPairOwner<'_> {
     fn output_value_count(&self) -> usize {
         let directions = if self.lo_shell == self.hi_shell { 1 } else { 2 };
         directions * self.directed_value_count()
-    }
-
-    #[inline]
-    fn estimated_output_bytes(&self) -> usize {
-        self.output_value_count()
-            .saturating_mul(std::mem::size_of::<[Real; MULTIPOLE_OWNER_COMPONENTS]>())
     }
 }
 
@@ -477,8 +469,76 @@ impl MultipoleTarget<'_> {
     }
 }
 
+/// Raw views of the outputs assigned by the owners of canonical shell pairs.
+/// Each owner writes only its own two directed AO blocks (and their
+/// shell-block slots), so workers never touch the same element.
+struct OwnerOutputs {
+    nao: usize,
+    overlap: *mut Real,
+    matrix: Option<*mut Real>,
+    target: OwnerTarget,
+}
+
+enum OwnerTarget {
+    Dense {
+        dipole: [*mut Real; 3],
+        quadrupole: [*mut Real; 6],
+    },
+    ShellBlocks {
+        nsh: usize,
+        blocks: *mut Option<Vec<Real>>,
+    },
+    None,
+}
+
+// SAFETY: the pointers are only dereferenced by `assign_owner_direction`,
+// whose callers own disjoint directed blocks.
+unsafe impl Sync for OwnerOutputs {}
+
+impl OwnerOutputs {
+    fn new(
+        nao: usize,
+        overlap: &mut Array2<Real>,
+        target: &mut MultipoleTarget<'_>,
+        local_centered_vector_matrix: &mut Option<Array2<Real>>,
+    ) -> Self {
+        let mut raw = |array: &mut Array2<Real>| {
+            assert!(
+                array.dim() == (nao, nao) && array.is_standard_layout(),
+                "multipole owner outputs must be standard ({nao}, {nao}) matrices"
+            );
+            array.as_mut_ptr()
+        };
+        let target = match target {
+            MultipoleTarget::Dense { dipole, quadrupole } => OwnerTarget::Dense {
+                dipole: std::array::from_fn(|c| raw(&mut dipole[c])),
+                quadrupole: std::array::from_fn(|c| raw(&mut quadrupole[c])),
+            },
+            MultipoleTarget::ShellBlocks { nsh, blocks } => {
+                assert_eq!(blocks.len(), *nsh * *nsh, "shell-block target must be nsh x nsh");
+                OwnerTarget::ShellBlocks {
+                    nsh: *nsh,
+                    blocks: blocks.as_mut_ptr(),
+                }
+            }
+            MultipoleTarget::None => OwnerTarget::None,
+        };
+        Self {
+            nao,
+            overlap: raw(overlap),
+            matrix: local_centered_vector_matrix.as_mut().map(&mut raw),
+            target,
+        }
+    }
+}
+
+/// Assign one directed owner block.
+///
+/// # Safety
+/// No other thread may access the AO block `(row_start.., col_start..)` of
+/// any output or the shell-block slot `(row_shell, col_shell)` meanwhile.
 #[allow(clippy::too_many_arguments)]
-fn assign_owner_direction(
+unsafe fn assign_owner_direction(
     values: &[[Real; MULTIPOLE_OWNER_COMPONENTS]],
     row_shell: usize,
     col_shell: usize,
@@ -486,113 +546,163 @@ fn assign_owner_direction(
     nrows: usize,
     col_start: usize,
     ncols: usize,
-    overlap: &mut Array2<Real>,
-    target: &mut MultipoleTarget<'_>,
-    local_centered_vector_matrix: &mut Option<Array2<Real>>,
+    out: &OwnerOutputs,
 ) {
     debug_assert_eq!(values.len(), nrows * ncols);
-    match target {
-        MultipoleTarget::Dense { dipole, quadrupole } => {
-            for local_row in 0..nrows {
-                for local_col in 0..ncols {
-                    let row = row_start + local_row;
-                    let col = col_start + local_col;
-                    let value = values[local_row * ncols + local_col];
-                    overlap[[row, col]] = value[0];
+    debug_assert!(row_start + nrows <= out.nao && col_start + ncols <= out.nao);
+    for local_row in 0..nrows {
+        for local_col in 0..ncols {
+            let index = (row_start + local_row) * out.nao + col_start + local_col;
+            let value = values[local_row * ncols + local_col];
+            // SAFETY: `index` lies inside this caller's block of an (nao, nao) output.
+            unsafe {
+                *out.overlap.add(index) = value[0];
+                if let OwnerTarget::Dense { dipole, quadrupole } = &out.target {
                     for component in 0..3 {
-                        dipole[component][[row, col]] = value[1 + component];
+                        *dipole[component].add(index) = value[1 + component];
                     }
                     for component in 0..6 {
-                        quadrupole[component][[row, col]] = value[4 + component];
+                        *quadrupole[component].add(index) = value[4 + component];
                     }
-                    if let Some(matrix) = local_centered_vector_matrix.as_mut() {
-                        matrix[[row, col]] = value[MULTIPOLE_OWNER_H1_COMPONENT];
-                    }
+                }
+                if let Some(matrix) = out.matrix {
+                    *matrix.add(index) = value[MULTIPOLE_OWNER_H1_COMPONENT];
                 }
             }
         }
-        MultipoleTarget::ShellBlocks { nsh, blocks } => {
-            let block_len = nrows * ncols;
-            let mut any_multipole_nonzero = false;
-            for local_row in 0..nrows {
-                for local_col in 0..ncols {
-                    let row = row_start + local_row;
-                    let col = col_start + local_col;
-                    let value = values[local_row * ncols + local_col];
-                    overlap[[row, col]] = value[0];
-                    any_multipole_nonzero |= value[1..10].iter().any(|&v| v != 0.0);
-                    if let Some(matrix) = local_centered_vector_matrix.as_mut() {
-                        matrix[[row, col]] = value[MULTIPOLE_OWNER_H1_COMPONENT];
-                    }
+    }
+    if let OwnerTarget::ShellBlocks { nsh, blocks } = &out.target {
+        let block_len = nrows * ncols;
+        let any_multipole_nonzero =
+            values.iter().any(|value| value[1..10].iter().any(|&v| v != 0.0));
+        if block_len > 0 && any_multipole_nonzero {
+            // SAFETY: this caller owns the directed shell pair's slot.
+            let slot = unsafe { &mut *blocks.add(col_shell * nsh + row_shell) };
+            let buf = slot.get_or_insert_with(|| vec![0.0; 9 * block_len]);
+            for (offset, value) in values.iter().enumerate() {
+                for component in 0..3 {
+                    buf[component * block_len + offset] = value[1 + component];
                 }
-            }
-            if block_len > 0 && any_multipole_nonzero {
-                let buf = blocks[col_shell * *nsh + row_shell]
-                    .get_or_insert_with(|| vec![0.0; 9 * block_len]);
-                for local_row in 0..nrows {
-                    for local_col in 0..ncols {
-                        let offset = local_row * ncols + local_col;
-                        let value = values[offset];
-                        for component in 0..3 {
-                            buf[component * block_len + offset] = value[1 + component];
-                        }
-                        for component in 0..6 {
-                            buf[(3 + component) * block_len + offset] = value[4 + component];
-                        }
-                    }
-                }
-            }
-        }
-        MultipoleTarget::None => {
-            for local_row in 0..nrows {
-                for local_col in 0..ncols {
-                    let row = row_start + local_row;
-                    let col = col_start + local_col;
-                    let value = values[local_row * ncols + local_col];
-                    overlap[[row, col]] = value[0];
-                    if let Some(matrix) = local_centered_vector_matrix.as_mut() {
-                        matrix[[row, col]] = value[MULTIPOLE_OWNER_H1_COMPONENT];
-                    }
+                for component in 0..6 {
+                    buf[(3 + component) * block_len + offset] = value[4 + component];
                 }
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn materialize_multipole_owner(
+/// Assign both directed blocks of one canonical shell-pair owner.
+///
+/// # Safety
+/// No other thread may access this owner's blocks meanwhile.
+unsafe fn materialize_multipole_owner(
     owner: &MultipoleShellPairOwner<'_>,
     block: &MultipoleOwnerBlock,
-    overlap: &mut Array2<Real>,
-    target: &mut MultipoleTarget<'_>,
-    local_centered_vector_matrix: &mut Option<Array2<Real>>,
+    out: &OwnerOutputs,
 ) {
     let directed_values = owner.directed_value_count();
-    assign_owner_direction(
-        &block.values[..directed_values],
-        owner.lo_shell,
-        owner.hi_shell,
-        owner.lo_start,
-        owner.lo_nao,
-        owner.hi_start,
-        owner.hi_nao,
-        overlap,
-        target,
-        local_centered_vector_matrix,
-    );
-    if owner.lo_shell != owner.hi_shell {
+    // SAFETY: forwarded from the caller.
+    unsafe {
         assign_owner_direction(
-            &block.values[directed_values..],
-            owner.hi_shell,
+            &block.values[..directed_values],
             owner.lo_shell,
-            owner.hi_start,
-            owner.hi_nao,
+            owner.hi_shell,
             owner.lo_start,
             owner.lo_nao,
-            overlap,
-            target,
-            local_centered_vector_matrix,
+            owner.hi_start,
+            owner.hi_nao,
+            out,
         );
+        if owner.lo_shell != owner.hi_shell {
+            assign_owner_direction(
+                &block.values[directed_values..],
+                owner.hi_shell,
+                owner.lo_shell,
+                owner.hi_start,
+                owner.hi_nao,
+                owner.lo_start,
+                owner.lo_nao,
+                out,
+            );
+        }
+    }
+}
+
+/// Add the onsite block of shell pair `(row_shell <= col_shell)` of one atom
+/// and, off the diagonal, its transpose, in the serial pass's element order.
+///
+/// # Safety
+/// No other thread may access this atom's diagonal block meanwhile.
+unsafe fn add_onsite_shell_pair(
+    workspace: &MultipoleCgtoWorkspace,
+    row_shell: usize,
+    col_shell: usize,
+    row_start: usize,
+    col_start: usize,
+    field: Option<[Real; 3]>,
+    out: &OwnerOutputs,
+) {
+    let s_block = &workspace.overlap;
+    let d_block = &workspace.dipole;
+    let q_block = &workspace.quadrupole;
+    let (nrows, ncols) = s_block.dim();
+    debug_assert!(row_start + nrows <= out.nao && col_start + ncols <= out.nao);
+    let nao = out.nao;
+    // SAFETY: every index lies in this atom's diagonal block of an (nao, nao)
+    // output, and the shell-block slots belong to its shell pairs.
+    let add = |row_shell: usize, col_shell: usize, row: usize, col: usize, nrows: usize,
+               ncols: usize, offset: usize, s: Real, d: &[Real; 3], q: &[Real; 6]| unsafe {
+        *out.overlap.add(row * nao + col) += s;
+        match &out.target {
+            OwnerTarget::Dense { dipole, quadrupole } => {
+                for dim in 0..3 {
+                    *dipole[dim].add(row * nao + col) += d[dim];
+                }
+                for dim in 0..6 {
+                    *quadrupole[dim].add(row * nao + col) += q[dim];
+                }
+            }
+            OwnerTarget::ShellBlocks { nsh, blocks } => {
+                let block_len = nrows * ncols;
+                if block_len > 0 {
+                    let slot = &mut *blocks.add(col_shell * nsh + row_shell);
+                    let buf = slot.get_or_insert_with(|| vec![0.0; 9 * block_len]);
+                    for dim in 0..3 {
+                        buf[dim * block_len + offset] += d[dim];
+                    }
+                    for dim in 0..6 {
+                        buf[(3 + dim) * block_len + offset] += q[dim];
+                    }
+                }
+            }
+            OwnerTarget::None => {}
+        }
+    };
+    for iao in 0..ncols {
+        for jao in 0..nrows {
+            let row = row_start + jao;
+            let col = col_start + iao;
+            let s = s_block[[jao, iao]];
+            let d = std::array::from_fn(|c| d_block[c][[jao, iao]]);
+            let q = std::array::from_fn(|c| q_block[c][[jao, iao]]);
+            add(row_shell, col_shell, row, col, nrows, ncols, jao * ncols + iao, s, &d, &q);
+            if let (Some(field), Some(matrix)) = (field, out.matrix) {
+                let mut value = 0.0;
+                for component in 0..3 {
+                    value -= field[component] * d[component];
+                }
+                // SAFETY: as above.
+                unsafe {
+                    *matrix.add(row * nao + col) += value;
+                    if row_shell != col_shell {
+                        *matrix.add(col * nao + row) += value;
+                    }
+                }
+            }
+            if row_shell != col_shell {
+                add(col_shell, row_shell, col, row, ncols, nrows, iao * nrows + jao, s, &d, &q);
+            }
+        }
     }
 }
 
@@ -730,7 +840,8 @@ where
     // - onsite (r = 0) shell-pair triangle with mirrored fill
     let ntypes = basis.nsh_id.len();
     let nat = structure.natoms;
-    if parallel_workers == 1 || local_centered_vector_density.is_some() {
+    let serial = parallel_workers == 1 || local_centered_vector_density.is_some();
+    if serial {
         for iat in 0..nat {
             let is = basis.ish_at[iat];
             let nsh_i = basis.nsh_at[iat];
@@ -1003,33 +1114,23 @@ where
             }
         }
 
-        let mut batch_start = 0usize;
-        while batch_start < owners.len() {
-            let mut batch_end = batch_start;
-            let mut batch_bytes = 0usize;
-            while batch_end < owners.len() {
-                let owner_bytes = owners[batch_end].estimated_output_bytes();
-                if batch_end > batch_start
-                    && batch_bytes.saturating_add(owner_bytes) > MULTIPOLE_OWNER_BATCH_BYTES
-                {
-                    break;
-                }
-                batch_bytes = batch_bytes.saturating_add(owner_bytes);
-                batch_end += 1;
-            }
-
-            let batch = &owners[batch_start..batch_end];
-            let item_work = batch.iter().map(|owner| owner.work).collect::<Vec<_>>();
-            let worker_count = parallel_workers.min(batch.len()).max(1);
-            let ranges = crate::parallel::balanced_ranges(&item_work, worker_count);
-            let slots = (0..batch.len())
-                .map(|_| OnceLock::<MultipoleOwnerBlock>::new())
-                .collect::<Vec<_>>();
-
-            crate::parallel::parallel_for(ranges.len(), |worker| {
+        // The parallel path writes the outputs only; `image_sink` is a
+        // serial-path feature (callers that need images pass one worker).
+        if store_overlap {
+            // Owners assign disjoint blocks straight from the workers; any
+            // claiming order gives the same outputs.
+            let outputs = OwnerOutputs::new(
+                nao,
+                &mut overlap,
+                &mut target,
+                &mut local_centered_vector_matrix,
+            );
+            let item_work = owners.iter().map(|owner| owner.work).collect::<Vec<_>>();
+            let ranges = crate::parallel::balanced_ranges(&item_work, 8 * parallel_workers);
+            let workers = parallel_workers.min(ranges.len()).max(1);
+            crate::parallel::map_dynamic(ranges, workers, |_, range| {
                 let mut worker_workspace = MultipoleCgtoWorkspace::default();
-                for local_owner_index in ranges[worker].clone() {
-                    let owner = &batch[local_owner_index];
+                for owner in &owners[range] {
                     let block = compute_offsite_multipole_owner(
                         owner,
                         structure,
@@ -1038,33 +1139,59 @@ where
                         intcut,
                         &mut worker_workspace,
                     );
-                    if slots[local_owner_index].set(block).is_err() {
-                        panic!(
-                            "normal multipole owner {local_owner_index} was evaluated more than once"
-                        );
-                    }
+                    // SAFETY: each canonical shell pair has exactly one owner,
+                    // which alone assigns its two directed blocks.
+                    unsafe { materialize_multipole_owner(owner, &block, &outputs) };
                 }
             });
 
-            for (owner, slot) in batch.iter().zip(slots.into_iter()) {
-                let block = slot
-                    .into_inner()
-                    .expect("normal multipole worker did not produce its assigned owner");
-                materialize_multipole_owner(
-                    owner,
-                    &block,
-                    &mut overlap,
-                    &mut target,
-                    &mut local_centered_vector_matrix,
-                );
-            }
-            batch_start = batch_end;
+            // Onsite zero-vector pass after every owner assignment: each atom
+            // adds into its own diagonal block, in the serial element order.
+            const ATOM_CHUNKS: usize = 64;
+            let chunks = ATOM_CHUNKS.min(nat.max(1));
+            let workers = parallel_workers.min(chunks);
+            crate::parallel::map_chunks(chunks, workers, |chunk| {
+                let mut workspace = MultipoleCgtoWorkspace::default();
+                for iat in crate::parallel::chunk_range(nat, chunks, chunk) {
+                    let field = local_centered_vector_field.map(|field| {
+                        [field[[iat, 0]], field[[iat, 1]], field[[iat, 2]]]
+                    });
+                    let is = basis.ish_at[iat];
+                    for local_ish in 0..basis.nsh_at[iat] {
+                        let ish = is + local_ish;
+                        let ii = basis.iao_sh[ish];
+                        let cgto_i = basis
+                            .cgtos
+                            .get(local_ish * ntypes + basis.sh2type[ish])
+                            .and_then(|shell| shell.first())
+                            .expect("basis internal CGTO missing");
+                        for local_jsh in 0..=local_ish {
+                            let jsh = is + local_jsh;
+                            let jj = basis.iao_sh[jsh];
+                            let cgto_j = basis
+                                .cgtos
+                                .get(local_jsh * ntypes + basis.sh2type[jsh])
+                                .and_then(|shell| shell.first())
+                                .expect("basis internal CGTO missing");
+                            multipole_cgto_into(
+                                cgto_j, cgto_i, 0.0, &[0.0; 3], intcut, &mut workspace,
+                            );
+                            // SAFETY: atom `iat` alone writes its diagonal block.
+                            unsafe {
+                                add_onsite_shell_pair(
+                                    &workspace, jsh, ish, jj, ii, field, &outputs,
+                                )
+                            };
+                        }
+                    }
+                }
+            });
         }
     }
 
     // Onsite zero-vector pass.
     let vec0 = [0.0, 0.0, 0.0];
-    for iat in 0..nat {
+    for iat in (0..nat).filter(|_| serial) {
         let is = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
         for local_ish in 0..nsh_i {

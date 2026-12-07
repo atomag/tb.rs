@@ -512,7 +512,17 @@ fn run_concrete_fixture_singlepoint<S: PreparedXtbSystem>(
     settings: ScfOptions,
 ) -> Result<(SinglepointOutput, ElectronicState)> {
     let mut state = ElectronicState::new(system.basis(), structure)?;
-    let result = xtb_singlepoint(structure, system, &mut state, settings)?;
+    let result = xtb_singlepoint(structure, system, &mut state, settings.clone())?;
+    // Fixtures record LUMO energies; range-I g-xTB SCF solves only occupied orbitals.
+    if state.has_unsolved_orbitals() {
+        let ledger = crate::xtb::singlepoint::xtb_gxtb_fixed_density_full_ledger(
+            structure, system, &state, settings,
+        )?;
+        let focks = ledger.matrices.hamiltonian.ok_or_else(|| {
+            Error::Numerical("fixture orbital completion has no physical Fock".into())
+        })?;
+        state.complete_orbitals(&focks, &ledger.matrices.overlap)?;
+    }
     Ok((result, state))
 }
 

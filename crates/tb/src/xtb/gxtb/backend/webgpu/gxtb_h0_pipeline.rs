@@ -1,7 +1,8 @@
+#[cfg(test)]
+use super::super::GxtbQvszpH0AtomPairOutputF32;
 use super::super::{
     validate_gxtb_qvszp_h0_inputs_f32, validate_gxtb_qvszp_shell_inputs_f32, GxtbEhtShellF32,
-    GxtbQvszpAtomF32, GxtbQvszpH0AtomPairF32, GxtbQvszpH0AtomPairOutputF32, GxtbQvszpH0PlanF32,
-    GxtbQvszpShellInputF32,
+    GxtbQvszpAtomF32, GxtbQvszpH0AtomPairF32, GxtbQvszpH0PlanF32, GxtbQvszpShellInputF32,
 };
 use super::*;
 use crate::error::{Error, Result};
@@ -9,42 +10,8 @@ use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpParamsGpu {
-    atom_count: u32,
-    shell_count: u32,
-    primitive_count: u32,
-    reserved0: u32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpAtomGpu {
-    charge_cn: [f32; 4],
-    parameters: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct QvszpShellGpu {
     offset_count_angular_atom: [u32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpPrimitiveGpu {
-    exponent_coefficients: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpShellOutputGpu {
-    state: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpPrimitiveOutputGpu {
-    exponent_coefficient_derivative: [f32; 4],
 }
 
 #[repr(C)]
@@ -131,38 +98,33 @@ struct EhtAoBlockGpu {
 impl WebGpuContext {
     /// Execute the complete offsite q-vSZP-to-H0 atom-pair pipeline and retain
     /// the completed packed AO-block buffer on the device.
+    ///
+    /// `normalized` holds the host-normalized primitive records of
+    /// `qvszp_shells` (see `push_normalized_qvszp_primitives`).
     pub(super) fn gxtb_qvszp_h0_atom_pairs_buffer_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],
         qvszp_shells: &[GxtbQvszpShellInputF32],
         eht_shells: &[GxtbEhtShellF32],
         atom_pairs: &[GxtbQvszpH0AtomPairF32],
+        normalized: &[[f32; 4]],
     ) -> Result<(GxtbQvszpH0PlanF32, Option<wgpu::Buffer>)> {
         let plan = validate_gxtb_qvszp_h0_inputs_f32(atoms, qvszp_shells, eht_shells, atom_pairs)?;
         if atom_pairs.is_empty() {
             return Ok((plan, None));
         }
         let primitive_count = validate_gxtb_qvszp_shell_inputs_f32(atoms, qvszp_shells)?;
+        if normalized.len() != primitive_count {
+            return Err(Error::InvalidInput(
+                "resident H0 normalized q-vSZP primitives disagree with the shell inputs".into(),
+            ));
+        }
 
-        let qvszp_atoms = atoms
-            .iter()
-            .map(|atom| QvszpAtomGpu {
-                charge_cn: [
-                    atom.charge,
-                    atom.coordination_number,
-                    atom.eeqbc_charge,
-                    0.0,
-                ],
-                parameters: atom.parameters,
-            })
-            .collect::<Vec<_>>();
         let mut qvszp_shell_records = Vec::with_capacity(qvszp_shells.len());
-        let mut qvszp_primitives = Vec::with_capacity(primitive_count);
+        let mut next_primitive = 0_usize;
         for shell in qvszp_shells {
-            let offset = to_u32(
-                qvszp_primitives.len(),
-                "resident H0 q-vSZP primitive offset",
-            )?;
+            let offset = to_u32(next_primitive, "resident H0 q-vSZP primitive offset")?;
+            next_primitive += shell.primitives.len();
             let count = to_u32(
                 shell.primitives.len(),
                 "resident H0 q-vSZP shell primitive count",
@@ -170,14 +132,6 @@ impl WebGpuContext {
             qvszp_shell_records.push(QvszpShellGpu {
                 offset_count_angular_atom: [offset, count, shell.angular, shell.atom],
             });
-            qvszp_primitives.extend(shell.primitives.iter().map(|primitive| QvszpPrimitiveGpu {
-                exponent_coefficients: [
-                    primitive.exponent,
-                    primitive.base_coefficient,
-                    primitive.charge_coefficient,
-                    0.0,
-                ],
-            }));
         }
 
         let pair_count = plan.pair_count;
@@ -380,16 +334,10 @@ impl WebGpuContext {
             ]);
         }
 
-        let qvszp_params = QvszpParamsGpu {
-            atom_count: to_u32(atoms.len(), "resident H0 q-vSZP atom count")?,
-            shell_count: to_u32(qvszp_shells.len(), "resident H0 q-vSZP shell count")?,
-            primitive_count: to_u32(primitive_count, "resident H0 q-vSZP primitive count")?,
-            reserved0: 0,
-        };
         let overlap_params = OverlapParamsGpu {
-            shell_count: qvszp_params.shell_count,
+            shell_count: to_u32(qvszp_shells.len(), "resident H0 q-vSZP shell count")?,
             pair_count: to_u32(pair_count, "resident H0 overlap pair count")?,
-            primitive_count: qvszp_params.primitive_count,
+            primitive_count: to_u32(primitive_count, "resident H0 q-vSZP primitive count")?,
             value_count: to_u32(plan.total_values, "resident H0 overlap value count")?,
         };
         let diatomic_params = DiatomicParamsGpu {
@@ -411,20 +359,10 @@ impl WebGpuContext {
             reserved0: 0,
         };
 
-        let qvszp_params_buffer = self.create_uniform("resident H0 q-vSZP params", &qvszp_params);
-        let qvszp_atoms_buffer = self.create_storage("resident H0 q-vSZP atoms", &qvszp_atoms)?;
         let qvszp_shells_buffer =
             self.create_storage("resident H0 q-vSZP shells", &qvszp_shell_records)?;
-        let qvszp_primitives_buffer =
-            self.create_storage("resident H0 q-vSZP primitives", &qvszp_primitives)?;
-        let qvszp_shell_output = self.create_output::<QvszpShellOutputGpu>(
-            "resident H0 q-vSZP shell output",
-            qvszp_shells.len(),
-        )?;
-        let qvszp_primitive_output = self.create_output::<QvszpPrimitiveOutputGpu>(
-            "resident H0 q-vSZP primitive output",
-            primitive_count,
-        )?;
+        let qvszp_primitives =
+            self.create_storage("resident H0 normalized q-vSZP primitives", normalized)?;
 
         let overlap_params_buffer =
             self.create_uniform("resident H0 overlap params", &overlap_params);
@@ -472,23 +410,11 @@ impl WebGpuContext {
             self.create_output::<f32>("resident H0 Hamiltonian", plan.total_values)?;
 
         self.dispatch(
-            find_kernel("gxtb_qvszp_shell_prepare_main")?,
-            &[
-                (0, &qvszp_params_buffer),
-                (1, &qvszp_atoms_buffer),
-                (2, &qvszp_shells_buffer),
-                (3, &qvszp_primitives_buffer),
-                (4, &qvszp_shell_output),
-                (5, &qvszp_primitive_output),
-            ],
-            [div_ceil(qvszp_params.shell_count, 64), 1, 1],
-        );
-        self.dispatch(
             find_kernel("gxtb_overlap_shell_pair_main")?,
             &[
                 (0, &overlap_params_buffer),
                 (1, &qvszp_shells_buffer),
-                (2, &qvszp_primitive_output),
+                (2, &qvszp_primitives),
                 (3, &overlap_pairs_buffer),
                 (4, &raw_overlap_output),
                 (5, &diatomic_geometry_buffer),
@@ -536,6 +462,7 @@ impl WebGpuContext {
     ///
     /// No intermediate buffer is mapped or copied to the host. The first host
     /// synchronization is the final H0 AO-block readback.
+    #[cfg(test)]
     pub(crate) fn gxtb_qvszp_h0_atom_pairs_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],
@@ -544,7 +471,13 @@ impl WebGpuContext {
         atom_pairs: &[GxtbQvszpH0AtomPairF32],
     ) -> Result<Vec<GxtbQvszpH0AtomPairOutputF32>> {
         let (plan, hamiltonian_output) =
-            self.gxtb_qvszp_h0_atom_pairs_buffer_f32(atoms, qvszp_shells, eht_shells, atom_pairs)?;
+            self.gxtb_qvszp_h0_atom_pairs_buffer_f32(
+                atoms,
+                qvszp_shells,
+                eht_shells,
+                atom_pairs,
+                &super::super::gxtb_qvszp_normalized_primitives_f32(atoms, qvszp_shells)?,
+            )?;
         let Some(hamiltonian_output) = hamiltonian_output else {
             return Ok(Vec::new());
         };

@@ -283,50 +283,102 @@ impl HamiltonianIntegrals {
         overlap: Array2<Real>,
         mut shell_multipoles: Vec<Option<Vec<Real>>>,
     ) -> Self {
-        debug_assert_eq!(shell_multipoles.len(), basis.nsh * basis.nsh);
-        let mut overlap_shells = vec![Vec::new(); basis.nsh];
-        let mut multipole_blocks = Vec::new();
-        let total_values: usize = shell_multipoles
-            .iter()
-            .filter_map(|opt| opt.as_ref())
-            .filter(|buf| buf.iter().any(|&v| v != 0.0))
-            .map(Vec::len)
-            .sum();
-        let mut multipole_values = Vec::with_capacity(total_values);
-
-        for col_shell in 0..basis.nsh {
-            let col_start = basis.iao_sh[col_shell];
-            let ncols = basis.nao_sh[col_shell];
-            for row_shell in 0..basis.nsh {
-                let row_start = basis.iao_sh[row_shell];
-                let nrows = basis.nao_sh[row_shell];
-                let span = AoShellBlockSpan {
-                    row_shell,
-                    col_shell,
-                    row_start,
-                    col_start,
-                    nrows,
-                    ncols,
-                };
-                if dense_overlap_block_nonzero(&overlap, span) {
-                    overlap_shells[col_shell].push(span);
-                }
-                if let Some(buf) = shell_multipoles[col_shell * basis.nsh + row_shell].take() {
+        let nsh = basis.nsh;
+        debug_assert_eq!(shell_multipoles.len(), nsh * nsh);
+        // Fixed column-shell chunks own the column-major slice of shell
+        // pairs `col * nsh + row`. Pass one indexes each chunk's overlap spans
+        // and nonzero multipole blocks; pass two copies the kept buffers into
+        // the chunk's disjoint slice of `multipole_values`. Concatenating in
+        // chunk order reproduces the serial column-major traversal exactly.
+        const COLUMN_CHUNKS: usize = 64;
+        let chunks = COLUMN_CHUNKS.min(nsh.max(1));
+        let column_range = |chunk: usize| crate::parallel::chunk_range(nsh, chunks, chunk);
+        let workers = crate::parallel::thread_count(chunks, nsh * nsh, 1 << 12);
+        let nao = overlap.ncols();
+        let overlap_rows = overlap.as_slice();
+        let block_nonzero = |span: AoShellBlockSpan| match overlap_rows {
+            Some(data) => (span.row_start..span.row_start + span.nrows).any(|row| {
+                let first = row * nao + span.col_start;
+                data[first..first + span.ncols].iter().any(|&value| value != 0.0)
+            }),
+            None => dense_overlap_block_nonzero(&overlap, span),
+        };
+        let span_of = |row_shell: usize, col_shell: usize| AoShellBlockSpan {
+            row_shell,
+            col_shell,
+            row_start: basis.iao_sh[row_shell],
+            col_start: basis.iao_sh[col_shell],
+            nrows: basis.nao_sh[row_shell],
+            ncols: basis.nao_sh[col_shell],
+        };
+        let buffers = &shell_multipoles;
+        let indexed = crate::parallel::map_chunks(chunks, workers, |chunk| {
+            let mut columns = Vec::new();
+            let mut blocks = Vec::new();
+            let mut values = 0;
+            for col_shell in column_range(chunk) {
+                let mut spans = Vec::new();
+                for row_shell in 0..nsh {
+                    let span = span_of(row_shell, col_shell);
+                    if block_nonzero(span) {
+                        spans.push(span);
+                    }
+                    let Some(buf) = &buffers[col_shell * nsh + row_shell] else {
+                        continue;
+                    };
                     if span.nrows > 0 && span.ncols > 0 && buf.iter().any(|&v| v != 0.0) {
-                        let value_start = multipole_values.len();
                         debug_assert_eq!(buf.len(), SparseMultipoleBlock::value_len_for_span(span));
-                        multipole_values.extend_from_slice(&buf);
-                        multipole_blocks.push(SparseMultipoleBlock {
+                        blocks.push(SparseMultipoleBlock {
                             span,
                             reverse_block: None,
-                            value_start,
+                            value_start: values,
                         });
+                        values += buf.len();
                     }
                 }
+                spans.sort_by_key(|span| span.row_start);
+                spans.dedup();
+                columns.push(spans);
             }
-        }
+            (columns, blocks, values)
+        });
 
-        sort_and_dedup_overlap_columns(&mut overlap_shells);
+        let total_values = indexed.iter().map(|(_, _, values)| values).sum();
+        let mut multipole_values = vec![0.0; total_values];
+        let mut overlap_shells = Vec::with_capacity(nsh);
+        let mut multipole_blocks =
+            Vec::with_capacity(indexed.iter().map(|(_, blocks, _)| blocks.len()).sum());
+        let mut copies = Vec::with_capacity(chunks);
+        let mut values_rest = multipole_values.as_mut_slice();
+        let mut buffers_rest = shell_multipoles.as_mut_slice();
+        let mut offset = 0;
+        for (chunk, (columns, blocks, values)) in indexed.into_iter().enumerate() {
+            overlap_shells.extend(columns);
+            let first_block = multipole_blocks.len();
+            multipole_blocks.extend(blocks.into_iter().map(|mut block| {
+                block.value_start += offset;
+                block
+            }));
+            let (target, tail) = std::mem::take(&mut values_rest).split_at_mut(values);
+            values_rest = tail;
+            let (source, tail) =
+                std::mem::take(&mut buffers_rest).split_at_mut(column_range(chunk).len() * nsh);
+            buffers_rest = tail;
+            let first_pair = column_range(chunk).start * nsh;
+            copies.push((first_block..multipole_blocks.len(), offset, first_pair, target, source));
+            offset += values;
+        }
+        let blocks = &multipole_blocks;
+        crate::parallel::map_dynamic(copies, workers, |_, (kept, offset, first_pair, target, source)| {
+            for block in &blocks[kept] {
+                let pair = block.span.col_shell * nsh + block.span.row_shell - first_pair;
+                let buf = source[pair].take().expect("indexed multipole block keeps its buffer");
+                let first = block.value_start - offset;
+                target[first..first + buf.len()].copy_from_slice(&buf);
+            }
+            // Free the remaining (all-zero or empty) buffers on this worker too.
+            source.iter_mut().for_each(|buf| drop(buf.take()));
+        });
         finalize_multipole_blocks(basis.nsh, &mut multipole_blocks);
         let multipole_shells = build_multipole_shell_index(basis.nsh, &multipole_blocks);
         let multipole_fock_shells = build_multipole_fock_index(basis.nsh, &multipole_blocks);

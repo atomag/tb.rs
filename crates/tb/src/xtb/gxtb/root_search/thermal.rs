@@ -187,7 +187,7 @@ mod tests {
                 [5.0, 5.0],
             )
             .unwrap();
-        GxtbCpuRootSearch::new_coherent(
+        GxtbCpuRootSearch::new(
             method,
             structure,
             ScfOptions {

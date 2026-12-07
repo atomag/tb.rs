@@ -22,6 +22,56 @@ fn options() -> ScfOptions {
     }
 }
 
+fn max_abs_difference(a: &ndarray::Array2<f64>, b: &ndarray::Array2<f64>) -> f64 {
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max)
+}
+
+/// A preserved state is only a warm start: the converged result after a
+/// geometry replacement must equal a cold solve at the new geometry.
+fn assert_preserve_matches_reset(
+    method: Gxtb,
+    options: &ScfOptions,
+    energy_tolerance: f64,
+    gradient_tolerance: f64,
+) -> Result<()> {
+    let base = water();
+    let mut displaced = base.clone();
+    displaced.positions[1].x += 0.05;
+    let mut preserved = method.clone().prepare(base.clone())?;
+    let reference = preserved.energy(options)?;
+    preserved.replace_structure(displaced.clone(), StateReuse::Preserve)?;
+    let warm_energy = preserved.energy(options)?;
+    let warm = preserved.gradient(options)?;
+    let mut reset = method.prepare(base)?;
+    reset.energy(options)?;
+    reset.replace_structure(displaced, StateReuse::Reset)?;
+    let cold = reset.gradient(options)?;
+    for result in [&warm_energy, &warm.energy, &cold.energy] {
+        assert!(result.convergence.converged);
+    }
+    assert!((reference.total - cold.energy.total).abs() > 1e-5, "displacement must change the energy");
+    assert!((warm_energy.total - cold.energy.total).abs() < energy_tolerance,
+        "preserved energy {} vs reset {}", warm_energy.total, cold.energy.total);
+    assert!((warm.energy.total - cold.energy.total).abs() < energy_tolerance,
+        "preserved gradient-call energy {} vs reset {}", warm.energy.total, cold.energy.total);
+    let error = max_abs_difference(&warm.gradient, &cold.gradient);
+    assert!(error < gradient_tolerance, "preserved gradient differs from reset by {error:e}");
+    Ok(())
+}
+
+#[test]
+fn preserve_matches_reset_after_displacement() -> Result<()> {
+    assert_preserve_matches_reset(Gxtb::default(), &options(), 1e-9, 1e-7)
+}
+
+#[cfg(feature = "webgpu")]
+#[test]
+fn gpu_preserve_matches_reset_after_displacement() -> Result<()> {
+    use crate::xtb::gxtb::scf;
+    let method = Gxtb::default().with_execution(scf::ExecutionPolicy::resident_webgpu_required());
+    assert_preserve_matches_reset(method, &ScfOptions::default(), 1e-5, 1e-4)
+}
+
 #[test]
 fn image_density_selects_history() -> Result<()> {
     let base = water();
@@ -92,10 +142,7 @@ fn gpu_reference_reuse() -> Result<()> {
     let base = water();
     let mut session = Gxtb::default()
         .with_response_level(ResponseLevel::Energy)
-        .with_execution(scf::ExecutionPolicy {
-            one_electron: scf::OneElectronPolicy::WebGpuF32Required,
-            scf: scf::IterationPolicy::WebGpuF32ResidentScfRequired,
-        })
+        .with_execution(scf::ExecutionPolicy::resident_webgpu_required())
         .prepare(base.clone())?;
     let options = ScfOptions::default();
     let baseline = session.energy(&options)?;
@@ -174,10 +221,7 @@ fn gpu_open_shell_energy_then_gradient_and_structure_reuse() -> Result<()> {
     assert!(cpu_grad0.energy.convergence.converged);
 
     let mut gpu_calc = Gxtb::default()
-        .with_execution(scf::ExecutionPolicy {
-            one_electron: scf::OneElectronPolicy::WebGpuF32Required,
-            scf: scf::IterationPolicy::WebGpuF32ResidentScfRequired,
-        })
+        .with_execution(scf::ExecutionPolicy::resident_webgpu_required())
         .prepare(base.clone())?;
 
     // 1. Call energy() first (leaves pending resident unrestricted state with force_stationarity = false)

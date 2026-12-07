@@ -8,14 +8,51 @@ use std::ops::Range;
 
 const GLOBAL_THREAD_ENV: &str = "TB_THREADS";
 
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-const AUTO_THREAD_CAP: usize = 8;
-#[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-const AUTO_THREAD_CAP: usize = usize::MAX;
-
 #[inline]
 fn automatic_thread_budget(available: usize) -> usize {
-    available.min(AUTO_THREAD_CAP)
+    available.min(automatic_thread_cap())
+}
+
+/// `Auto` on Apple silicon uses the performance cores: a fixed-chunk region
+/// waits for its slowest worker, and efficiency cores would set that pace.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn automatic_thread_cap() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| performance_core_count().unwrap_or(usize::MAX))
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+fn automatic_thread_cap() -> usize {
+    usize::MAX
+}
+
+/// `hw.perflevel0.physicalcpu`: physical cores of the fastest performance level.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn performance_core_count() -> Option<usize> {
+    use std::ffi::{c_char, c_int, c_void};
+    unsafe extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *mut c_void,
+            newlen: usize,
+        ) -> c_int;
+    }
+    let mut count: i32 = 0;
+    let mut length = std::mem::size_of::<i32>();
+    // SAFETY: the name is NUL-terminated and the output buffer and its length
+    // describe `count`; no new value is written.
+    let status = unsafe {
+        sysctlbyname(
+            c"hw.perflevel0.physicalcpu".as_ptr(),
+            (&mut count as *mut i32).cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (status == 0 && length == std::mem::size_of::<i32>() && count > 0).then_some(count as usize)
 }
 
 /// User request read from `TB_THREADS`.
@@ -66,11 +103,21 @@ pub fn requested_thread_budget() -> Option<usize> {
     })
 }
 
+/// Worker count for a project kernel: `TB_THREADS` (read once per process)
+/// bounded by the work estimate, the cohort or subteam capacity, and serial
+/// inside an existing parallel region.
+pub fn worker_count(work_items: usize, total_work: usize, min_work_per_thread: usize) -> usize {
+    crate::parallel::thread_count(work_items, total_work, min_work_per_thread)
+}
+
 /// Read the project-wide thread request from `TB_THREADS`.
+///
+/// This is a production control, not a diagnostic switch: it is read in every
+/// build configuration. Unset means `Auto`: use the available hardware.
 pub fn requested_threads() -> Option<ThreadRequest> {
-    let value = match crate::development::var(GLOBAL_THREAD_ENV) {
+    let value = match std::env::var(GLOBAL_THREAD_ENV) {
         Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return None,
+        Err(std::env::VarError::NotPresent) => return Some(ThreadRequest::Auto),
         Err(std::env::VarError::NotUnicode(value)) => {
             panic!("{GLOBAL_THREAD_ENV} must be valid UTF-8, got {value:?}")
         }
@@ -109,7 +156,13 @@ pub fn configured_thread_count(
         .max(1)
 }
 
-/// Partition ordered items into contiguous ranges with approximately equal work.
+/// Partition ordered items into at most `thread_count` contiguous ranges with
+/// approximately equal work.
+///
+/// Range `k` ends at the first item where the cumulative work reaches
+/// `(k + 1) / thread_count` of the total (each item counts at least 1), so an
+/// oversized item never shifts the remaining boundaries and no range exceeds
+/// its share by more than one item.
 pub fn balanced_ranges(item_work: &[usize], thread_count: usize) -> Vec<Range<usize>> {
     let item_count = item_work.len();
     let thread_count = thread_count.min(item_count).max(1);
@@ -119,20 +172,17 @@ pub fn balanced_ranges(item_work: &[usize], thread_count: usize) -> Vec<Range<us
             .collect();
     }
 
-    let total_work: usize = item_work.iter().sum();
-    let target = total_work.div_ceil(thread_count).max(1);
+    let total_work: u128 = item_work.iter().map(|&work| work.max(1) as u128).sum();
     let mut ranges = Vec::with_capacity(thread_count);
     let mut start = 0usize;
-    let mut work = 0usize;
+    let mut prefix = 0u128;
     for (idx, &item_cost) in item_work.iter().enumerate() {
-        work += item_cost.max(1);
-        let remaining_items = item_count - idx - 1;
-        let remaining_ranges = thread_count - ranges.len() - 1;
-        if ranges.len() + 1 < thread_count && work >= target && remaining_items >= remaining_ranges
+        prefix += item_cost.max(1) as u128;
+        if ranges.len() + 1 < thread_count
+            && prefix * thread_count as u128 >= (ranges.len() as u128 + 1) * total_work
         {
             ranges.push(start..idx + 1);
             start = idx + 1;
-            work = 0;
         }
     }
     if start < item_count {
@@ -205,10 +255,12 @@ mod tests {
 
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     #[test]
-    fn thread_count_auto_caps_apple_silicon_at_eight() {
+    fn thread_count_auto_caps_apple_silicon_at_performance_cores() {
+        let performance = performance_core_count().expect("hw.perflevel0.physicalcpu");
+        assert!(performance <= std::thread::available_parallelism().unwrap().get());
         assert_eq!(
-            configured_thread_count(32, 3_200_000, 20_000, Some(ThreadRequest::Auto), 16),
-            8
+            configured_thread_count(64, 6_400_000, 20_000, Some(ThreadRequest::Auto), 64),
+            performance
         );
         assert_eq!(
             configured_thread_count(32, 3_200_000, 20_000, Some(ThreadRequest::Count(11)), 16,),
@@ -282,6 +334,21 @@ mod tests {
     #[test]
     fn balanced_ranges_empty_work_is_empty() {
         assert!(balanced_ranges(&[], 4).is_empty());
+    }
+
+    #[test]
+    fn balanced_ranges_splits_the_tail_after_oversized_items() {
+        // Heavy leading items overshoot their share; the light tail must still
+        // be split instead of collapsing into one final range.
+        let mut work = vec![100; 10];
+        work.extend(std::iter::repeat_n(10, 90));
+        let ranges = balanced_ranges(&work, 16);
+        let largest = ranges
+            .iter()
+            .map(|range| work[range.clone()].iter().sum::<usize>())
+            .max()
+            .unwrap();
+        assert!(largest <= 1900 / 16 + 100, "largest range work {largest}");
     }
 
     #[test]

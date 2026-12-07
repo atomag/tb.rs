@@ -5,12 +5,12 @@ fn configured_dense_math_backend_is_reportable() {
     #[cfg(all(
         not(feature = "system-openblas"),
         target_os = "macos",
-        not(feature = "force-portable-math")
+        not(feature = "portable-math")
     ))]
     let expected = "accelerate";
     #[cfg(all(
         not(feature = "system-openblas"),
-        any(not(target_os = "macos"), feature = "force-portable-math")
+        any(not(target_os = "macos"), feature = "portable-math")
     ))]
     let expected = "faer";
 
@@ -21,13 +21,13 @@ fn configured_dense_math_backend_is_reportable() {
 fn configured_vector_exp_backend_is_reportable() {
     #[cfg(all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     ))]
     let expected = "accelerate-vforce";
     #[cfg(any(
         not(target_os = "macos"),
-        feature = "force-portable-math",
+        feature = "portable-math",
         feature = "system-openblas"
     ))]
     let expected = "portable-simd";
@@ -42,12 +42,12 @@ fn configured_hermitian_eigensolver_backend_is_reportable() {
     #[cfg(all(
         not(feature = "system-openblas"),
         target_os = "macos",
-        not(feature = "force-portable-math")
+        not(feature = "portable-math")
     ))]
     let expected = "accelerate";
     #[cfg(all(
         not(feature = "system-openblas"),
-        any(not(target_os = "macos"), feature = "force-portable-math")
+        any(not(target_os = "macos"), feature = "portable-math")
     ))]
     let expected = "faer";
 

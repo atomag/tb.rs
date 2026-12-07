@@ -67,6 +67,7 @@ fn spectral_terminal_frame_materialize_main(@builtin(workgroup_id) g:vec3<u32>,@
 }
 
 @compute @workgroup_size(64)
-fn spectral_terminal_frame_copy_main(@builtin(global_invocation_id) gid:vec3<u32>){
-    if gid.x<params.n*params.n {output[gid.x]=a[gid.x];}
+fn spectral_terminal_frame_copy_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) nwg:vec3<u32>){
+    let i=gid.y*nwg.x*64u+gid.x;
+    if i<params.n*params.n {output[i]=a[i];}
 }

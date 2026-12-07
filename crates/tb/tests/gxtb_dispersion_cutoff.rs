@@ -103,6 +103,7 @@ fn native_gxtb_explicit_cutoff_survives_geometry_replacement() {
         disp3: 10.0,
     };
     let method = Gxtb::default()
+        .with_gamma_exchange_truncation(2.0, 3.0).unwrap()
         .with_dispersion_cutoff(cutoff, [3.0, 2.0])
         .unwrap();
     let options = ScfOptions {
@@ -114,6 +115,7 @@ fn native_gxtb_explicit_cutoff_survives_geometry_replacement() {
     let smooth = retained.gradient(&options).unwrap();
     assert!(smooth.energy.convergence.converged);
     let hard = Gxtb::default()
+        .with_gamma_exchange_truncation(2.0, 3.0).unwrap()
         .with_dispersion_cutoff(cutoff, [0.0, 0.0])
         .unwrap()
         .prepare(s.clone())
@@ -122,6 +124,7 @@ fn native_gxtb_explicit_cutoff_survives_geometry_replacement() {
         .unwrap();
     assert!((hard.energy.total - smooth.energy.total).abs() > 1e-8);
     let pair_only = Gxtb::default()
+        .with_gamma_exchange_truncation(2.0, 3.0).unwrap()
         .with_dispersion_cutoff(cutoff, [3.0, 0.0])
         .unwrap()
         .prepare(s.clone())

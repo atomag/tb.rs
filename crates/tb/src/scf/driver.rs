@@ -18,7 +18,6 @@ use crate::scf::debug::{
 };
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput, DenseFockStateGeneration};
 use crate::scf::energy::compute_scf_energy_with_method_hooks;
-use crate::scf::execution::{PendingScfFockChannels, ScfExecutionFockInput};
 use crate::scf::fock::{
     build_restricted_fock_upper_from_scratch_integrals_cached,
     build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch,

@@ -405,7 +405,8 @@ fn apply_sparse_multipole_shifts<P, F>(
     P: SparseMultipolePotentialAccess,
     F: FnMut(usize, usize, f64, f64),
 {
-    apply_sparse_multipole_shifts_impl(basis, ispin, integrals, potential, false, apply_shift);
+    let shells = 0..integrals.multipole_fock_shells.len();
+    apply_sparse_multipole_shifts_impl(basis, ispin, integrals, potential, false, shells, apply_shift);
 }
 
 fn apply_sparse_multipole_shifts_upper<P, F>(
@@ -413,12 +414,13 @@ fn apply_sparse_multipole_shifts_upper<P, F>(
     ispin: usize,
     integrals: &HamiltonianIntegrals,
     potential: &P,
+    shells: std::ops::Range<usize>,
     apply_shift: F,
 ) where
     P: SparseMultipolePotentialAccess,
     F: FnMut(usize, usize, f64, f64),
 {
-    apply_sparse_multipole_shifts_impl(basis, ispin, integrals, potential, true, apply_shift);
+    apply_sparse_multipole_shifts_impl(basis, ispin, integrals, potential, true, shells, apply_shift);
 }
 
 fn apply_sparse_multipole_shifts_impl<P, F>(
@@ -427,12 +429,14 @@ fn apply_sparse_multipole_shifts_impl<P, F>(
     integrals: &HamiltonianIntegrals,
     potential: &P,
     upper_only: bool,
+    shells: std::ops::Range<usize>,
     mut apply_shift: F,
 ) where
     P: SparseMultipolePotentialAccess,
     F: FnMut(usize, usize, f64, f64),
 {
-    for col_shell in 0..integrals.multipole_fock_shells.len() {
+    let len = integrals.multipole_fock_shells.len();
+    for col_shell in shells.start.min(len)..shells.end.min(len) {
         for fock_ref in integrals.multipole_fock_refs(col_shell) {
             let Some(entry) = integrals.multipole_fock_descriptor(*fock_ref) else {
                 continue;
@@ -577,28 +581,32 @@ fn apply_sparse_overlap_shifts<F>(
 ) where
     F: FnMut(usize, usize, usize, usize, f64),
 {
-    apply_sparse_overlap_shifts_impl(overlap, integrals, false, apply_shift);
+    let shells = 0..integrals.overlap_shells.len();
+    apply_sparse_overlap_shifts_impl(overlap, integrals, false, shells, apply_shift);
 }
 
 fn apply_sparse_overlap_shifts_upper<F>(
     overlap: &Array2<f64>,
     integrals: &HamiltonianIntegrals,
+    shells: std::ops::Range<usize>,
     apply_shift: F,
 ) where
     F: FnMut(usize, usize, usize, usize, f64),
 {
-    apply_sparse_overlap_shifts_impl(overlap, integrals, true, apply_shift);
+    apply_sparse_overlap_shifts_impl(overlap, integrals, true, shells, apply_shift);
 }
 
 fn apply_sparse_overlap_shifts_impl<F>(
     overlap: &Array2<f64>,
     integrals: &HamiltonianIntegrals,
     upper_only: bool,
+    shells: std::ops::Range<usize>,
     mut apply_shift: F,
 ) where
     F: FnMut(usize, usize, usize, usize, f64),
 {
-    for col_shell in 0..integrals.overlap_shells.len() {
+    let len = integrals.overlap_shells.len();
+    for col_shell in shells.start.min(len)..shells.end.min(len) {
         for span in integrals.overlap_blocks(col_shell) {
             for col_offset in 0..span.ncols {
                 let mu = span.col_start + col_offset;
@@ -644,6 +652,50 @@ fn assign_upper_from(target: &mut Array2<f64>, source: &Array2<f64>) {
     }
 }
 
+/// Copy `matrix[[col, row]]` into `matrix[[row, col]]` for every `row` and
+/// every `col >= first_col(row)`, where `first_col(row) > row`. Row block `b`
+/// writes the upper part of its own rows from the lower part of the rows
+/// below; the written and read element sets are disjoint, so blocks run in
+/// parallel and the result is a pure copy.
+pub(crate) fn mirror_lower_to_upper_from(
+    matrix: &mut Array2<f64>,
+    first_col: impl Fn(usize) -> usize + Sync,
+) {
+    const TILE: usize = 64;
+    struct Shared(*mut f64);
+    // SAFETY: tasks write disjoint upper elements and only read lower ones.
+    unsafe impl Sync for Shared {}
+    let n = matrix.nrows();
+    if matrix.ncols() != n || !matrix.is_standard_layout() {
+        for row in 0..n {
+            for col in first_col(row)..matrix.ncols().min(n) {
+                matrix[[row, col]] = matrix[[col, row]];
+            }
+        }
+        return;
+    }
+    let data = Shared(matrix.as_mut_ptr());
+    let blocks = n.div_ceil(TILE);
+    let workers = crate::parallel::thread_count(blocks, n * n / 2, 1 << 14);
+    crate::parallel::map_chunks(blocks, workers, |block| {
+        let data = &data;
+        let first = block * TILE;
+        let last = (first + TILE).min(n);
+        for col_block in (first..n).step_by(TILE) {
+            let col_end = (col_block + TILE).min(n);
+            for row in first..last {
+                let start = first_col(row);
+                debug_assert!(start > row);
+                for col in col_block.max(start)..col_end {
+                    // SAFETY: `row < col < n`; (row, col) is upper and owned by
+                    // this block, (col, row) is lower and never written.
+                    unsafe { *data.0.add(row * n + col) = *data.0.add(col * n + row) };
+                }
+            }
+        }
+    });
+}
+
 pub(crate) fn build_restricted_fock_upper_from_scratch_integrals_cached(
     fock: &mut Array2<f64>,
     h0: &Array2<f64>,
@@ -655,11 +707,57 @@ pub(crate) fn build_restricted_fock_upper_from_scratch_integrals_cached(
     integrals: &HamiltonianIntegrals,
     _sparse_cache: &SparseIntegralKernelCache,
 ) {
-    assign_upper_from(fock, h0);
-    apply_restricted_scc_upper(
-        overlap, potential, basis, ispin, scale, integrals,
-        |mu, nu, shift| fock[[mu, nu]] += shift,
-    );
+    let n = fock.nrows();
+    let shells = integrals
+        .overlap_shells
+        .len()
+        .max(integrals.multipole_fock_shells.len());
+    // Every shift to row `mu` comes from the AO-column shell owning `mu`, so
+    // shell chunks own disjoint row slabs. Each element keeps the serial
+    // order (H0, overlap shifts, multipole shifts): bits match any TB_THREADS.
+    let row_of = |shell: usize| if shell < shells { basis.iao_sh[shell] } else { n };
+    let slabs_valid = shells > 0
+        && fock.dim() == (n, n)
+        && h0.dim() == (n, n)
+        && basis.iao_sh.len() >= shells
+        && row_of(0) == 0
+        && (1..=shells).all(|shell| row_of(shell - 1) <= row_of(shell))
+        && fock.is_standard_layout()
+        && h0.is_standard_layout();
+    if !slabs_valid {
+        assign_upper_from(fock, h0);
+        apply_restricted_scc_upper(
+            overlap, potential, basis, ispin, scale, integrals, 0..shells,
+            |mu, nu, shift| fock[[mu, nu]] += shift,
+        );
+        return;
+    }
+    const SHELL_CHUNKS: usize = 64;
+    let chunks = SHELL_CHUNKS.min(shells);
+    let h0 = h0.as_slice().expect("standard-layout H0");
+    let mut rest = fock.as_slice_mut().expect("standard-layout Fock");
+    let mut items = Vec::with_capacity(chunks);
+    for chunk in 0..chunks {
+        let shell_range = crate::parallel::chunk_range(shells, chunks, chunk);
+        let first_row = row_of(shell_range.start);
+        let rows = row_of(shell_range.end) - first_row;
+        let (slab, tail) = std::mem::take(&mut rest).split_at_mut(rows * n);
+        rest = tail;
+        items.push((shell_range, first_row, slab));
+    }
+    // About 10 ns per upper element: 4096 elements per worker outweigh the
+    // cohort dispatch even at 120 atoms.
+    let workers = crate::parallel::thread_count(chunks, n * n / 2, 1 << 12);
+    crate::parallel::map_dynamic(items, workers, |_, (shell_range, first_row, slab)| {
+        for (local, row) in slab.chunks_exact_mut(n).enumerate() {
+            let mu = first_row + local;
+            row[mu..].copy_from_slice(&h0[mu * n + mu..(mu + 1) * n]);
+        }
+        apply_restricted_scc_upper(
+            overlap, potential, basis, ispin, scale, integrals, shell_range,
+            |mu, nu, shift| slab[(mu - first_row) * n + nu] += shift,
+        );
+    });
 }
 
 fn apply_restricted_scc_upper(
@@ -669,11 +767,13 @@ fn apply_restricted_scc_upper(
     ispin: usize,
     scale: f64,
     integrals: &HamiltonianIntegrals,
+    shells: std::ops::Range<usize>,
     mut apply_shift: impl FnMut(usize, usize, f64),
 ) {
     apply_sparse_overlap_shifts_upper(
         overlap,
         integrals,
+        shells.clone(),
         |col_shell, row_shell, mu, nu, overlap_value| {
             let shell_scale =
                 0.5 * (potential.vsh[[col_shell, ispin]] + potential.vsh[[row_shell, ispin]]);
@@ -686,6 +786,7 @@ fn apply_restricted_scc_upper(
         ispin,
         integrals,
         potential,
+        shells,
         |mu, nu, dip_shift, quad_shift| {
             apply_shift(mu, nu, -scale * (dip_shift + quad_shift));
         },
@@ -1025,6 +1126,7 @@ pub(crate) fn add_scc_fock_tangent(
     match fock {
         [matrix] => apply_restricted_scc_upper(
             overlap, potential, basis, 0, 1.0, integrals,
+            0..integrals.overlap_shells.len().max(integrals.multipole_fock_shells.len()),
             |mu, nu, shift| {
                 matrix[[mu, nu]] += shift;
                 if mu != nu {

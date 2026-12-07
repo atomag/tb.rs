@@ -2,7 +2,9 @@ use crate::error::{Error, Result};
 
 const QVSZP_CN_SQRT_EPS_F32: f32 = 1.0e-12;
 const QVSZP_CN_SQRT_SHIFT_F32: f32 = 1.0e-6;
+#[cfg(test)]
 const QVSZP_SQRT_PI3_F32: f32 = 5.568_328;
+#[cfg(test)]
 const QVSZP_DFACT_F32: [f32; 4] = [1.0, 1.0, 3.0, 15.0];
 pub(crate) const GXTB_QVSZP_MAX_ANGULAR_F32: u32 = 3;
 
@@ -35,6 +37,7 @@ pub(crate) struct GxtbQvszpShellInputF32 {
 }
 
 /// Materialized normalized q-vSZP shell and its local `q_eff` response.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbQvszpPreparedShellF32 {
     pub angular: u32,
@@ -105,6 +108,80 @@ pub(crate) fn validate_gxtb_qvszp_shell_inputs_f32(
     Ok(primitive_count)
 }
 
+/// Append the host-normalized records `[exponent, coefficient,
+/// dcoefficient/dq_eff, 0]` of one q-vSZP shell.
+///
+/// `primitives` holds `[exponent, base coefficient, charge coefficient]`. The
+/// effective charge and the contracted self-overlap stay in f64: an f32
+/// recomputation leaves coefficient errors near 4e-7 with one sign per shell,
+/// which bias every metric and projector contraction alike.
+pub(crate) fn push_normalized_qvszp_primitives(
+    angular: u32,
+    primitives: &[[f64; 3]],
+    effective_charge: f64,
+    records: &mut Vec<[f32; 4]>,
+) -> Result<()> {
+    let double_factorial = *[1.0, 1.0, 3.0, 15.0].get(angular as usize).ok_or_else(|| {
+        Error::InvalidInput(format!("q-vSZP angular momentum {angular} is unsupported"))
+    })?;
+    let scale = double_factorial * std::f64::consts::PI.powf(1.5) / f64::from(1_u32 << angular);
+    let coefficient = |[_, base, charge]: [f64; 3]| base + charge * effective_charge;
+    let (mut overlap, mut overlap_derivative) = (0.0, 0.0);
+    for &left in primitives {
+        for &right in primitives {
+            let sum = left[0] + right[0];
+            let primitive = scale / (sum.powi(angular as i32) * sum * sum.sqrt());
+            overlap += coefficient(left) * coefficient(right) * primitive;
+            overlap_derivative +=
+                (left[2] * coefficient(right) + coefficient(left) * right[2]) * primitive;
+        }
+    }
+    if !(overlap > 0.0 && overlap.is_finite() && overlap_derivative.is_finite()) {
+        return Err(Error::Numerical(format!(
+            "q-vSZP shell self-overlap {overlap} is not positive and finite"
+        )));
+    }
+    let normalization = overlap.sqrt().recip();
+    let normalization_derivative = -0.5 * overlap_derivative * normalization / overlap;
+    records.extend(primitives.iter().map(|&primitive| {
+        let value = coefficient(primitive);
+        [
+            primitive[0] as f32,
+            (normalization * value) as f32,
+            (normalization_derivative * value + normalization * primitive[2]) as f32,
+            0.0,
+        ]
+    }));
+    Ok(())
+}
+
+/// Normalized primitive records for f32 test fixtures, with `q_eff` in f64.
+#[cfg(test)]
+pub(crate) fn gxtb_qvszp_normalized_primitives_f32(
+    atoms: &[GxtbQvszpAtomF32],
+    shells: &[GxtbQvszpShellInputF32],
+) -> Result<Vec<[f32; 4]>> {
+    validate_gxtb_qvszp_shell_inputs_f32(atoms, shells)?;
+    let mut records = Vec::new();
+    for shell in shells {
+        let atom = atoms[shell.atom as usize];
+        let [k0, k1, k2, k3] = atom.parameters.map(f64::from);
+        let charge = f64::from(atom.charge);
+        let cn = f64::from(atom.coordination_number);
+        let effective_charge = k0 * (charge - k1 * charge * charge)
+            + k2 * ((cn + f64::from(QVSZP_CN_SQRT_EPS_F32)).sqrt()
+                - f64::from(QVSZP_CN_SQRT_SHIFT_F32))
+            + k3 * cn * f64::from(atom.eeqbc_charge);
+        let primitives = shell
+            .primitives
+            .iter()
+            .map(|p| [p.exponent, p.base_coefficient, p.charge_coefficient].map(f64::from))
+            .collect::<Vec<_>>();
+        push_normalized_qvszp_primitives(shell.angular, &primitives, effective_charge, &mut records)?;
+    }
+    Ok(records)
+}
+
 #[inline]
 pub(crate) fn gxtb_qvszp_effective_charge_source_f32(atom: GxtbQvszpAtomF32) -> f32 {
     let [k0, k1, k2, k3] = atom.parameters;
@@ -113,6 +190,7 @@ pub(crate) fn gxtb_qvszp_effective_charge_source_f32(atom: GxtbQvszpAtomF32) -> 
         + k3 * atom.coordination_number * atom.eeqbc_charge
 }
 
+#[cfg(test)]
 #[inline]
 fn primitive_self_overlap_f32(angular: u32, exponent_i: f32, exponent_j: f32) -> f32 {
     let exponent_sum = exponent_i + exponent_j;
@@ -128,6 +206,7 @@ fn primitive_self_overlap_f32(angular: u32, exponent_i: f32, exponent_j: f32) ->
 /// unnormalized onsite spherical integral
 /// `(2l-1)!! * pi^(3/2) / (2^l * (a_i+a_j)^(l+3/2))`. The callback applies
 /// `N=S^-1/2` and carries `dN/dq_eff` beside the normalized coefficients.
+#[cfg(test)]
 pub(crate) fn gxtb_qvszp_prepare_shells_f32(
     atoms: &[GxtbQvszpAtomF32],
     shells: &[GxtbQvszpShellInputF32],

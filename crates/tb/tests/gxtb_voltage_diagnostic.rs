@@ -446,28 +446,15 @@ fn phase_energy_components_diagnostic() {
         let ws_bo_candidate_zero_gamma = run(0.0, &ws_bo);
         let ws_bo_candidate_contribution = ws_bo_candidate_zero_gamma - no_bo;
 
-        let mut without_fx = reference_scales.clone();
-        without_fx.onsite_fock_exchange_tensor.fill(0.0);
-        let no_fx = run(0.0, &without_fx);
-
-        let mut without_ri = reference_scales.clone();
-        without_ri.onsite_rotational_invariance_tensor.fill(0.0);
-        let no_ri = run(0.0, &without_ri);
-
         let mut without_local = reference_scales.clone();
         without_local.atom_bond_order_damping_matrix.fill(0.0);
-        without_local.onsite_fock_exchange_tensor.fill(0.0);
-        without_local.onsite_rotational_invariance_tensor.fill(0.0);
         let no_local = run(0.0, &without_local);
 
         let bo_contribution = gamma_zero - no_bo;
         let bo_self_image_contribution = gamma_zero - no_bo_diag;
         let bo_offsite_contribution = gamma_zero - no_bo_offsite;
         let bo_partition_error = bo_contribution - bo_self_image_contribution - bo_offsite_contribution;
-        let fx_contribution = gamma_zero - no_fx;
-        let ri_contribution = gamma_zero - no_ri;
-        let local_linearity_error = (gamma_zero - no_local)
-            - (bo_contribution + fx_contribution + ri_contribution);
+        let local_linearity_error = (gamma_zero - no_local) - bo_contribution;
         let bo = &reference_scales.atom_bond_order_damping_matrix;
         let bo_diagonal_mean = (0..structure.natoms)
             .map(|i| bo[[i, i]])
@@ -491,15 +478,13 @@ fn phase_energy_components_diagnostic() {
                 "WS_BO_candidate_contribution_Ha": ws_bo_candidate_contribution,
                 "WS_BO_candidate_zero_gamma_KFOCK_Ha": ws_bo_candidate_zero_gamma,
                 "WS_BO_candidate_full_gamma_KFOCK_Ha": ws_bo_candidate_zero_gamma + gamma_full - gamma_zero,
-                "onsite_FX_tensor_contribution_Ha": fx_contribution,
-                "onsite_RI_tensor_contribution_Ha": ri_contribution,
-                "all_three_local_zero_energy_Ha": no_local,
+                "local_zero_energy_Ha": no_local,
                 "local_components_linearity_error_Ha": local_linearity_error,
                 "BO_pair_absmax": bo_max,
                 "BO_self_image_diagonal_mean": bo_diagonal_mean,
                 "gamma_linearity_error_Ha": linearity_error,
                 "gamma_full_minus_production_KFOCK_Ha": gamma_full - c.ekfock.energy,
-                "scope": "fixed geometry / S / density / shell charges, gamma & BO/FX/RI scale ablations"
+                "scope": "fixed geometry / S / density / shell charges, gamma & BO scale ablations"
             })
         );
         assert!(linearity_error.abs() < 2e-8, "nonlinear gamma ablation");

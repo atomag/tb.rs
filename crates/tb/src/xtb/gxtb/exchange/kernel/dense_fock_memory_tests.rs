@@ -40,14 +40,14 @@ fn overlap_panels_reuse_one_run_and_refresh_on_partition_or_run_change() {
     let blocks = kernel.exact_blocks_for_density(density.view(), overlap.view()).unwrap();
     let merged = Arc::clone(&kernel.prepared_overlap_products.as_ref().unwrap().1);
     assert!(!Arc::ptr_eq(&first, &merged));
-    assert_eq!(merged.right_product(&blocks, density.view(), overlap.view()).unwrap(), density);
+    assert_eq!(merged.right_product(&blocks, density.view(), overlap.view(), &GxtbMatrixPool::default()).unwrap(), density);
 
     kernel.begin_overlap_run();
     let overlap = Array2::from_elem((n, n), 0.25);
     let blocks = kernel.exact_blocks_for_density(density.view(), overlap.view()).unwrap();
     let refreshed = &kernel.prepared_overlap_products.as_ref().unwrap().1;
     assert!(!Arc::ptr_eq(&merged, refreshed));
-    assert_eq!(refreshed.right_product(&blocks, density.view(), overlap.view()).unwrap(),
+    assert_eq!(refreshed.right_product(&blocks, density.view(), overlap.view(), &GxtbMatrixPool::default()).unwrap(),
         blocks.product(density.view(), overlap.view()).unwrap());
 }
 
@@ -240,35 +240,34 @@ fn canonical_bulk_cache() {
     let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
         if i == j { 1.0 } else { 0.03 / (1 + i.abs_diff(j)) as f64 }
     });
+    // g-xTB exchange takes symmetric densities only; S*P*S is one reflected
+    // lower-triangle product.
+    let density = Array2::from_shape_fn((n, n), |(i, j)| {
+        if i == j { 0.3 + i as f64 / 64.0 }
+        else { 0.02 / (1 + i.abs_diff(j)) as f64 }
+    });
+    let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
     for nspin in [1, 2] {
-        for symmetric in [true, false] {
-            let mut density = Array2::from_shape_fn((n, n), |(i, j)| {
-                if i == j { 0.3 + i as f64 / 64.0 }
-                else { 0.02 / (1 + i.abs_diff(j)) as f64 }
-            });
-            if !symmetric { density[[0, 1]] += 0.001; }
-            let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
-            reset_gxtb_kfock_symmetric_product_call_count();
-            let (actual, response) = kernel
-                .production_cache_and_scalar_response_with_nspin_and_exact_blocks(
-                    &structure, &basis, overlap.view(), density.view(), nspin, Some(&blocks),
-                ).unwrap();
-            let product_count = gxtb_kfock_symmetric_product_call_count();
-            let expected = kernel.fock_matrix_for_density_with_nspin(
-                &structure, &basis, overlap.view(), density.view(), nspin,
+        reset_gxtb_kfock_symmetric_product_call_count();
+        let (actual, response) = kernel
+            .production_cache_and_scalar_response_with_nspin_and_exact_blocks(
+                &structure, &basis, overlap.view(), density.view(), nspin, Some(&blocks),
             ).unwrap();
-            let expected_response = gxtb_kfock_shell_charge_response_with_blocks(
-                &basis, density.view(), overlap.view(), kernel.live_cache_fields.as_ref().unwrap(),
-                gxtb_get_kfock_spin_scale(nspin).unwrap(), Some(&blocks),
-            ).unwrap();
-            for (actual, expected) in actual.iter().zip(expected.iter()) {
-                assert!((actual - expected).abs() < 2e-13, "cache {actual} != {expected}");
-            }
-            for (actual, expected) in response.iter().zip(expected_response.iter()) {
-                assert!((actual - expected).abs() < 2e-13, "response {actual} != {expected}");
-            }
-            assert_eq!(product_count, usize::from(symmetric));
+        let product_count = gxtb_kfock_symmetric_product_call_count();
+        let expected = kernel.fock_matrix_for_density_with_nspin(
+            &structure, &basis, overlap.view(), density.view(), nspin,
+        ).unwrap();
+        let expected_response = gxtb_kfock_shell_charge_response_with_blocks(
+            &basis, density.view(), overlap.view(), kernel.live_cache_fields.as_ref().unwrap(),
+            gxtb_get_kfock_spin_scale(nspin).unwrap(), Some(&blocks),
+        ).unwrap();
+        for (actual, expected) in actual.iter().zip(expected.iter()) {
+            assert!((actual - expected).abs() < 2e-13, "cache {actual} != {expected}");
         }
+        for (actual, expected) in response.iter().zip(expected_response.iter()) {
+            assert!((actual - expected).abs() < 2e-13, "response {actual} != {expected}");
+        }
+        assert_eq!(product_count, 1);
     }
 }
 

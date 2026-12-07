@@ -49,7 +49,7 @@ use crate::scf::fock::{
 use crate::scf::geometry::{
     build_integral_bundle_and_local_centered_vector_matrix_for_structure,
     build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers,
-    build_integral_bundle_for_structure, build_integral_bundle_for_structure_with_workers,
+    build_integral_bundle_for_structure,
 };
 #[cfg(feature = "gxtb-audit")]
 use crate::scf::guess::initial_guess_gxtb_eeqbc_seed;
@@ -894,8 +894,8 @@ pub fn gxtb_internal_coordination_numbers_with_derivatives(
     let bundle = gxtb_internal_coordination_derivative_bundle(structure, translations)?;
     Ok((
         bundle.coordination_numbers().to_vec(),
-        bundle.cartesian_derivatives,
-        bundle.lattice_derivatives,
+        bundle.cartesian_derivatives().to_owned(),
+        bundle.lattice_derivatives().to_owned(),
     ))
 }
 
@@ -903,6 +903,18 @@ pub(crate) fn gxtb_internal_coordination_derivative_bundle(
     structure: &Structure,
     translations: ArrayView2<'_, Real>,
 ) -> Result<CoordinationDerivatives> {
+    let (cn, derivatives) = gxtb_internal_coordination_derivative_parts(structure, translations)?;
+    Ok(CoordinationDerivatives {
+        coordination_numbers: Arc::new(cn),
+        source: None,
+        derivatives: std::sync::OnceLock::from(derivatives),
+    })
+}
+
+fn gxtb_internal_coordination_derivative_parts(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+) -> Result<(Array1<Real>, InternalCoordinationDerivatives)> {
     if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
     {
         return Err(Error::InvalidInput(format!(
@@ -958,7 +970,9 @@ pub(crate) fn gxtb_internal_coordination_derivative_bundle(
     let cutoff2 = INTERNAL_CN_CUTOFF * INTERNAL_CN_CUTOFF;
     let ntranslations = translations.nrows().max(1);
     let mut cn = Array1::zeros(n);
-    let mut dcndr = Array3::zeros((3, n, n));
+    let molecular = structure.periodic == mctc::io::PeriodicBoundary::None;
+    let mut pairs = molecular.then(|| vec![Vec::new(); n]);
+    let mut dcndr = (!molecular).then(|| Array3::zeros((3, n, n)));
     let mut dcnd_l = Array3::zeros((3, 3, n));
 
     for iat in 0..n {
@@ -998,11 +1012,17 @@ pub(crate) fn gxtb_internal_coordination_derivative_bundle(
                     cn[jat] += count;
                 }
 
-                for cart in 0..3 {
-                    dcndr[[cart, iat, iat]] += countd[cart];
-                    dcndr[[cart, jat, jat]] -= countd[cart];
-                    dcndr[[cart, iat, jat]] += countd[cart];
-                    dcndr[[cart, jat, iat]] -= countd[cart];
+                if let Some(rows) = &mut pairs {
+                    if iat != jat && countd != [0.0; 3] {
+                        rows[iat].push((jat, countd));
+                    }
+                } else if let Some(dense) = &mut dcndr {
+                    for cart in 0..3 {
+                        dense[[cart, iat, iat]] += countd[cart];
+                        dense[[cart, jat, jat]] -= countd[cart];
+                        dense[[cart, iat, jat]] += countd[cart];
+                        dense[[cart, jat, iat]] -= countd[cart];
+                    }
                 }
 
                 let rij = [dx, dy, dz];
@@ -1019,11 +1039,14 @@ pub(crate) fn gxtb_internal_coordination_derivative_bundle(
         }
     }
 
-    Ok(CoordinationDerivatives {
-        coordination_numbers: Arc::new(cn),
-        cartesian_derivatives: dcndr,
-        lattice_derivatives: dcnd_l,
-    })
+    Ok((
+        cn,
+        InternalCoordinationDerivatives {
+            pairs,
+            cartesian: dcndr.map(std::sync::OnceLock::from).unwrap_or_default(),
+            lattice: dcnd_l,
+        },
+    ))
 }
 
 #[inline]
@@ -1264,26 +1287,11 @@ pub enum ResponseLevel {
 pub(crate) enum PreparationScope {
     FullLedger,
     RuntimeCompact,
-    RuntimeDeviceOneElectronRequired,
-    RuntimeDeviceOneElectronCrossover,
 }
 
 impl PreparationScope {
     const fn retains_diagnostic_planes(self) -> bool {
         matches!(self, Self::FullLedger)
-    }
-
-    const fn skips_host_one_electron(self, nao: usize, periodic: PeriodicBoundary) -> bool {
-        if !matches!(periodic, PeriodicBoundary::None) {
-            return false;
-        }
-        match self {
-            Self::RuntimeDeviceOneElectronRequired => true,
-            Self::RuntimeDeviceOneElectronCrossover => {
-                nao >= super::scf::WEBGPU_CROSSOVER_NAO
-            }
-            Self::FullLedger | Self::RuntimeCompact => false,
-        }
     }
 }
 
@@ -1293,14 +1301,63 @@ impl PreparationScope {
 /// Derivative-capable preparation installs the same CN allocation in
 /// [`AtomicEnvironment`], so SCF and final response consumers do not retain a
 /// second value vector or repeat the geometry traversal.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Prepared calculations defer the derivative traversal until the first
+/// gradient consumer reads it, so energy-only calls never build it.
+#[derive(Debug, Clone)]
 pub struct CoordinationDerivatives {
     coordination_numbers: Arc<Array1<Real>>,
-    cartesian_derivatives: Array3<Real>,
-    lattice_derivatives: Array3<Real>,
+    /// Geometry and CN images for a deferred derivative traversal.
+    source: Option<Arc<(Structure, Array2<Real>)>>,
+    derivatives: std::sync::OnceLock<InternalCoordinationDerivatives>,
+}
+
+#[derive(Debug, Clone)]
+struct InternalCoordinationDerivatives {
+    /// Molecular Cartesian derivatives as pair rows; periodic ones are dense.
+    pairs: Option<tb_gxtb::coordination::PairRows>,
+    cartesian: std::sync::OnceLock<Array3<Real>>,
+    lattice: Array3<Real>,
+}
+
+impl PartialEq for CoordinationDerivatives {
+    fn eq(&self, other: &Self) -> bool {
+        let (left, right) = (self.derivatives(), other.derivatives());
+        self.coordination_numbers == other.coordination_numbers
+            && left.lattice == right.lattice
+            && left.pairs == right.pairs
+            && (left.pairs.is_some() || left.cartesian == right.cartesian)
+    }
 }
 
 impl CoordinationDerivatives {
+    /// Own the internal CN values now and build their derivatives on first use.
+    pub(crate) fn deferred(structure: &Structure, translations: ArrayView2<'_, Real>) -> Result<Self> {
+        let cn = gxtb_internal_coordination_numbers(structure, translations)?;
+        Ok(Self {
+            coordination_numbers: Arc::new(cn),
+            source: Some(Arc::new((structure.clone(), translations.to_owned()))),
+            derivatives: std::sync::OnceLock::new(),
+        })
+    }
+
+    fn derivatives(&self) -> &InternalCoordinationDerivatives {
+        self.derivatives.get_or_init(|| {
+            let (structure, translations) =
+                &**self.source.as_ref().expect("deferred internal CN derivatives keep their geometry");
+            gxtb_internal_coordination_derivative_parts(structure, translations.view())
+                .expect("internal CN geometry was validated when its values were built")
+                .1
+        })
+    }
+
+    pub(crate) fn cartesian(&self) -> tb_gxtb::coordination::CartesianDerivatives<'_> {
+        match &self.derivatives().pairs {
+            Some(rows) => tb_gxtb::coordination::CartesianDerivatives::Pairs(rows),
+            None => self.cartesian_derivatives().into(),
+        }
+    }
+
     pub fn coordination_numbers(&self) -> &[Real] {
         self.coordination_numbers
             .as_slice()
@@ -1308,11 +1365,14 @@ impl CoordinationDerivatives {
     }
 
     pub fn cartesian_derivatives(&self) -> ArrayView3<'_, Real> {
-        self.cartesian_derivatives.view()
+        let derivatives = self.derivatives();
+        derivatives.cartesian.get_or_init(|| {
+            tb_gxtb::coordination::pair_jacobian(derivatives.pairs.as_ref().expect("molecular CN pairs"))
+        }).view()
     }
 
     pub fn lattice_derivatives(&self) -> ArrayView3<'_, Real> {
-        self.lattice_derivatives.view()
+        self.derivatives().lattice.view()
     }
 
     fn shared_coordination_numbers(&self) -> Arc<Array1<Real>> {
@@ -1968,7 +2028,8 @@ impl Model {
     #[cfg(feature="webgpu")]
     pub(crate) fn exchange_truncation(&self)->Option<super::GammaExchangeTruncation> { self.gamma_exchange_truncation }
 
-    pub(crate) fn set_gamma_exchange_truncation(&mut self, radii: Option<super::GammaExchangeTruncation>) {
+    /// Set the fixed Gamma-point exchange truncation radii that bulk cells require.
+    pub fn set_gamma_exchange_truncation(&mut self, radii: Option<super::GammaExchangeTruncation>) {
         self.gamma_exchange_truncation = radii;
     }
 
@@ -2048,55 +2109,6 @@ impl Model {
         )
     }
 
-    /// Prepare runtime pre-SCF components according to the active execution policy.
-    ///
-    /// When finite WebGPU one-electron preparation (`WebGpuF32Required`) is paired with
-    /// a WebGPU SCF policy, the host-side `H_EHT`, `H_H1`, and `H_ACP` matrices are
-    /// skipped during `prepare()`, avoiding redundant $O(N_{\text{AO}}^3)$ CPU work and
-    /// $24 N_{\text{AO}}^2$ bytes of temporary host RAM.
-    pub(crate) fn prepare_runtime_pre_scf_components_for_execution(
-        &self,
-        structure: &Structure,
-        total_charge: Real,
-        derivative_capability: ResponseLevel,
-        execution: &super::scf::ExecutionPolicy,
-    ) -> Result<PreparedSystem> {
-        let retention = if cfg!(feature = "webgpu")
-            && structure.periodic == PeriodicBoundary::None
-            && execution.one_electron == super::scf::OneElectronPolicy::WebGpuF32Required
-            && execution.scf != super::scf::IterationPolicy::CpuF64
-            && execution.scf != super::scf::IterationPolicy::WebGpuF32WithCpuFallback
-        {
-            if execution.scf == super::scf::IterationPolicy::MeasuredCrossover {
-                PreparationScope::RuntimeDeviceOneElectronCrossover
-            } else {
-                PreparationScope::RuntimeDeviceOneElectronRequired
-            }
-        } else if cfg!(feature = "webgpu")
-            && structure.periodic == PeriodicBoundary::None
-            && execution.one_electron == super::scf::OneElectronPolicy::MeasuredCrossover
-            && matches!(
-                execution.scf,
-                super::scf::IterationPolicy::WebGpuF32Required
-                    | super::scf::IterationPolicy::WebGpuF32FusedHybridRequired
-                    | super::scf::IterationPolicy::WebGpuF32FusedHybridOverlapRequired
-                    | super::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired
-                    | super::scf::IterationPolicy::WebGpuF32ResidentScfRequired
-                    | super::scf::IterationPolicy::MeasuredCrossover
-            )
-        {
-            PreparationScope::RuntimeDeviceOneElectronCrossover
-        } else {
-            PreparationScope::RuntimeCompact
-        };
-        self.prepare_pre_scf_components_with_gxtb_defaults_for_capability_and_retention(
-            structure,
-            total_charge,
-            derivative_capability,
-            retention,
-        )
-    }
-
     fn prepare_pre_scf_components_with_gxtb_defaults_for_capability_and_retention(
         &self,
         structure: &Structure,
@@ -2135,6 +2147,8 @@ impl Model {
                 "EEQBC-Fragment preparation currently requires CPU f64; the resident GPU charge-response source is unavailable".into(),
             ));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        context.prewarm_resident_gxtb_pipelines();
         let translations = match structure.periodic {
             PeriodicBoundary::None => Array2::zeros((1, 3)),
             PeriodicBoundary::Bulk => {
@@ -2607,28 +2621,6 @@ impl Model {
                     hamiltonian: Array2::zeros((0, 0)),
                 },
             )
-        } else if retention.skips_host_one_electron(acp_basis.nao(), structure.periodic) {
-            let scf_integrals = build_integral_bundle_for_structure(&acp_basis, structure)?;
-            mark_stage!("scf_integrals");
-            let acp_source = Some(
-                AcpModel::new(AcpParameters::from_gxtb_tables())?.projector_source(
-                    structure,
-                    &acp_basis,
-                    state.coordination_numbers().internal(),
-                )?,
-            );
-            mark_stage!("acp_source");
-            (
-                HamiltonianIntegrals::empty(),
-                scf_integrals,
-                acp_source,
-                Hamiltonian {
-                    h_eht: Array2::zeros((0, 0)),
-                    h_h1_anisotropy: Array2::zeros((0, 0)),
-                    h_acp: Array2::zeros((0, 0)),
-                    hamiltonian: Array2::zeros((0, 0)),
-                },
-            )
         } else {
             // H_EHT and its H0 overlap share one canonical producer. Public audit
             // preparation retains the full periodic H0 multipole ledger. Runtime
@@ -2690,89 +2682,25 @@ impl Model {
                         mark_stage!("scf_integrals_and_h1");
                         (h0_result, scf_result)
                     }
-                    PreparationScope::RuntimeCompact
-                    | PreparationScope::RuntimeDeviceOneElectronRequired
-                    | PreparationScope::RuntimeDeviceOneElectronCrossover => {
-                        let thread_budget =
-                            crate::parallel::requested_thread_budget().unwrap_or(1);
-                        if thread_budget < 2 {
-                            let h0_result = (
-                                HamiltonianIntegrals::empty(),
-                                h0.build_gxtb_hamiltonian_only_at_cutoff(
-                                    structure,
-                                    &h0_basis,
-                                    &shell_selfenergy,
-                                    integral_cutoff,
-                                )?,
-                            );
-                            mark_stage!("h0_integrals_and_eht");
-                            let scf_result = if structure.periodic == PeriodicBoundary::None {
-                                let scf_integrals =
-                                    build_integral_bundle_for_structure(&acp_basis, structure)?;
-                                let mut h1 = Array2::zeros((acp_basis.nao, acp_basis.nao));
-                                apply_gxtb_h0_local_centered_anisotropy_field(
-                                    &mut h1,
-                                    &acp_basis,
-                                    structure,
-                                    field.view(),
-                                    &scf_integrals,
-                                )?;
-                                (scf_integrals, h1)
-                            } else {
-                                build_integral_bundle_and_local_centered_vector_matrix_for_structure(
-                                    &acp_basis,
-                                    structure,
-                                    field.view(),
-                                )?
-                            };
-                            mark_stage!("scf_integrals_and_h1");
-                            (h0_result, scf_result)
-                        } else {
-                            let normal_workers = thread_budget.saturating_sub(1).max(1);
-                            let joined = std::thread::scope(|scope| -> Result<_> {
-                                let h0_task = scope.spawn(|| {
-                                    h0.build_gxtb_hamiltonian_only_at_cutoff(
-                                        structure,
-                                        &h0_basis,
-                                        &shell_selfenergy,
-                                        integral_cutoff,
-                                    )
-                                });
-                                let scf_result = if structure.periodic == PeriodicBoundary::None {
-                                    build_integral_bundle_for_structure_with_workers(
-                                        &acp_basis,
-                                        structure,
-                                        normal_workers,
-                                    )
-                                    .and_then(|scf_integrals| {
-                                        let mut h1 = Array2::zeros((acp_basis.nao, acp_basis.nao));
-                                        apply_gxtb_h0_local_centered_anisotropy_field(
-                                            &mut h1,
-                                            &acp_basis,
-                                            structure,
-                                            field.view(),
-                                            &scf_integrals,
-                                        )?;
-                                        Ok((scf_integrals, h1))
-                                    })
-                                } else {
-                                    build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers(
-                                        &acp_basis,
-                                        structure,
-                                        field.view(),
-                                        normal_workers,
-                                    )
-                                };
-                                let h_eht = h0_task.join().map_err(|_| {
-                                    Error::InvalidInput(
-                                        "g-xTB H0 preparation task panicked".into(),
-                                    )
-                                })??;
-                                Ok(((HamiltonianIntegrals::empty(), h_eht), scf_result?))
-                            })?;
-                            mark_stage!("h0_and_scf_integrals");
-                            joined
-                        }
+                    PreparationScope::RuntimeCompact => {
+                        // Both builds spread over the whole TB_THREADS cohort,
+                        // one after the other.
+                        let h0_result = (
+                            HamiltonianIntegrals::empty(),
+                            h0.build_gxtb_hamiltonian_only_at_cutoff(
+                                structure,
+                                &h0_basis,
+                                &shell_selfenergy,
+                                integral_cutoff,
+                            )?,
+                        );
+                        mark_stage!("h0_integrals_and_eht");
+                        let workers = crate::parallel::requested_thread_budget().unwrap_or(1);
+                        let scf_result = build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers(
+                            &acp_basis, structure, field.view(), workers,
+                        )?;
+                        mark_stage!("scf_integrals_and_h1");
+                        (h0_result, scf_result)
                     }
                 }
             };
@@ -3271,9 +3199,9 @@ impl Model {
             gxtb_d4s_rev_coordination_numbers(structure, translations)?;
         let internal_derivatives = match derivative_capability {
             ResponseLevel::EnergyOnly => None,
-            ResponseLevel::NuclearDerivatives => Some(
-                gxtb_internal_coordination_derivative_bundle(structure, translations)?,
-            ),
+            ResponseLevel::NuclearDerivatives => {
+                Some(CoordinationDerivatives::deferred(structure, translations)?)
+            }
         };
         let scalar_internal;
         let internal_coordination_numbers = if let Some(bundle) = internal_derivatives.as_ref() {
@@ -3536,10 +3464,10 @@ impl Model {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn repulsion_gradient_sigma_from_pre_scf_state_fixed_charges(
+    pub fn repulsion_gradient_sigma_from_pre_scf_state_fixed_charges<'a>(
         &self,
         state: &AtomicEnvironment,
-        coordination_derivatives: ArrayView3<'_, Real>,
+        coordination_derivatives: impl Into<tb_gxtb::coordination::CartesianDerivatives<'a>>,
         coordination_strain_derivatives: ArrayView3<'_, Real>,
         charges: &[Real],
         cache: &mut RuntimeCache,
@@ -3547,9 +3475,9 @@ impl Model {
         sigma: &mut Array2<Real>,
     ) -> Result<Real> {
         self.validate_pre_scf_state(state)?;
-        let natoms = self.atom_map.natoms();
-        let zero_charge_derivatives = Array3::<Real>::zeros((3, natoms, natoms));
-        let zero_charge_strain_derivatives = Array3::<Real>::zeros((3, 3, natoms));
+        // Fixed charges have no Cartesian or strain derivative.
+        let zero_charge_derivatives = Array3::<Real>::zeros((0, 0, 0));
+        let zero_charge_strain_derivatives = Array3::<Real>::zeros((0, 0, 0));
         Ok(repulsion_gradient_sigma_with_convention(
             state.positions(),
             self.atom_map.element_ids(),

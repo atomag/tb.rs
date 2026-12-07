@@ -1,6 +1,8 @@
+#[cfg(test)]
+use super::super::GxtbAcpQvszpHamiltonianF32;
 use super::super::{
     gxtb_acp_primitive_normalization_f32, validate_gxtb_acp_qvszp_inputs_f32, GxtbAcpProjectorF32,
-    GxtbAcpQvszpHamiltonianF32, GxtbQvszpAtomF32, GxtbQvszpShellInputF32,
+    GxtbQvszpAtomF32, GxtbQvszpShellInputF32,
 };
 use super::*;
 use crate::error::{Error, Result};
@@ -40,36 +42,8 @@ mod periodic_image_tests {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpParamsGpu {
-    atom_count: u32,
-    shell_count: u32,
-    primitive_count: u32,
-    reserved0: u32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpAtomGpu {
-    charge_cn: [f32; 4],
-    parameters: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct QvszpShellGpu {
     offset_count_angular_atom: [u32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpPrimitiveGpu {
-    exponent_coefficients: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpShellOutputGpu {
-    state: [f32; 4],
 }
 
 #[repr(C)]
@@ -125,8 +99,6 @@ pub(super) struct GxtbAcpResidentBufferF32 {
     pub(super) nao: u32,
     pub(super) naux: u32,
     pub(super) ao_shell_count: u32,
-    pub(super) total_shell_count: u32,
-    pub(super) total_primitive_count: u32,
     pub(super) shells: wgpu::Buffer,
     pub(super) prepared_primitives: wgpu::Buffer,
     pub(super) positions: wgpu::Buffer,
@@ -142,6 +114,7 @@ pub(super) use periodic::PeriodicAcp;
 impl WebGpuContext {
     /// Execute finite q-vSZP basis preparation through HACP while retaining
     /// the completed Hamiltonian buffer on the device.
+    #[cfg(test)]
     pub(super) fn gxtb_acp_from_qvszp_buffer_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],
@@ -160,6 +133,7 @@ impl WebGpuContext {
         qvszp_shells: &[GxtbQvszpShellInputF32],
         projectors: &[GxtbAcpProjectorF32],
         intcut: f32,
+        normalized: &[[f32; 4]],
         target_hamiltonian: &wgpu::Buffer,
     ) -> Result<GxtbAcpResidentBufferF32> {
         self.gxtb_acp_from_qvszp_images_impl_f32(
@@ -169,6 +143,7 @@ impl WebGpuContext {
             projectors,
             intcut,
             &[[0.0; 3]],
+            normalized,
             Some(target_hamiltonian),
         )
     }
@@ -202,6 +177,7 @@ impl WebGpuContext {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn gxtb_acp_from_qvszp_images_buffer_f32(
         &self, atoms:&[GxtbQvszpAtomF32],positions:&[[f32;3]],
         qvszp_shells:&[GxtbQvszpShellInputF32],projectors:&[GxtbAcpProjectorF32],
@@ -214,10 +190,13 @@ impl WebGpuContext {
             projectors,
             intcut,
             images,
+            &super::super::gxtb_qvszp_normalized_primitives_f32(atoms, qvszp_shells)?,
             None,
         )
     }
 
+    /// `normalized` holds the host-normalized AO primitive records of
+    /// `qvszp_shells` (see `push_normalized_qvszp_primitives`).
     #[allow(clippy::too_many_arguments)]
     fn gxtb_acp_from_qvszp_images_impl_f32(
         &self,
@@ -227,6 +206,7 @@ impl WebGpuContext {
         projectors: &[GxtbAcpProjectorF32],
         intcut: f32,
         images: &[[f32; 3]],
+        normalized: &[[f32; 4]],
         accumulate_target: Option<&wgpu::Buffer>,
     ) -> Result<GxtbAcpResidentBufferF32> {
         if images.is_empty() || images.iter().flatten().any(|x|!x.is_finite()) {
@@ -247,30 +227,15 @@ impl WebGpuContext {
                 Error::InvalidInput("resident ACP primitive extent overflows usize".to_string())
             })?;
 
-        let (qvszp_atoms_buffer, positions_buffer) = {
-            let qvszp_atoms = atoms
-            .iter()
-            .map(|atom| QvszpAtomGpu {
-                charge_cn: [
-                    atom.charge,
-                    atom.coordination_number,
-                    atom.eeqbc_charge,
-                    0.0,
-                ],
-                parameters: atom.parameters,
-            })
-            .collect::<Vec<_>>();
+        let positions_buffer = {
             let records = positions.iter().map(|p| [p[0],p[1],p[2],0.0]).collect::<Vec<_>>();
-            (self.create_storage("resident ACP q-vSZP atoms", &qvszp_atoms)?,
-                self.create_storage("resident ACP positions", &records)?)
+            self.create_storage("resident ACP positions", &records)?
         };
         let mut shell_records = Vec::with_capacity(total_shell_count);
-        let mut source_primitives = Vec::with_capacity(plan.ao_primitive_count);
+        let mut next_primitive = 0_usize;
         for shell in qvszp_shells {
-            let offset = to_u32(
-                source_primitives.len(),
-                "resident ACP q-vSZP primitive offset",
-            )?;
+            let offset = to_u32(next_primitive, "resident ACP q-vSZP primitive offset")?;
+            next_primitive += shell.primitives.len();
             let count = to_u32(
                 shell.primitives.len(),
                 "resident ACP q-vSZP shell primitive count",
@@ -278,19 +243,18 @@ impl WebGpuContext {
             shell_records.push(QvszpShellGpu {
                 offset_count_angular_atom: [offset, count, shell.angular, shell.atom],
             });
-            source_primitives.extend(shell.primitives.iter().map(|primitive| QvszpPrimitiveGpu {
-                exponent_coefficients: [
-                    primitive.exponent,
-                    primitive.base_coefficient,
-                    primitive.charge_coefficient,
-                    0.0,
-                ],
-            }));
         }
-        debug_assert_eq!(source_primitives.len(), plan.ao_primitive_count);
 
         let mut prepared_primitives =
             vec![QvszpPrimitiveOutputGpu::zeroed(); total_primitive_count];
+        if normalized.len() != plan.ao_primitive_count {
+            return Err(Error::InvalidInput(
+                "resident ACP normalized q-vSZP primitives disagree with the shell inputs".into(),
+            ));
+        }
+        for (target, &record) in prepared_primitives.iter_mut().zip(normalized) {
+            target.exponent_coefficient_derivative = record;
+        }
         for (projector_index, projector) in projectors.iter().enumerate() {
             let primitive_offset = plan.ao_primitive_count + projector_index;
             shell_records.push(QvszpShellGpu {
@@ -373,15 +337,6 @@ impl WebGpuContext {
             })
             .collect::<Vec<_>>();
 
-        let qvszp_params = QvszpParamsGpu {
-            atom_count: to_u32(atoms.len(), "resident ACP q-vSZP atom count")?,
-            shell_count: to_u32(qvszp_shells.len(), "resident ACP q-vSZP shell count")?,
-            primitive_count: to_u32(
-                plan.ao_primitive_count,
-                "resident ACP q-vSZP primitive count",
-            )?,
-            reserved0: 0,
-        };
         let overlap_params = OverlapParamsGpu {
             shell_count: to_u32(total_shell_count, "resident ACP total shell count")?,
             pair_count: to_u32(pair_count, "resident ACP overlap pair count")?,
@@ -405,14 +360,7 @@ impl WebGpuContext {
             reserved1: 0,
         };
 
-        let qvszp_params_buffer = self.create_uniform("resident ACP q-vSZP params", &qvszp_params);
         let shells_buffer = self.create_storage("resident ACP combined shells", &shell_records)?;
-        let source_primitives_buffer =
-            self.create_storage("resident ACP q-vSZP source primitives", &source_primitives)?;
-        let shell_output = self.create_output::<QvszpShellOutputGpu>(
-            "resident ACP q-vSZP shell output",
-            qvszp_shells.len(),
-        )?;
         let prepared_primitives_buffer = self.create_storage(
             "resident ACP prepared AO/projector primitives",
             &prepared_primitives,
@@ -436,18 +384,6 @@ impl WebGpuContext {
             self.create_output::<f32>("resident ACP Hamiltonian", plan.nao * plan.nao)?
         };
 
-        self.dispatch(
-            find_kernel("gxtb_qvszp_shell_prepare_main")?,
-            &[
-                (0, &qvszp_params_buffer),
-                (1, &qvszp_atoms_buffer),
-                (2, &shells_buffer),
-                (3, &source_primitives_buffer),
-                (4, &shell_output),
-                (5, &prepared_primitives_buffer),
-            ],
-            [div_ceil(qvszp_params.shell_count, 64), 1, 1],
-        );
         self.dispatch(
             find_kernel("gxtb_overlap_shell_pair_positions_main")?,
             &[
@@ -492,9 +428,7 @@ impl WebGpuContext {
         Ok(GxtbAcpResidentBufferF32 {
             nao: hamiltonian_params.nao,
             naux: hamiltonian_params.naux,
-            ao_shell_count: qvszp_params.shell_count,
-            total_shell_count: overlap_params.shell_count,
-            total_primitive_count: overlap_params.primitive_count,
+            ao_shell_count: to_u32(qvszp_shells.len(), "resident ACP q-vSZP shell count")?,
             shells: shells_buffer,
             prepared_primitives: prepared_primitives_buffer,
             positions: positions_buffer,
@@ -508,6 +442,7 @@ impl WebGpuContext {
     ///
     /// AO shell roots and normalized ACP projector primitives share one shell
     /// buffer. The first host synchronization is the final `H_ACP` readback.
+    #[cfg(test)]
     pub(crate) fn gxtb_acp_from_qvszp_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],

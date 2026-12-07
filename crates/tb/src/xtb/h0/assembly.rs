@@ -1579,15 +1579,123 @@ impl CoreHamiltonian {
         shell_selfenergy: &[Real],
         realspace_cutoff: Real,
     ) -> Result<Array2<Real>> {
-        let (integrals, hamiltonian) = self
-            .build_gxtb_overlap_and_hamiltonian_at_cutoff_impl::<false, _>(
-                structure,
-                basis,
-                shell_selfenergy,
-                realspace_cutoff,
-                |_, _, _, _| {},
-            )?;
-        debug_assert!(integrals.is_none());
+        let (periodic_pairs, metadata) =
+            self.gxtb_h0_traversal(structure, basis, shell_selfenergy, realspace_cutoff)?;
+        let natoms = structure.natoms;
+        let nao = basis.nao();
+        // AO rows of atom `iat` are `ao_start[iat]..ao_start[iat + 1]`.
+        let mut ao_start = vec![nao; natoms + 1];
+        for iat in (0..natoms).rev() {
+            ao_start[iat] = if basis.nsh_at[iat] == 0 {
+                ao_start[iat + 1]
+            } else {
+                basis.iao_sh[basis.ish_at[iat]]
+            };
+        }
+        let atom_contiguous = ao_start[0] == 0
+            && ao_start.windows(2).all(|pair| pair[0] <= pair[1])
+            && (0..natoms).all(|iat| {
+                (basis.ish_at[iat]..basis.ish_at[iat] + basis.nsh_at[iat]).all(|ish| {
+                    basis.iao_sh[ish] >= ao_start[iat]
+                        && basis.iao_sh[ish] + basis.nao_sh[ish] <= ao_start[iat + 1]
+                })
+            });
+        if !atom_contiguous {
+            return Err(Error::InvalidInput(
+                "g-xTB H0 needs atom-contiguous AO ordering".to_string(),
+            ));
+        }
+
+        // The pair list is lower triangular (`jat <= iat`). Each element of a
+        // diagonal atom block or of the lower atom-block triangle is summed
+        // only by its row atom, in the serial pair order, so fixed `iat`
+        // chunks own disjoint row slabs and every TB_THREADS gives the serial
+        // bits. A distinct-atom pair writes only its lower copy; the mirror
+        // below copies the identical upper one.
+        const ATOM_CHUNKS: usize = 64;
+        let pair_work: Vec<usize> = (0..natoms)
+            .map(|iat| periodic_pairs.pairs_for_atom(iat).len())
+            .collect();
+        let total_pairs = pair_work.iter().sum::<usize>();
+        let mut hamiltonian = Array2::<Real>::zeros((nao, nao));
+        let mut rest = hamiltonian
+            .as_slice_mut()
+            .expect("fresh H0 matrix is standard layout");
+        let mut items = Vec::with_capacity(ATOM_CHUNKS);
+        for atoms in balanced_ranges(&pair_work, ATOM_CHUNKS) {
+            let rows = ao_start[atoms.end] - ao_start[atoms.start];
+            let (slab, tail) = std::mem::take(&mut rest).split_at_mut(rows * nao);
+            rest = tail;
+            items.push((atoms, slab));
+        }
+        // About 1.5 us per pair: 256 pairs per worker outweigh the dispatch.
+        let workers = thread_count(items.len(), total_pairs, 256);
+        crate::parallel::map_dynamic(items, workers, |_, (atoms, slab)| -> Result<()> {
+            let first_row = ao_start[atoms.start];
+            let mut add =
+                |row: usize, col: usize, value: Real| slab[(row - first_row) * nao + col] += value;
+            for iat in atoms.clone() {
+                let is = basis.ish_at[iat];
+                self.visit_gxtb_offsite_shell_blocks(
+                    structure,
+                    basis,
+                    shell_selfenergy,
+                    &periodic_pairs,
+                    &metadata,
+                    iat,
+                    false,
+                    |pair, local_ish, local_jsh, hij, _, scaled| {
+                        let ish = is + local_ish;
+                        let jsh = basis.ish_at[pair.jat] + local_jsh;
+                        for nu in 0..basis.nao_sh[jsh] {
+                            for mu in 0..basis.nao_sh[ish] {
+                                let row = basis.iao_sh[jsh] + nu;
+                                let col = basis.iao_sh[ish] + mu;
+                                let value =
+                                    hij * scaled[[SMAP[local_jsh] + nu, SMAP[local_ish] + mu]];
+                                if pair.jat == iat {
+                                    add(row, col, value);
+                                } else {
+                                    add(col, row, value);
+                                }
+                            }
+                        }
+                    },
+                )?;
+            }
+            for iat in atoms {
+                let is = basis.ish_at[iat];
+                self.visit_gxtb_onsite_shell_blocks(
+                    basis,
+                    shell_selfenergy,
+                    &metadata,
+                    iat,
+                    |local_ish, local_jsh, hij, block| {
+                        let (ish, jsh) = (is + local_ish, is + local_jsh);
+                        for nu in 0..basis.nao_sh[jsh] {
+                            for mu in 0..basis.nao_sh[ish] {
+                                let row = basis.iao_sh[jsh] + nu;
+                                let col = basis.iao_sh[ish] + mu;
+                                add(row, col, hij * block[[nu, mu]]);
+                                if local_ish != local_jsh {
+                                    add(col, row, hij * block[[nu, mu]]);
+                                }
+                            }
+                        }
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .into_iter()
+        .collect::<Result<()>>()?;
+        let mut atom_row_end = vec![0; nao];
+        for iat in 0..natoms {
+            atom_row_end[ao_start[iat]..ao_start[iat + 1]].fill(ao_start[iat + 1]);
+        }
+        crate::scf::fock::mirror_lower_to_upper_from(&mut hamiltonian, |row| {
+            atom_row_end[row]
+        });
         Ok(hamiltonian)
     }
 
@@ -1619,196 +1727,98 @@ impl CoreHamiltonian {
     ) -> Result<(Option<HamiltonianIntegrals>, Array2<Real>)>
     where F: FnMut([i32; 3], usize, usize, Real),
     {
-        if !realspace_cutoff.is_finite() || realspace_cutoff <= 0.0 {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB H0 cutoff must be positive and finite, got {realspace_cutoff}"
-            )));
-        }
-        if !self.is_gxtb() {
-            return Err(Error::InvalidInput(
-                "specialized H0 construction is defined only for g-xTB".to_string(),
-            ));
-        }
-        if shell_selfenergy.len() != basis.nsh {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB H0 needs {} shell energies, got {}",
-                basis.nsh,
-                shell_selfenergy.len()
-            )));
-        }
-
+        let (periodic_pairs, metadata) =
+            self.gxtb_h0_traversal(structure, basis, shell_selfenergy, realspace_cutoff)?;
         let nao = basis.nao();
         let mut overlap = RETAIN_OVERLAP.then(|| Array2::<Real>::zeros((nao, nao)));
         let mut hamiltonian = Array2::<Real>::zeros((nao, nao));
         let mut accumulator =
             RETAIN_OVERLAP.then(|| SparseIntegralAccumulator::new(basis.nsh, nao));
-        let periodic_pairs = PeriodicPairList::new(structure, realspace_cutoff)?;
-        let mut metadata = H0PreparedMetadata::default();
-        metadata.ensure(structure, basis, self)?;
-        let atom_type_indices = metadata.atom_type_indices();
-        let shell_cgto_indices = metadata.shell_cgto_indices();
-        let shell_pair_screening_cutoff2 = metadata.shell_pair_screening_cutoff2();
 
         for iat in 0..structure.natoms {
-            let type_i = atom_type_indices[iat];
             let is = basis.ish_at[iat];
-            let nsh_i = basis.nsh_at[iat];
-            for &pair in periodic_pairs.pairs_for_atom(iat) {
-                if pair.is_central_self() {
-                    continue;
-                }
-                let jat = pair.jat;
-                let type_j = atom_type_indices[jat];
-                let js = basis.ish_at[jat];
-                let nsh_j = basis.nsh_at[jat];
-                let vec = pair.displacement(structure);
-                let r2 = vec.iter().map(|value| value * value).sum::<Real>();
-                if r2 <= Real::EPSILON {
-                    continue;
-                }
-                let distance = r2.sqrt();
-                let (sqrt_arg, linear_arg, quadratic_arg) =
-                    Self::shell_polynomial_factors(distance, self.rad[type_j] + self.rad[type_i]);
-                let (raw, scaled) = gxtb_diatomic_overlap_blocks(
-                    basis,
-                    iat,
-                    jat,
-                    type_i,
-                    type_j,
-                    r2,
-                    &vec,
-                    self,
-                    RETAIN_OVERLAP,
-                )?;
-
-                for local_ish in 0..nsh_i {
+            self.visit_gxtb_offsite_shell_blocks(
+                structure,
+                basis,
+                shell_selfenergy,
+                &periodic_pairs,
+                &metadata,
+                iat,
+                RETAIN_OVERLAP,
+                |pair, local_ish, local_jsh, hij, raw, scaled| {
+                    let jat = pair.jat;
                     let ish = is + local_ish;
-                    let iao_i = basis.iao_sh[ish];
-                    let nao_i = basis.nao_sh[ish];
-                    let shpoly_i = self.shell_polynomial_value(
-                        type_i,
-                        local_ish,
-                        sqrt_arg,
-                        linear_arg,
-                        quadratic_arg,
-                    );
-                    for local_jsh in 0..nsh_j {
-                        let jsh = js + local_jsh;
-                        if r2 > shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] {
-                            continue;
-                        }
-                        let iao_j = basis.iao_sh[jsh];
-                        let nao_j = basis.nao_sh[jsh];
-                        let shpoly_j = self.shell_polynomial_value(
-                            type_j,
-                            local_jsh,
-                            sqrt_arg,
-                            linear_arg,
-                            quadratic_arg,
-                        );
-                        let hij = 0.5
-                            * (shell_selfenergy[ish] + shell_selfenergy[jsh])
-                            * self.get_hscale(type_j, type_i, local_jsh, local_ish)
-                            * shpoly_i
-                            * shpoly_j;
-                        if hij == 0.0 {
-                            continue;
-                        }
-                        let span = AoShellBlockSpan {
-                            row_shell: jsh,
-                            col_shell: ish,
-                            row_start: iao_j,
-                            col_start: iao_i,
-                            nrows: nao_j,
-                            ncols: nao_i,
-                        };
-                        let mut nonzero = false;
-                        for nu in 0..nao_j {
-                            for mu in 0..nao_i {
-                                let row = iao_j + nu;
-                                let col = iao_i + mu;
-                                let block_row = SMAP[local_jsh] + nu;
-                                let block_col = SMAP[local_ish] + mu;
+                    let jsh = basis.ish_at[jat] + local_jsh;
+                    let (iao_i, nao_i) = (basis.iao_sh[ish], basis.nao_sh[ish]);
+                    let (iao_j, nao_j) = (basis.iao_sh[jsh], basis.nao_sh[jsh]);
+                    let span = AoShellBlockSpan {
+                        row_shell: jsh,
+                        col_shell: ish,
+                        row_start: iao_j,
+                        col_start: iao_i,
+                        nrows: nao_j,
+                        ncols: nao_i,
+                    };
+                    let mut nonzero = false;
+                    for nu in 0..nao_j {
+                        for mu in 0..nao_i {
+                            let row = iao_j + nu;
+                            let col = iao_i + mu;
+                            let block_row = SMAP[local_jsh] + nu;
+                            let block_col = SMAP[local_ish] + mu;
+                            let raw_value = if RETAIN_OVERLAP {
+                                let raw_value = raw
+                                    .expect("retained-overlap H0 traversal requires raw blocks")
+                                    [[block_row, block_col]];
+                                overlap
+                                    .as_mut()
+                                    .expect("retained-overlap H0 traversal requires output")
+                                    [[row, col]] += raw_value;
+                                nonzero |= raw_value != 0.0;
+                                raw_value
+                            } else {
+                                0.0
+                            };
+                            let value = hij * scaled[[block_row, block_col]];
+                            hamiltonian[[row, col]] += value;
+                            image_sink(pair.image.map(|v| -v), row, col, value);
+                            if iat != jat {
                                 if RETAIN_OVERLAP {
-                                    let raw_value = raw.as_ref().expect(
-                                        "retained-overlap H0 traversal requires raw blocks",
-                                    )[[block_row, block_col]];
                                     overlap
                                         .as_mut()
                                         .expect("retained-overlap H0 traversal requires output")
-                                        [[row, col]] += raw_value;
-                                    nonzero |= raw_value != 0.0;
+                                        [[col, row]] += raw_value;
                                 }
-                                let value = hij * scaled[[block_row, block_col]];
-                                hamiltonian[[row, col]] += value;
-                                image_sink(pair.image.map(|v| -v), row, col, value);
-                                if iat != jat {
-                                    if RETAIN_OVERLAP {
-                                        let raw_value = raw.as_ref().expect(
-                                            "retained-overlap H0 traversal requires raw blocks",
-                                        )[[block_row, block_col]];
-                                        overlap.as_mut().expect(
-                                            "retained-overlap H0 traversal requires output",
-                                        )[[col, row]] += raw_value;
-                                    }
-                                    hamiltonian[[col, row]] += value;
-                                    image_sink(pair.image, col, row, value);
-                                }
-                            }
-                        }
-                        if RETAIN_OVERLAP && nonzero {
-                            let accumulator = accumulator
-                                .as_mut()
-                                .expect("retained-overlap H0 traversal requires sparse spans");
-                            accumulator.record_overlap_span(span);
-                            if iat != jat {
-                                accumulator.record_overlap_span(
-                                    SparseIntegralAccumulator::reverse_span(span),
-                                );
+                                hamiltonian[[col, row]] += value;
+                                image_sink(pair.image, col, row, value);
                             }
                         }
                     }
-                }
-            }
+                    if RETAIN_OVERLAP && nonzero {
+                        let accumulator = accumulator
+                            .as_mut()
+                            .expect("retained-overlap H0 traversal requires sparse spans");
+                        accumulator.record_overlap_span(span);
+                        if iat != jat {
+                            accumulator
+                                .record_overlap_span(SparseIntegralAccumulator::reverse_span(span));
+                        }
+                    }
+                },
+            )?;
         }
 
-        let zero = [0.0; 3];
         for iat in 0..structure.natoms {
             let is = basis.ish_at[iat];
-            for local_ish in 0..basis.nsh_at[iat] {
-                let ish = is + local_ish;
-                let iao_i = basis.iao_sh[ish];
-                let nao_i = basis.nao_sh[ish];
-                let cgto_i = basis
-                    .cgtos
-                    .get(shell_cgto_indices[ish])
-                    .and_then(|shells| shells.first())
-                    .ok_or_else(|| {
-                        Error::InvalidInput(format!(
-                            "missing onsite specialized H0 column CGTO shell={ish}"
-                        ))
-                    })?;
-                for local_jsh in 0..=local_ish {
-                    let jsh = is + local_jsh;
-                    if shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] < 0.0 {
-                        continue;
-                    }
-                    let iao_j = basis.iao_sh[jsh];
-                    let nao_j = basis.nao_sh[jsh];
-                    let cgto_j = basis
-                        .cgtos
-                        .get(shell_cgto_indices[jsh])
-                        .and_then(|shells| shells.first())
-                        .ok_or_else(|| {
-                            Error::InvalidInput(format!(
-                                "missing onsite specialized H0 row CGTO shell={jsh}"
-                            ))
-                        })?;
-                    let block = overlap_cgto(cgto_j, cgto_i, 0.0, &zero, basis.intcut);
-                    let hij = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]);
-                    if hij == 0.0 {
-                        continue;
-                    }
+            self.visit_gxtb_onsite_shell_blocks(
+                basis,
+                shell_selfenergy,
+                &metadata,
+                iat,
+                |local_ish, local_jsh, hij, block| {
+                    let (ish, jsh) = (is + local_ish, is + local_jsh);
+                    let (iao_i, nao_i) = (basis.iao_sh[ish], basis.nao_sh[ish]);
+                    let (iao_j, nao_j) = (basis.iao_sh[jsh], basis.nao_sh[jsh]);
                     let span = AoShellBlockSpan {
                         row_shell: jsh,
                         col_shell: ish,
@@ -1854,8 +1864,8 @@ impl CoreHamiltonian {
                                 .record_overlap_span(SparseIntegralAccumulator::reverse_span(span));
                         }
                     }
-                }
-            }
+                },
+            )?;
         }
 
         let integrals = if RETAIN_OVERLAP {
@@ -1871,6 +1881,155 @@ impl CoreHamiltonian {
             None
         };
         Ok((integrals, hamiltonian))
+    }
+
+    /// Validated pair list and prepared metadata of one g-xTB EHT traversal.
+    fn gxtb_h0_traversal(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: &[Real],
+        realspace_cutoff: Real,
+    ) -> Result<(PeriodicPairList, H0PreparedMetadata)> {
+        if !realspace_cutoff.is_finite() || realspace_cutoff <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 cutoff must be positive and finite, got {realspace_cutoff}"
+            )));
+        }
+        if !self.is_gxtb() {
+            return Err(Error::InvalidInput(
+                "specialized H0 construction is defined only for g-xTB".to_string(),
+            ));
+        }
+        if shell_selfenergy.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB H0 needs {} shell energies, got {}",
+                basis.nsh,
+                shell_selfenergy.len()
+            )));
+        }
+        let periodic_pairs = PeriodicPairList::new(structure, realspace_cutoff)?;
+        let mut metadata = H0PreparedMetadata::default();
+        metadata.ensure(structure, basis, self)?;
+        Ok((periodic_pairs, metadata))
+    }
+
+    /// Visit the screened off-site EHT shell blocks of atom `iat` in pair
+    /// order as `visit(pair, local_ish, local_jsh, hij, raw, scaled)`. The
+    /// diatomic blocks are indexed by `SMAP`; `raw` is present when requested.
+    #[allow(clippy::too_many_arguments)]
+    fn visit_gxtb_offsite_shell_blocks(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_selfenergy: &[Real],
+        periodic_pairs: &PeriodicPairList,
+        metadata: &H0PreparedMetadata,
+        iat: usize,
+        retain_raw: bool,
+        mut visit: impl FnMut(&PeriodicPair, usize, usize, Real, Option<&Array2<Real>>, &Array2<Real>),
+    ) -> Result<()> {
+        let atom_type_indices = metadata.atom_type_indices();
+        let shell_pair_screening_cutoff2 = metadata.shell_pair_screening_cutoff2();
+        let type_i = atom_type_indices[iat];
+        let is = basis.ish_at[iat];
+        let nsh_i = basis.nsh_at[iat];
+        for pair in periodic_pairs.pairs_for_atom(iat) {
+            if pair.is_central_self() {
+                continue;
+            }
+            let jat = pair.jat;
+            let type_j = atom_type_indices[jat];
+            let js = basis.ish_at[jat];
+            let nsh_j = basis.nsh_at[jat];
+            let vec = pair.displacement(structure);
+            let r2 = vec.iter().map(|value| value * value).sum::<Real>();
+            if r2 <= Real::EPSILON {
+                continue;
+            }
+            let distance = r2.sqrt();
+            let (sqrt_arg, linear_arg, quadratic_arg) =
+                Self::shell_polynomial_factors(distance, self.rad[type_j] + self.rad[type_i]);
+            let (raw, scaled) = gxtb_diatomic_overlap_blocks(
+                basis, iat, jat, type_i, type_j, r2, &vec, self, retain_raw,
+            )?;
+            for local_ish in 0..nsh_i {
+                let ish = is + local_ish;
+                let shpoly_i = self.shell_polynomial_value(
+                    type_i,
+                    local_ish,
+                    sqrt_arg,
+                    linear_arg,
+                    quadratic_arg,
+                );
+                for local_jsh in 0..nsh_j {
+                    let jsh = js + local_jsh;
+                    if r2 > shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] {
+                        continue;
+                    }
+                    let shpoly_j = self.shell_polynomial_value(
+                        type_j,
+                        local_jsh,
+                        sqrt_arg,
+                        linear_arg,
+                        quadratic_arg,
+                    );
+                    let hij = 0.5
+                        * (shell_selfenergy[ish] + shell_selfenergy[jsh])
+                        * self.get_hscale(type_j, type_i, local_jsh, local_ish)
+                        * shpoly_i
+                        * shpoly_j;
+                    if hij != 0.0 {
+                        visit(pair, local_ish, local_jsh, hij, raw.as_ref(), &scaled);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Visit the onsite EHT shell blocks of atom `iat` (`local_jsh <=
+    /// local_ish`) as `visit(local_ish, local_jsh, hij, overlap_block)`.
+    fn visit_gxtb_onsite_shell_blocks(
+        &self,
+        basis: &BasisSet,
+        shell_selfenergy: &[Real],
+        metadata: &H0PreparedMetadata,
+        iat: usize,
+        mut visit: impl FnMut(usize, usize, Real, &Array2<Real>),
+    ) -> Result<()> {
+        let shell_cgto_indices = metadata.shell_cgto_indices();
+        let shell_pair_screening_cutoff2 = metadata.shell_pair_screening_cutoff2();
+        let cgto = |shell: usize, side: &str| {
+            basis
+                .cgtos
+                .get(shell_cgto_indices[shell])
+                .and_then(|shells| shells.first())
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "missing onsite specialized H0 {side} CGTO shell={shell}"
+                    ))
+                })
+        };
+        let zero = [0.0; 3];
+        let is = basis.ish_at[iat];
+        for local_ish in 0..basis.nsh_at[iat] {
+            let ish = is + local_ish;
+            let cgto_i = cgto(ish, "column")?;
+            for local_jsh in 0..=local_ish {
+                let jsh = is + local_jsh;
+                if shell_pair_screening_cutoff2[shell_pair_key(basis.nsh, jsh, ish)] < 0.0 {
+                    continue;
+                }
+                let cgto_j = cgto(jsh, "row")?;
+                let block = overlap_cgto(cgto_j, cgto_i, 0.0, &zero, basis.intcut);
+                let hij = 0.5 * (shell_selfenergy[ish] + shell_selfenergy[jsh]);
+                if hij != 0.0 {
+                    visit(local_ish, local_jsh, hij, &block);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Build the fused H0/integral bundle with a caller-owned periodic boundary.

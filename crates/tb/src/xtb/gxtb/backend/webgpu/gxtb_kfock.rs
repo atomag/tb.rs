@@ -1145,6 +1145,7 @@ pub(crate) struct GxtbKfockShellMetaF32 {
     pub(crate) reserved: [u32; 2],
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GxtbKfockDirectInputF32<'a> {
     pub(crate) density: &'a [f32],
@@ -1161,6 +1162,7 @@ pub(crate) struct GxtbKfockDirectInputF32<'a> {
     pub(crate) n: usize,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbKfockDirectOutputF32 {
     pub(crate) fock: Vec<f32>,
@@ -1168,13 +1170,7 @@ pub(crate) struct GxtbKfockDirectOutputF32 {
     pub(crate) energy: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct GxtbKfockProductsF32 {
-    pub(crate) density_overlap: Vec<f32>,
-    pub(crate) overlap_density: Vec<f32>,
-    pub(crate) half_overlap_density_overlap: Vec<f32>,
-}
-
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn validate_square_inputs(left: &[f32], right: &[f32], n: usize) -> Result<usize> {
     let square = n.checked_mul(n).ok_or_else(|| {
         Error::InvalidInput("WebGPU square-matmul shape overflows usize".to_string())
@@ -1347,6 +1343,7 @@ fn square_params(n: usize) -> Result<MatrixParamsGpu> {
     })
 }
 
+#[cfg(test)]
 fn validate_direct_kfock_input(input: GxtbKfockDirectInputF32<'_>) -> Result<(usize, usize)> {
     let square = input.n.checked_mul(input.n).ok_or_else(|| {
         Error::InvalidInput("direct KFOCK AO-square extent overflows usize".to_string())
@@ -1418,14 +1415,6 @@ fn validate_direct_kfock_input(input: GxtbKfockDirectInputF32<'_>) -> Result<(us
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GxtbKfockDynamicInputF32<'a> {
-    /// The only AO-square host input that changes after the orbital update.
-    /// Charge-dependent coefficient fields are regenerated on-device from the
-    /// resident shell state, while overlap and derivative tables remain resident.
-    pub(crate) density: &'a [f32],
-}
-
-#[derive(Debug, Clone, Copy)]
 pub(crate) enum KfockPairBase<'a> {
     Host(&'a [[f32;2]]),
     Device(&'a wgpu::Buffer),
@@ -1440,6 +1429,7 @@ pub(crate) struct GxtbKfockResidentCoefficientInputF32<'a> {
     pub(crate) rotational_derivative: &'a [f32],
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbKfockResidentCoefficientOutputF32 {
     pub(crate) invariant_scale: Vec<f32>,
@@ -1476,7 +1466,6 @@ pub(super) struct GxtbKfockCoefficientResident {
 pub(super) struct GxtbKfockResident {
     pub(super) n: usize,
     pub(super) shell_count: usize,
-    atom_count: usize,
     max_local_shells: usize,
     _params: wgpu::Buffer,
     _params_accumulate: Option<wgpu::Buffer>,
@@ -1571,6 +1560,7 @@ fn kfock_overlap_counts(packed: &[u32], n: usize) -> Result<Vec<u32>> {
 
 // Every overlap product uses the same exact-support directory. Column and row
 // descriptors are distinct, including for diagnostic nonsymmetric overlaps.
+#[cfg(test)]
 fn kfock_sparse_overlap_tiles(overlap: &[f32], n: usize) -> Result<Vec<u32>> {
     if n.checked_mul(n) != Some(overlap.len()) {
         return Err(Error::InvalidInput("KFOCK overlap shape mismatch".into()));
@@ -1810,6 +1800,7 @@ impl GxtbKfockCoefficientResident {
         context.telemetry.record_dispatch();
     }
 
+    #[cfg(test)]
     pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
         let mut cursor = ResidentDispatchCursor::direct();
         self.encode_in_pass_with_cursor(context, pass, &mut cursor);
@@ -1827,14 +1818,10 @@ impl GxtbKfockCoefficientResident {
         });
         self.encode_in_pass_with_cursor(context, &mut pass, cursor);
     }
-
-    pub(super) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
-        let mut cursor = ResidentDispatchCursor::direct();
-        self.encode_with_cursor(context, encoder, &mut cursor);
-    }
 }
 
 impl GxtbKfockResident {
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         context: &WebGpuContext,
@@ -1866,6 +1853,7 @@ impl GxtbKfockResident {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new_with_density(
         context: &WebGpuContext,
@@ -1906,6 +1894,7 @@ impl GxtbKfockResident {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new_with_buffers(
         context: &WebGpuContext,
@@ -2381,7 +2370,6 @@ impl GxtbKfockResident {
         Ok(Self {
             n,
             shell_count,
-            atom_count,
             max_local_shells,
             _params: params_buffer,
             _params_accumulate: params_accumulate,
@@ -2426,10 +2414,6 @@ impl GxtbKfockResident {
         })
     }
 
-    pub(super) fn density(&self) -> &wgpu::Buffer {
-        &self.density
-    }
-
     pub(super) fn complete_fock(&self) -> &wgpu::Buffer {
         &self.combined_fock
     }
@@ -2467,6 +2451,7 @@ impl GxtbKfockResident {
         self.encode_passes_with_cursor(context, &mut pass, cursor);
     }
 
+    #[cfg(test)]
     pub(super) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
         let mut cursor = ResidentDispatchCursor::direct();
         self.encode_with_cursor(context, encoder, &mut cursor);
@@ -2514,42 +2499,6 @@ impl GxtbKfockResident {
         )
     }
 
-    pub(super) fn matches(
-        &self,
-        n: usize,
-        shell_count: usize,
-        atom_count: usize,
-        max_local_shells: usize,
-    ) -> bool {
-        self.n == n
-            && self.shell_count == shell_count
-            && self.atom_count == atom_count
-            && self.max_local_shells == max_local_shells
-    }
-
-    pub(super) fn encode_uploads(
-        &self,
-        context: &WebGpuContext,
-        belt: &mut wgpu::util::StagingBelt,
-        encoder: &mut wgpu::CommandEncoder,
-        input: GxtbKfockDynamicInputF32<'_>,
-    ) -> Result<()> {
-        let square = self.n * self.n;
-        if input.density.len() != square || !input.density.iter().all(|value| value.is_finite()) {
-            return Err(Error::InvalidInput(
-                "resident KFOCK density input is inconsistent or non-finite".to_string(),
-            ));
-        }
-        context.encode_upload(
-            belt,
-            encoder,
-            &self.density,
-            0,
-            bytemuck::cast_slice(input.density),
-        )?;
-        Ok(())
-    }
-
     pub(super) fn encode_passes_with_cursor(
         &self,
         context: &WebGpuContext,
@@ -2584,6 +2533,7 @@ impl GxtbKfockResident {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn encode_passes(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
         let mut cursor = ResidentDispatchCursor::direct();
         self.encode_passes_with_cursor(context, pass, &mut cursor);
@@ -2654,6 +2604,7 @@ impl GxtbKfockResident {
 }
 
 impl WebGpuContext {
+    #[cfg(test)]
     pub(crate) fn gxtb_kfock_direct_f32(
         &self,
         input: GxtbKfockDirectInputF32<'_>,
@@ -2910,6 +2861,7 @@ impl WebGpuContext {
         })
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     fn square_matmul_kernel_f32(
         &self,
         left: &[f32],
@@ -2946,24 +2898,6 @@ impl WebGpuContext {
             "square matmul output",
         )?
         .wait_decode(|slices| pod_vec_from_bytes::<f32>(slices[0], square, "square matmul output"))
-    }
-
-    pub(crate) fn square_matmul_naive_f32(
-        &self,
-        left: &[f32],
-        right: &[f32],
-        n: usize,
-    ) -> Result<Vec<f32>> {
-        self.square_matmul_kernel_f32(left, right, n, "square_matmul_main", 8)
-    }
-
-    pub(crate) fn square_matmul_tiled_f32(
-        &self,
-        left: &[f32],
-        right: &[f32],
-        n: usize,
-    ) -> Result<Vec<f32>> {
-        self.square_matmul_kernel_f32(left, right, n, square_matmul_entry_for_dimension(n), 16)
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -3069,114 +3003,10 @@ impl WebGpuContext {
             })?;
         Ok(started.elapsed())
     }
-
-    /// Form the three canonical dense products consumed by the released KFOCK path.
-    ///
-    /// The graph executes
-    ///
-    /// `PS = P*S`, `SP = S*P`, and `SPS = (S*P)*S`
-    ///
-    /// in one command buffer. The host scales the final mapped `SPS` values by
-    /// one half while decoding, avoiding an additional dispatch.
-    pub(crate) fn gxtb_kfock_products_f32(
-        &self,
-        density: &[f32],
-        overlap: &[f32],
-        n: usize,
-    ) -> Result<GxtbKfockProductsF32> {
-        let square = n.checked_mul(n).ok_or_else(|| {
-            Error::InvalidInput("WebGPU KFOCK product shape overflows usize".to_string())
-        })?;
-        if n == 0
-            || density.len() != square
-            || overlap.len() != square
-            || !density.iter().chain(overlap).all(|value| value.is_finite())
-        {
-            return Err(Error::InvalidInput(
-                "WebGPU KFOCK products require finite square density and overlap matrices"
-                    .to_string(),
-            ));
-        }
-        let params = MatrixParamsGpu {
-            n: to_u32(n, "KFOCK AO dimension")?,
-            m: to_u32(n, "KFOCK AO dimension")?,
-            inner: 0,
-            cols: 0,
-            diagonal_floor: 0.0,
-            reserved0: 0.0,
-            reserved1: 0.0,
-            reserved2: 0.0,
-        };
-        let params_buffer = self.create_uniform("KFOCK product params", &params);
-        let density_buffer = self.create_storage("KFOCK density", density)?;
-        let overlap_buffer = self.create_storage("KFOCK overlap", overlap)?;
-        let ps = self.create_output::<f32>("KFOCK P*S", square)?;
-        let sp = self.create_output::<f32>("KFOCK S*P", square)?;
-        let sps = self.create_output::<f32>("KFOCK S*P*S", square)?;
-        let kernel = find_kernel(square_matmul_entry_for_dimension(n))?;
-        let groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("g-xTB KFOCK canonical products"),
-            });
-        self.encode_dispatch(
-            &mut encoder,
-            kernel,
-            &[
-                (0, &params_buffer),
-                (1, &density_buffer),
-                (2, &overlap_buffer),
-                (7, &ps),
-            ],
-            groups,
-        );
-        self.encode_dispatch(
-            &mut encoder,
-            kernel,
-            &[
-                (0, &params_buffer),
-                (1, &overlap_buffer),
-                (2, &density_buffer),
-                (7, &sp),
-            ],
-            groups,
-        );
-        self.encode_dispatch(
-            &mut encoder,
-            kernel,
-            &[
-                (0, &params_buffer),
-                (1, &sp),
-                (2, &overlap_buffer),
-                (7, &sps),
-            ],
-            groups,
-        );
-        let bytes = square * size_of::<f32>();
-        self.begin_readback_many(
-            encoder,
-            &[(&ps, bytes), (&sp, bytes), (&sps, bytes)],
-            "g-xTB KFOCK canonical products",
-        )?
-        .wait_decode(|slices| {
-            let density_overlap = pod_vec_from_bytes::<f32>(slices[0], square, "KFOCK P*S")?;
-            let overlap_density = pod_vec_from_bytes::<f32>(slices[1], square, "KFOCK S*P")?;
-            let mut half_overlap_density_overlap =
-                pod_vec_from_bytes::<f32>(slices[2], square, "KFOCK S*P*S")?;
-            for value in &mut half_overlap_density_overlap {
-                *value *= 0.5;
-            }
-            Ok(GxtbKfockProductsF32 {
-                density_overlap,
-                overlap_density,
-                half_overlap_density_overlap,
-            })
-        })
-    }
 }
 
 impl WebGpuContext {
+    #[cfg(test)]
     pub(crate) fn gxtb_kfock_resident_coefficients_f32(
         &self,
         shell_state: &[[f32; 4]],

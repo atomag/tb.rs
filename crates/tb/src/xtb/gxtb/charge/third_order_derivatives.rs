@@ -112,6 +112,114 @@ impl ThirdOrderDerivatives {
     }
 }
 
+/// Molecular TB3 fixed-charge derivative without the directed `nsh^2` table.
+///
+/// With the single zero translation of a molecule, the directed pairs
+/// `(s, t)` and `(t, s)` share `tau` and its radial factor, and exchange the
+/// roles of `U_s` and `U_t` in the hardness derivatives, so each unordered
+/// shell pair is evaluated once with weight `w_st + w_ts`. The radial
+/// derivative over `r` equals `f h / r^2` for the hardness kernel
+/// `f = c r P(k h r) exp(-k h r)`, so one exponential serves both. Fixed atom
+/// chunks are summed in chunk order, giving the same bits for any thread count.
+pub(super) fn contract_finite(
+    structure: &Structure,
+    basis: &BasisSet,
+    hardness: &Array2<Real>,
+    cn: &[Real],
+    weight: impl Fn(usize, usize) -> Real + Sync,
+    out: &mut GxtbShellTbFixedChargeGradient,
+) -> Result<Array1<Real>> {
+    let shell_hardness: Vec<_> = basis
+        .sh2at
+        .iter()
+        .enumerate()
+        .map(|(shell, &atom)| hardness[[shell - basis.ish_at[atom], atom]])
+        .collect();
+    let hardness_cn = basis
+        .sh2at
+        .iter()
+        .enumerate()
+        .map(|(shell, &atom)| {
+            required_gxtb_tb2_shell_hardness_cn_derivative(
+                structure.elements[atom].atomic_number() as usize,
+                shell - basis.ish_at[atom],
+                cn[atom],
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (k, c) = (GXTB_TB3_KERNEL_STRENGTH, GXTB_TB3_CONSTRUCTOR_RANGE);
+    let (chunks, workers) = crate::coulomb::shell::finite_shell_pair_chunks(structure, basis);
+    let partials = crate::parallel::map_dynamic(chunks, workers, |_, range| {
+        // A chunk ending at atom `end` touches only atoms below `end`.
+        let mut gradient = vec![[0.0 as Real; 3]; range.end];
+        let mut sigma = [[0.0 as Real; 3]; 3];
+        let mut adjoint = vec![0.0 as Real; range.end];
+        for i in range {
+            let shells_i = basis.ish_at[i]..basis.ish_at[i] + basis.nsh_at[i];
+            for j in 0..i {
+                let shells_j = basis.ish_at[j]..basis.ish_at[j] + basis.nsh_at[j];
+                let vector: [Real; 3] =
+                    std::array::from_fn(|a| structure.positions[i][a] - structure.positions[j][a]);
+                let radius2: Real = vector.iter().map(|value| value * value).sum();
+                if radius2 <= 1.0e-24 {
+                    continue;
+                }
+                let r = radius2.sqrt();
+                let mut radial = 0.0;
+                for s in shells_i.clone() {
+                    let us = shell_hardness[s];
+                    for t in shells_j.clone() {
+                        let ut = shell_hardness[t];
+                        let w = weight(s, t) + weight(t, s);
+                        let h = 0.5 * (us.recip() + ut.recip());
+                        let f = c * r * (1.0 - 2.0 * k * h * r + 0.5 * k * k * h * h * r * r)
+                            * (-k * h * r).exp();
+                        radial += w * f * h / radius2;
+                        adjoint[i] += w * (-0.5 * f / (us * us)) * hardness_cn[s];
+                        adjoint[j] += w * (-0.5 * f / (ut * ut)) * hardness_cn[t];
+                    }
+                }
+                for a in 0..3 {
+                    let pair = radial * vector[a];
+                    gradient[i][a] += pair;
+                    gradient[j][a] -= pair;
+                    for b in 0..3 {
+                        sigma[a][b] += pair * vector[b];
+                    }
+                }
+            }
+            // Same-atom directed pairs carry only the onsite tau derivative.
+            for s in shells_i.clone() {
+                let us = shell_hardness[s];
+                for t in shells_i.clone() {
+                    let ut = shell_hardness[t];
+                    adjoint[i] += weight(s, t)
+                        * (gxtb_tb3_onsite_tau_derivative_lhs(us, ut) * hardness_cn[s]
+                            + gxtb_tb3_onsite_tau_derivative_rhs(us, ut) * hardness_cn[t]);
+                }
+            }
+        }
+        (gradient, sigma, adjoint)
+    });
+    let mut adjoint = Array1::zeros(structure.natoms);
+    for (gradient, sigma, part) in partials {
+        for (atom, row) in gradient.iter().enumerate() {
+            for a in 0..3 {
+                out.third_order[[atom, a]] += row[a];
+            }
+        }
+        for a in 0..3 {
+            for b in 0..3 {
+                out.third_order_sigma[[a, b]] += sigma[a][b];
+            }
+        }
+        for (atom, value) in part.iter().enumerate() {
+            adjoint[atom] += value;
+        }
+    }
+    Ok(adjoint)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +227,46 @@ mod tests {
     use mctc::io::{Element, Lattice, PeriodicBoundary};
     use nalgebra::Matrix3;
     use ndarray::array;
+
+    #[test]
+    fn finite_pair_sweep_matches_directed_table() {
+        let structure = Structure::new(
+            vec![Element::O, Element::H, Element::H, Element::C],
+            vec![
+                [0.0, 0.0, 0.0].into(),
+                [1.8, 0.2, 0.1].into(),
+                [-0.5, 1.7, -0.2].into(),
+                [2.9, -2.1, 0.8].into(),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let cn = [1.7, 0.9, 0.95, 2.1];
+        let expansion = Expansion::from_gxtb_tables(&structure, &basis, &cn).unwrap();
+        let hardness = expansion.second_order().shell_hardness();
+        let gamma = &expansion.third_order().shell_hubbard_derivatives;
+        let q: Vec<Real> = (0..basis.nsh).map(|s| 0.3 * (1.3 * s as Real + 0.4).sin()).collect();
+        let weight = |s: usize, t: usize| gamma[s] * q[s] * q[s] * q[t] / 3.0;
+        let zero = Array2::zeros((1, 3));
+        let mut table = GxtbShellTbFixedChargeGradient::new(structure.natoms);
+        let expected = ThirdOrderDerivatives::new(&structure, &basis, hardness, zero.view())
+            .contract(&structure, &basis, &cn, weight, &mut table)
+            .unwrap();
+        let mut swept = GxtbShellTbFixedChargeGradient::new(structure.natoms);
+        let adjoint = contract_finite(&structure, &basis, hardness, &cn, weight, &mut swept).unwrap();
+        let close = |a: Real, b: Real| (a - b).abs() <= 1.0e-14 * (1.0 + b.abs());
+        assert!(expected.iter().any(|value| value.abs() > 1.0e-6));
+        assert!(table.third_order.iter().any(|value| value.abs() > 1.0e-6));
+        for (a, b) in adjoint.iter().zip(&expected) {
+            assert!(close(*a, *b), "CN adjoint {a} vs {b}");
+        }
+        for (a, b) in swept.third_order.iter().zip(&table.third_order) {
+            assert!(close(*a, *b), "gradient {a} vs {b}");
+        }
+        for (a, b) in swept.third_order_sigma.iter().zip(&table.third_order_sigma) {
+            assert!(close(*a, *b), "sigma {a} vs {b}");
+        }
+    }
 
     #[test]
     fn cubic_shell_strain_and_charge_response_match_scalar_derivatives() {

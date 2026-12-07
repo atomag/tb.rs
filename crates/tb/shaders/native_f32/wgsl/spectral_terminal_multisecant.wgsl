@@ -103,8 +103,8 @@ fn spectral_terminal_multisecant_reduce_main(@builtin(local_invocation_index) la
     }
 }
 @compute @workgroup_size(64)
-fn spectral_terminal_multisecant_scale_main(@builtin(global_invocation_id) gid:vec3<u32>) {
-    let index=gid.x;let square=params.n*params.n;if index>=square {return;}
+fn spectral_terminal_multisecant_scale_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) nwg:vec3<u32>) {
+    let index=gid.y*nwg.x*64u+gid.x;let square=params.n*params.n;if index>=square {return;}
     var step=history.data[index];var correction=0.0;
     for(var col=0u;col<history.counts.x;col+=1u) {
         let value=history.weights[col]*(history.data[(1u+col)*square+index]-history.data[(5u+col)*square+index]);

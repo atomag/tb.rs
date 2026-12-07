@@ -619,14 +619,23 @@ pub(crate) fn gxtb_kfock_parameter_table_with_truncation(
         let gamma = crate::xtb::gxtb::exchange::periodic::ao_gamma_with_truncation(structure, basis, radii)?;
         return gxtb_kfock_parameter_table_from_ao_gamma(basis, gamma.view());
     }
+    // The table keeps one value per shell pair: build those directly rather
+    // than an AO-expanded gamma whose shell blocks are constant by construction.
     let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
-    let gamma = gxtb_mfx_ao_gamma_from_tables(
+    let density = gxtb::exchange::mulliken::gxtb_mfx_shell_gamma_from_tables(
         structure,
         basis,
         reference_distances.view(),
         gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
     )?;
-    gxtb_kfock_parameter_table_from_ao_gamma(basis, gamma.view())
+    Ok(GxtbParameterTable {
+        density_overlap_product: Array2::zeros((basis.nsh, basis.nsh)),
+        half_overlap_density_overlap_product: Array2::zeros((basis.nsh, basis.nsh)),
+        density,
+        max_abs_fit_residual: 0.0,
+        max_abs_fit_residual_row: 0,
+        max_abs_fit_residual_col: 0,
+    })
 }
 
 /// Build the three AO source-family matrices used by the recovered producer.

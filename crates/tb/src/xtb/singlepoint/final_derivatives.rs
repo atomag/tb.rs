@@ -7,8 +7,7 @@ pub(crate) fn resident_periodic_response_requested(
     if mol.periodic == PeriodicBoundary::None {
         return Ok(false);
     }
-    let resident = calc.h0.is_gxtb() && accuracy.gxtb_execution.scf
-        .resolve_for_geometry(calc.basis.nao(), mol.periodic).uses_resident_scf();
+    let resident = calc.h0.is_gxtb() && accuracy.gxtb_execution.scf.uses_resident_scf();
     if resident && (!cfg!(feature = "webgpu") || mol.periodic != PeriodicBoundary::Bulk
         || calc.is_spin_polarized() || mol.num_unpaired != 0
         || accuracy.initial_magnetic_moments.is_some())
@@ -33,7 +32,7 @@ pub(crate) fn retained_gxtb_derivatives(
         if !resident_periodic_response_requested(mol, calc, &accuracy)? {
             state.ensure_derivative_buffers();
             #[cfg(feature = "webgpu")]
-            if accuracy.gxtb_execution.scf.resolve_for_geometry(calc.basis.nao(), mol.periodic).uses_resident_scf() {
+            if accuracy.gxtb_execution.scf.uses_resident_scf() {
                 let context = runtime.gxtb_preparation_context().ok_or_else(||
                     Error::InvalidInput("missing resident force context".into()))?;
                 handoff = Some(context.read_force_sources(&mut state.xmat, calc.basis.nsh)?);
@@ -334,7 +333,7 @@ fn compute_final_derivatives(
                 })?;
             let route_b_energy = model.repulsion_gradient_sigma_from_pre_scf_state_fixed_charges(
                 &components.state,
-                internal_coordination.cartesian_derivatives(),
+                internal_coordination.cartesian(),
                 internal_coordination.lattice_derivatives(),
                 charges,
                 cache,
@@ -413,6 +412,7 @@ fn compute_final_derivatives(
         let mut prepared_finite_normal_derivative_cgtos = None;
         let mut prepared_h0_derivative_cgtos = None;
         let mut prepared_h0_qeff_adjoint = None;
+        let mut prepared_normal_offsite_qeff_adjoint = None;
         let hamiltonian_started = timing.as_ref().map(|_| Instant::now());
         let h0_inputs = build_h0_derivative_inputs(
             &xtb_calc.basis,
@@ -585,7 +585,7 @@ fn compute_final_derivatives(
                                 mol,
                                 components,
                                 charge_density.view(),
-                                internal_coordination.cartesian_derivatives(),
+                                internal_coordination.cartesian(),
                                 &normal_derivative_cgtos,
                             )
                         })?;
@@ -597,7 +597,7 @@ fn compute_final_derivatives(
                             mol,
                             components,
                             charge_density.view(),
-                            internal_coordination.cartesian_derivatives(),
+                            internal_coordination.cartesian(),
                         )?
                     };
                     gradient += &acp.auxiliary_overlap.gradient;
@@ -637,15 +637,23 @@ fn compute_final_derivatives(
                         true,
                     )?);
                     prepared_h0_qeff_adjoint = Some(Array1::zeros(mol.natoms));
+                    if prepared_finite_normal_derivative_cgtos.is_some() {
+                        prepared_normal_offsite_qeff_adjoint = Some(Array1::zeros(mol.natoms));
+                    }
                 }
                 let fused_h0_started = timing.as_ref().map(|_| Instant::now());
                 if let (Some(derivative_cgtos), Some(adjoint)) = (
                     prepared_h0_derivative_cgtos.as_deref(),
                     prepared_h0_qeff_adjoint.as_mut(),
                 ) {
+                    // The fused `vdp` carries the static anisotropy field, as
+                    // the normal q-vSZP coefficient callback requires.
+                    let normal_offsite = prepared_finite_normal_derivative_cgtos
+                        .as_deref()
+                        .zip(prepared_normal_offsite_qeff_adjoint.as_mut());
                     xtb_calc
                         .h0
-                        .get_gxtb_hamiltonian_gradient_and_qvszp_adjoint_into_dual_basis(
+                        .get_gxtb_hamiltonian_gradient_and_qvszp_adjoints_into_dual_basis(
                             mol,
                             gxtb_h0_derivative_context.expect("g-xTB H0 derivative context"),
                             h0_basis,
@@ -656,6 +664,7 @@ fn compute_final_derivatives(
                             dsedcn,
                             derivative_cgtos,
                             adjoint,
+                            normal_offsite,
                             &mut d_edcn,
                             &mut gradient,
                             &mut sigma,
@@ -813,7 +822,10 @@ fn compute_final_derivatives(
                         prepared_normal_derivative_cgtos:
                             prepared_finite_normal_derivative_cgtos.as_deref(),
                         prepared_h0_basis_response: prepared_h0_qeff_adjoint.as_ref(),
+                        prepared_normal_offsite_basis_response:
+                            prepared_normal_offsite_qeff_adjoint.as_ref(),
                         include_core_hamiltonian: true,
+                        h0: Some(&xtb_calc.h0),
                     },
                     &mut gradient,
                     &mut sigma,
@@ -865,7 +877,7 @@ fn compute_final_derivatives(
                 apply_cn_chain_rule_views(
                     &mut gradient,
                     &mut sigma,
-                    internal.cartesian_derivatives(),
+                    internal.cartesian(),
                     internal.lattice_derivatives(),
                     &d_edcn,
                 );
@@ -1447,7 +1459,9 @@ pub(crate) fn compute_gxtb_hamiltonian_ladder_response_gradient_with_spin_and_co
                 prepared_normal_derivative_cgtos: prepared_finite_normal_derivative_cgtos
                     .as_deref(),
                 prepared_h0_basis_response: Some(&prepared_h0_qeff_adjoint),
+                prepared_normal_offsite_basis_response: None,
                 include_core_hamiltonian,
+                h0: Some(&calc.h0),
             },
             &mut gradient,
             &mut sigma,

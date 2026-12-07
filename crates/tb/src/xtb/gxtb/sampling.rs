@@ -172,7 +172,7 @@ impl GxtbPeriodicSampling {
     /// the expanded cell must satisfy the same radius bound as any Gamma solve.
     /// No root exploration or extra SCF work starts in this method.
     pub fn prepare(&self, method: Gxtb, options: ScfOptions) -> Result<GxtbCpuRootSearch> {
-        let search = GxtbCpuRootSearch::new_coherent(method, self.supercell.clone(), options)?;
+        let search = GxtbCpuRootSearch::new(method, self.supercell.clone(), options)?;
         let calc = search.calculation();
         let electrons = reference_electron_occupation(calc.h0(), calc.basis(), calc.structure());
         let rounded = electrons.round();

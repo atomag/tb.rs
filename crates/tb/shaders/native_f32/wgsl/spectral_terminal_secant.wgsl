@@ -67,7 +67,7 @@ fn spectral_terminal_secant_reduce_main(@builtin(local_invocation_index) lane:u3
     }
 }
 @compute @workgroup_size(64)
-fn spectral_terminal_secant_scale_main(@builtin(global_invocation_id) gid:vec3<u32>) {
-    let i=gid.x;
+fn spectral_terminal_secant_scale_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) nwg:vec3<u32>) {
+    let i=gid.y*nwg.x*64u+gid.x;
     if i<params.n*params.n {direction[i]=-2.0*clamp(-0.5*state.x*direction[i],-0.015625,0.015625);}
 }

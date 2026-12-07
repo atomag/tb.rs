@@ -39,6 +39,10 @@ const WIGNER_SEITZ_TOL: Real = 0.01;
 // This changes summation convergence only; all fitted parameters stay fixed.
 const CAPACITY_TAIL_ARGUMENT: Real = 8.0;
 
+// Sparse BiCGSTAB convergence of the finite EEQBC2025 charge and adjoint solves.
+const EEQBC_SPARSE_TOLERANCE: Real = 1.0e-12;
+const EEQBC_SPARSE_MAX_ITER: usize = 200;
+
 /// Geometry input required by the legacy EEQBC2025 preprocessing path.
 #[derive(Debug, Clone, Copy)]
 pub struct Eeqbc2025Input<'a> {
@@ -340,10 +344,8 @@ impl Eeqbc2025Model {
     ) -> Result<Eeqbc2025State> {
         self.validate_state_input(&input, parameters)?;
 
-        let coordination_numbers =
-            self.accumulate_coordination(input.positions, input.translations, parameters, false)?;
-        let mut local_charges =
-            self.accumulate_coordination(input.positions, input.translations, parameters, true)?;
+        let (coordination_numbers, mut local_charges) =
+            self.accumulate_coordination(input.positions, input.translations, parameters)?;
         let charge_per_atom = input.total_charge / self.natoms() as Real;
         local_charges
             .iter_mut()
@@ -489,7 +491,13 @@ impl Eeqbc2025Model {
         cache: &mut Eeqbc2025Cache,
     ) -> Result<()> {
         if self.natoms() >= Self::EEQBC_PCG_MIN_NATOMS {
-            return self.solve_charges_pcg_into_cache(input, parameters, 1.0e-12, 200, cache);
+            return self.solve_charges_pcg_into_cache(
+                input,
+                parameters,
+                EEQBC_SPARSE_TOLERANCE,
+                EEQBC_SPARSE_MAX_ITER,
+                cache,
+            );
         }
         self.validate_solve_input(&input, parameters)?;
         let state = self.coordination_state(
@@ -560,6 +568,36 @@ impl Eeqbc2025Model {
         cache: &mut Eeqbc2025Cache,
     ) -> Result<()> {
         self.validate_solve_input(&input, parameters)?;
+        if self.natoms() == 0 {
+            self.sparse_charge_system(input, parameters, tolerance, max_iter, cache)?;
+            return Ok(());
+        }
+        let system = self.sparse_charge_system(input, parameters, tolerance, max_iter, cache)?;
+        let charges = system.solve_constrained(
+            &cache.xvec.as_slice().expect("EEQBC2025 xvec is contiguous")[..system.natoms],
+            input.total_charge,
+            tolerance,
+            max_iter,
+        )?;
+        for (charge, value) in cache.charges.iter_mut().zip(charges) {
+            *charge = value;
+        }
+        Ok(())
+    }
+
+    /// Assemble the finite EEQBC2025 system on the sparse capacity graph and
+    /// solve its constraint direction `M^-1 1`.
+    ///
+    /// Fills `cache.xvec`, `potential`, `coordination_numbers`, and
+    /// `local_charges`; the dense `cmat`/`amat` are never formed.
+    fn sparse_charge_system(
+        &self,
+        input: Eeqbc2025SolveInput<'_>,
+        parameters: &Eeqbc2025Parameters,
+        tolerance: Real,
+        max_iter: usize,
+        cache: &mut Eeqbc2025Cache,
+    ) -> Result<EeqbcSparseSystem> {
         let natoms = self.natoms();
         resize_or_zero(&mut cache.xvec, natoms + 1);
         resize_or_zero(&mut cache.charges, natoms);
@@ -569,7 +607,7 @@ impl Eeqbc2025Model {
         cache.total_charge = input.total_charge;
         if natoms == 0 {
             cache.xvec[0] = input.total_charge;
-            return Ok(());
+            return Ok(EeqbcSparseSystem::default());
         }
         let state = self.coordination_state(
             Eeqbc2025StateInput {
@@ -632,96 +670,129 @@ impl Eeqbc2025Model {
             max_rvdw * (1.0 + CAPACITY_TAIL_ARGUMENT / parameters.global.bond_capacity_decay);
         let adj = crate::adjlist::AdjacencyList::from_coordinates(&input.positions, cap_cutoff);
 
-        // Build sparse CSR-like off-diagonal entries for C and A, plus diagonals.
-        let mut c_diag = vec![0.0; natoms];
-        let mut a_diag = vec![0.0; natoms];
-        let mut row_offsets = Vec::with_capacity(natoms + 1);
-        let mut col_indices = Vec::new();
-        let mut a_offdiag = Vec::new();
-
-        row_offsets.push(0);
-        for iat in 0..natoms {
-            let mut x_i = 0.0;
-            for &jat in adj.neighbors(iat).unwrap_or(&[]) {
-                if jat == iat {
-                    continue;
+        // Build sparse CSR-like off-diagonal entries for C and A, plus
+        // diagonals. Rows are independent: fixed row chunks are built in
+        // parallel and concatenated in row order.
+        struct RowChunk {
+            c_diag: Vec<Real>,
+            a_diag: Vec<Real>,
+            xvec: Vec<Real>,
+            row_lengths: Vec<usize>,
+            col_indices: Vec<usize>,
+            a_offdiag: Vec<Real>,
+            capacities: Vec<Real>,
+        }
+        let neighbor_count: usize =
+            (0..natoms).map(|iat| adj.neighbors(iat).map_or(0, <[usize]>::len)).sum();
+        let chunks = natoms.min(EEQBC_PAIR_CHUNKS);
+        let workers =
+            crate::parallel::thread_count(chunks, neighbor_count, EEQBC_PAIRS_PER_WORKER / 4);
+        let parts = crate::parallel::map_chunks(chunks, workers, |chunk| -> Result<RowChunk> {
+            let rows = crate::parallel::chunk_range(natoms, chunks, chunk);
+            let mut part = RowChunk {
+                c_diag: Vec::with_capacity(rows.len()),
+                a_diag: Vec::with_capacity(rows.len()),
+                xvec: Vec::with_capacity(rows.len()),
+                row_lengths: Vec::with_capacity(rows.len()),
+                col_indices: Vec::new(),
+                a_offdiag: Vec::new(),
+                capacities: Vec::new(),
+            };
+            for iat in rows {
+                let mut c_diag = 0.0;
+                let mut x_i = 0.0;
+                let row_start = part.col_indices.len();
+                for &jat in adj.neighbors(iat).unwrap_or(&[]) {
+                    if jat == iat {
+                        continue;
+                    }
+                    let distance = finite_pair_distance(input.positions, iat, jat)?;
+                    let rvdw = eeqbc_pair_vdw_radius(
+                        self.atomic_numbers[iat],
+                        self.atomic_numbers[jat],
+                        atom_parameters[iat],
+                        atom_parameters[jat],
+                    )?;
+                    let capacity = eeqbc_bond_capacity(
+                        atom_parameters[iat],
+                        atom_parameters[jat],
+                        parameters.global,
+                        distance,
+                        rvdw,
+                    );
+                    if capacity == 0.0 {
+                        continue;
+                    }
+                    c_diag += capacity;
+                    x_i -= capacity * chi[jat];
+                    let gam2 = 1.0 / (radii[iat] * radii[iat] + radii[jat] * radii[jat]);
+                    let coulomb = libm::erf((distance * distance * gam2).sqrt()) / distance;
+                    let aij = -capacity * coulomb;
+                    part.col_indices.push(jat);
+                    part.a_offdiag.push(aij);
+                    part.capacities.push(capacity);
                 }
-                let distance = finite_pair_distance(input.positions, iat, jat)?;
-                let rvdw = eeqbc_pair_vdw_radius(
-                    self.atomic_numbers[iat],
-                    self.atomic_numbers[jat],
-                    atom_parameters[iat],
-                    atom_parameters[jat],
-                )?;
-                let capacity = eeqbc_bond_capacity(
-                    atom_parameters[iat],
-                    atom_parameters[jat],
-                    parameters.global,
-                    distance,
-                    rvdw,
-                );
-                if capacity == 0.0 {
-                    continue;
-                }
-                c_diag[iat] += capacity;
-                x_i -= capacity * chi[jat];
-                let gam2 = 1.0 / (radii[iat] * radii[iat] + radii[jat] * radii[jat]);
-                let coulomb = libm::erf((distance * distance * gam2).sqrt()) / distance;
-                let aij = -capacity * coulomb;
-                col_indices.push(jat);
-                a_offdiag.push(aij);
+                x_i += c_diag * chi[iat];
+                let diag = hardness[iat] + (2.0 / std::f64::consts::PI).sqrt() / radii[iat];
+                part.c_diag.push(c_diag);
+                part.a_diag.push(1.0 + c_diag * diag);
+                part.xvec.push(x_i);
+                part.row_lengths.push(part.col_indices.len() - row_start);
             }
-            x_i += c_diag[iat] * chi[iat];
-            cache.xvec[iat] = x_i;
-            let diag = hardness[iat] + (2.0 / std::f64::consts::PI).sqrt() / radii[iat];
-            a_diag[iat] = 1.0 + c_diag[iat] * diag;
-            row_offsets.push(col_indices.len());
+            Ok(part)
+        });
+        let mut c_diag = Vec::with_capacity(natoms);
+        let mut a_diag = Vec::with_capacity(natoms);
+        let mut row_offsets = Vec::with_capacity(natoms + 1);
+        let mut col_indices = Vec::with_capacity(neighbor_count);
+        let mut a_offdiag = Vec::with_capacity(neighbor_count);
+        let mut capacities = Vec::with_capacity(neighbor_count);
+        row_offsets.push(0);
+        for part in parts {
+            let part = part?;
+            for (&length, &x_i) in part.row_lengths.iter().zip(&part.xvec) {
+                cache.xvec[row_offsets.len() - 1] = x_i;
+                row_offsets.push(row_offsets.last().unwrap() + length);
+            }
+            c_diag.extend(part.c_diag);
+            a_diag.extend(part.a_diag);
+            col_indices.extend(part.col_indices);
+            a_offdiag.extend(part.a_offdiag);
+            capacities.extend(part.capacities);
         }
         cache.xvec[natoms] = input.total_charge;
-        let xvec_slice = cache.xvec.as_slice().ok_or_else(|| {
-            Error::InvalidInput("EEQBC2025 xvec is not contiguous".to_string())
-        })?;
 
-        // Solve the saddle-point system:
-        //   M q + 1 * lambda = b
-        //   1^T q            = Q_tot
-        // via two Jacobi-preconditioned BiCGSTAB solves with M:
-        //   M u = b,   M v = 1,   lambda = (1^T u - Q_tot) / (1^T v),   q = u - lambda * v.
-        let apply_m = |x: &[Real], out: &mut [Real]| {
-            for i in 0..natoms {
-                let mut acc = a_diag[i] * x[i];
-                for idx in row_offsets[i]..row_offsets[i + 1] {
-                    acc += a_offdiag[idx] * x[col_indices[idx]];
-                }
-                out[i] = acc;
-            }
-        };
         let inv_diag: Vec<Real> = a_diag
             .iter()
             .map(|&d| if d.abs() > 1.0e-14 { 1.0 / d } else { 1.0 })
             .collect();
-        let u = bicgstab_solve(
+        let mut system = EeqbcSparseSystem {
             natoms,
-            &apply_m,
-            &inv_diag,
-            &xvec_slice[..natoms],
+            a_diag,
+            inv_diag,
+            row_offsets,
+            col_indices,
+            a_offdiag,
+            capacities,
+            c_diag,
+            constraint: Vec::new(),
+            constraint_sum: 0.0,
+        };
+        system.constraint = bicgstab_solve(
+            natoms,
+            &|x: &[Real], out: &mut [Real]| system.apply(x, out),
+            &system.inv_diag,
+            &vec![1.0; natoms],
             tolerance,
             max_iter,
         )?;
-        let ones = vec![1.0; natoms];
-        let v = bicgstab_solve(natoms, &apply_m, &inv_diag, &ones, tolerance, max_iter)?;
-        let sum_u: Real = u.iter().sum();
-        let sum_v: Real = v.iter().sum();
-        if sum_v.abs() <= 1.0e-15 {
+        system.constraint_sum = system.constraint.iter().sum();
+        if system.constraint_sum.abs() <= 1.0e-15 {
             return Err(Error::Numerical(
                 "EEQBC2025 PCG solve encountered zero constraint denominator".to_string(),
             ));
         }
-        let lambda = (sum_u - input.total_charge) / sum_v;
-        for i in 0..natoms {
-            cache.charges[i] = u[i] - lambda * v[i];
-        }
-        Ok(())
+        Ok(system)
     }
 
     /// Solve the finite EEQBC2025 constrained charge system and its analytic
@@ -868,48 +939,48 @@ impl Eeqbc2025Model {
                 charge_adjoint.len()
             )));
         }
-        let state = self.coordination_state(
-            Eeqbc2025StateInput {
-                positions: input.positions,
-                translations: input.translations,
-                total_charge: input.total_charge,
-            },
+        // The constrained EEQBC matrix is symmetric, so the adjoint
+        // `z = A^-T [a, 0]` is one more sparse solve with the forward
+        // constraint direction; the dense matrix is never formed or factored.
+        let system = self.sparse_charge_system(
+            input,
             parameters,
-        )?;
-        self.assemble_validated(
-            input.positions,
-            state.coordination_numbers.as_slice().ok_or_else(|| {
-                Error::InvalidInput("EEQBC2025 coordination state is not contiguous".to_string())
-            })?,
-            state.local_charges.as_slice().ok_or_else(|| {
-                Error::InvalidInput("EEQBC2025 local charge state is not contiguous".to_string())
-            })?,
-            input.external_potential,
-            input.total_charge,
-            parameters,
+            EEQBC_SPARSE_TOLERANCE,
+            EEQBC_SPARSE_MAX_ITER,
             cache,
         )?;
-        let (factors, pivots) = lapack::getrf(&cache.amat)?;
-        let pivots = Array1::from_vec(pivots);
-        let solve_rhs = Array2::from_shape_fn((self.natoms() + 1, 1), |(row, _)| cache.xvec[row]);
-        let solution_matrix = lapack::getrs(&factors, &solve_rhs, &pivots)?;
-        let solution = solution_matrix.column(0);
-        for atom in 0..self.natoms() {
-            cache.charges[atom] = solution[atom];
+        let natoms = self.natoms();
+        let charges = if natoms == 0 {
+            Vec::new()
+        } else {
+            system.solve_constrained(
+                &cache.xvec.as_slice().expect("EEQBC2025 xvec is contiguous")[..natoms],
+                input.total_charge,
+                EEQBC_SPARSE_TOLERANCE,
+                EEQBC_SPARSE_MAX_ITER,
+            )?
+        };
+        for (charge, &value) in cache.charges.iter_mut().zip(&charges) {
+            *charge = value;
         }
-        let mut adjoint_rhs = Array2::<Real>::zeros((self.natoms() + 1, 1));
-        for atom in 0..self.natoms() {
-            adjoint_rhs[[atom, 0]] = charge_adjoint[atom];
-        }
-        let transposed_adjoint = lapack::getrs_t(&factors, &adjoint_rhs, &pivots)?;
-        let z = transposed_adjoint.column(0);
+        let z = if natoms == 0 {
+            Vec::new()
+        } else {
+            system.solve_constrained(
+                charge_adjoint.as_standard_layout().as_slice().expect("contiguous adjoint"),
+                0.0,
+                EEQBC_SPARSE_TOLERANCE,
+                EEQBC_SPARSE_MAX_ITER,
+            )?
+        };
         let (gradient, sigma) = self.contract_finite_charge_response_geometry(
             input.positions,
             input.translations,
             parameters,
             cache,
-            solution,
-            z,
+            &system,
+            &charges,
+            &z,
         )?;
         Ok(Eeqbc2025ContractedChargeDerivatives {
             charges: cache.charges.clone(),
@@ -927,6 +998,9 @@ impl Eeqbc2025Model {
     /// it only accumulates the same `z^T(dx-dA*y)` coefficients before the
     /// Cartesian/CN pair traversals instead of rebuilding `dC`, `dA`, and
     /// `dx` for every one of the `3N+9` directions.
+    ///
+    /// Pairs outside the sparse capacity graph have `C_ij` and `dC_ij/dr`
+    /// below `1e-28` and are skipped.
     #[allow(clippy::too_many_arguments)]
     fn contract_finite_charge_response_geometry(
         &self,
@@ -934,14 +1008,14 @@ impl Eeqbc2025Model {
         translations: ArrayView2<'_, Real>,
         parameters: &Eeqbc2025Parameters,
         cache: &Eeqbc2025Cache,
-        solution: ArrayView1<'_, Real>,
-        z: ArrayView1<'_, Real>,
+        system: &EeqbcSparseSystem,
+        solution: &[Real],
+        z: &[Real],
     ) -> Result<(Array2<Real>, Array2<Real>)> {
         let natoms = self.natoms();
-        if solution.len() != natoms + 1 || z.len() != natoms + 1 {
+        if solution.len() != natoms || z.len() != natoms || system.natoms != natoms {
             return Err(Error::InvalidInput(format!(
-                "EEQBC2025 finite reverse response needs solution/adjoint length {}, got {} and {}",
-                natoms + 1,
+                "EEQBC2025 finite reverse response needs solution/adjoint length {natoms}, got {} and {}",
                 solution.len(),
                 z.len()
             )));
@@ -965,12 +1039,13 @@ impl Eeqbc2025Model {
             diagonal_kernels.push(hardness + (2.0 / std::f64::consts::PI).sqrt() / radius);
         }
 
-        // chi_bar = C^T z from x=C*chi.
+        // chi_bar = C^T z from x=C*chi; C is symmetric with C_ii = sum_j C_ij
+        // and off-diagonal -C_ij.
         let mut chi_adjoint = Array1::<Real>::zeros(natoms);
         for atom in 0..natoms {
-            let mut value = 0.0;
-            for row in 0..=natoms {
-                value += cache.cmat[[row, atom]] * z[row];
+            let mut value = system.c_diag[atom] * z[atom];
+            for idx in system.row_offsets[atom]..system.row_offsets[atom + 1] {
+                value -= system.capacities[idx] * z[system.col_indices[idx]];
             }
             chi_adjoint[atom] = value;
         }
@@ -984,7 +1059,7 @@ impl Eeqbc2025Model {
             local_charge_adjoint[atom] +=
                 chi_adjoint[atom] * atom_parameter.electronegativity_charge;
 
-            let diagonal_adjoint = -z[atom] * solution[atom] * cache.cmat[[atom, atom]];
+            let diagonal_adjoint = -z[atom] * solution[atom] * system.c_diag[atom];
             local_charge_adjoint[atom] += diagonal_adjoint * atom_parameter.hardness_charge;
             radius_adjoint[atom] += diagonal_adjoint
                 * (-(2.0 / std::f64::consts::PI).sqrt() / (radii[atom] * radii[atom]));
@@ -995,7 +1070,11 @@ impl Eeqbc2025Model {
 
         // Reverse the finite capacitance and screened-Coulomb atom pairs.
         for iat in 0..natoms {
-            for jat in 0..iat {
+            for idx in system.row_offsets[iat]..system.row_offsets[iat + 1] {
+                let jat = system.col_indices[idx];
+                if jat >= iat {
+                    continue;
+                }
                 let vector = position_difference(positions, iat, jat);
                 let distance = norm(vector);
                 if distance <= 0.0 || !distance.is_finite() {
@@ -1025,7 +1104,7 @@ impl Eeqbc2025Model {
                     - z[jat] * solution[jat] * diagonal_kernels[jat]
                     + (z[iat] * solution[jat] + z[jat] * solution[iat]) * coulomb;
                 let coulomb_adjoint =
-                    -(z[iat] * solution[jat] + z[jat] * solution[iat]) * cache.cmat[[iat, jat]];
+                    (z[iat] * solution[jat] + z[jat] * solution[iat]) * system.capacities[idx];
 
                 let dcoulomb_dr = 2.0 / std::f64::consts::PI.sqrt() * exp_argument * beta
                     / distance
@@ -1074,49 +1153,66 @@ impl Eeqbc2025Model {
         // the sign of the second atom's local-charge update.
         let cutoff2 = parameters.global.coordination_cutoff * parameters.global.coordination_cutoff;
         let sqrt_pi = std::f64::consts::PI.sqrt();
-        for iat in 0..natoms {
-            let ipar = atom_parameters[iat];
-            for jat in 0..=iat {
-                let jpar = atom_parameters[jat];
-                let en_weight = eeqbc_normalized_pauling(self.atomic_numbers[jat])
-                    - eeqbc_normalized_pauling(self.atomic_numbers[iat]);
-                let covalent_radius = ipar.covalent_radius + jpar.covalent_radius;
-                let covalent_scale = covalent_radius.powf(parameters.global.coordination_norm_exp);
-                for translation in translation_iter(translations) {
-                    let vector = [
-                        positions[[iat, 0]] - positions[[jat, 0]] - translation[0],
-                        positions[[iat, 1]] - positions[[jat, 1]] - translation[1],
-                        positions[[iat, 2]] - positions[[jat, 2]] - translation[2],
-                    ];
-                    let r2 = norm2(vector);
-                    if r2 > cutoff2 || r2 < SELF_DISTANCE_EPS2 {
-                        continue;
-                    }
-                    let distance = r2.sqrt();
-                    let argument = -parameters.global.coordination_steepness
-                        * (distance - covalent_radius)
-                        / covalent_scale;
-                    let radial = -parameters.global.coordination_steepness
-                        / (sqrt_pi * covalent_scale)
-                        * (-(argument * argument)).exp();
-                    let mut count_adjoint = cn_adjoint[iat] + en_weight * local_charge_adjoint[iat];
-                    if iat != jat {
-                        count_adjoint += cn_adjoint[jat] - en_weight * local_charge_adjoint[jat];
-                    }
-                    let distance_adjoint = count_adjoint * radial;
-                    if iat != jat {
-                        for cart in 0..3 {
-                            let cartesian = distance_adjoint * vector[cart] / distance;
-                            gradient[[iat, cart]] += cartesian;
-                            gradient[[jat, cart]] -= cartesian;
+        let pairs = CoordinationPairTable::new(&self.atomic_numbers, parameters)?;
+        let translations = translation_iter(translations);
+        let work: Vec<usize> = (0..natoms).map(|iat| (iat + 1) * translations.len()).collect();
+        let chunks = crate::parallel::balanced_ranges(&work, EEQBC_PAIR_CHUNKS);
+        let workers =
+            crate::parallel::thread_count(chunks.len(), work.iter().sum(), EEQBC_PAIRS_PER_WORKER);
+        // Fixed `iat` chunks with private partials summed in chunk order.
+        let parts = crate::parallel::map_dynamic(chunks, workers, |_, atoms| {
+            let mut gradient = Array2::<Real>::zeros((natoms, 3));
+            let mut sigma = [[0.0; 3]; 3];
+            for iat in atoms {
+                for jat in 0..=iat {
+                    let en_weight = pairs.pauling(jat) - pairs.pauling(iat);
+                    let (covalent_radius, covalent_scale) = pairs.radius(iat, jat);
+                    for translation in &translations {
+                        let vector = [
+                            positions[[iat, 0]] - positions[[jat, 0]] - translation[0],
+                            positions[[iat, 1]] - positions[[jat, 1]] - translation[1],
+                            positions[[iat, 2]] - positions[[jat, 2]] - translation[2],
+                        ];
+                        let r2 = norm2(vector);
+                        if r2 > cutoff2 || r2 < SELF_DISTANCE_EPS2 {
+                            continue;
+                        }
+                        let distance = r2.sqrt();
+                        let argument = -parameters.global.coordination_steepness
+                            * (distance - covalent_radius)
+                            / covalent_scale;
+                        let radial = -parameters.global.coordination_steepness
+                            / (sqrt_pi * covalent_scale)
+                            * (-(argument * argument)).exp();
+                        let mut count_adjoint =
+                            cn_adjoint[iat] + en_weight * local_charge_adjoint[iat];
+                        if iat != jat {
+                            count_adjoint += cn_adjoint[jat] - en_weight * local_charge_adjoint[jat];
+                        }
+                        let distance_adjoint = count_adjoint * radial;
+                        if iat != jat {
+                            for cart in 0..3 {
+                                let cartesian = distance_adjoint * vector[cart] / distance;
+                                gradient[[iat, cart]] += cartesian;
+                                gradient[[jat, cart]] -= cartesian;
+                            }
+                        }
+                        for row in 0..3 {
+                            for col in 0..3 {
+                                sigma[row][col] +=
+                                    distance_adjoint * vector[row] * vector[col] / distance;
+                            }
                         }
                     }
-                    for row in 0..3 {
-                        for col in 0..3 {
-                            sigma[[row, col]] +=
-                                distance_adjoint * vector[row] * vector[col] / distance;
-                        }
-                    }
+                }
+            }
+            (gradient, sigma)
+        });
+        for (part_gradient, part_sigma) in parts {
+            gradient += &part_gradient;
+            for row in 0..3 {
+                for col in 0..3 {
+                    sigma[[row, col]] += part_sigma[row][col];
                 }
             }
         }
@@ -1157,18 +1253,8 @@ impl Eeqbc2025Model {
             parameters.global.coordination_cutoff,
         )?;
         let cn_translation_array = translations_to_array2(&cn_translations);
-        let coordination_numbers = self.accumulate_coordination(
-            input.positions,
-            cn_translation_array.view(),
-            parameters,
-            false,
-        )?;
-        let mut local_charges = self.accumulate_coordination(
-            input.positions,
-            cn_translation_array.view(),
-            parameters,
-            true,
-        )?;
+        let (coordination_numbers, mut local_charges) =
+            self.accumulate_coordination(input.positions, cn_translation_array.view(), parameters)?;
         let charge_per_atom = input.total_charge / self.natoms() as Real;
         local_charges
             .iter_mut()
@@ -1591,54 +1677,66 @@ impl Eeqbc2025Model {
         Ok(())
     }
 
+    /// CN and electronegativity-weighted local charges (before the uniform
+    /// share) from one pair traversal. Fixed `iat` chunks keep private
+    /// partial vectors summed in chunk order, so the result does not depend
+    /// on the worker count.
     fn accumulate_coordination(
         &self,
         positions: ArrayView2<'_, Real>,
         translations: ArrayView2<'_, Real>,
         parameters: &Eeqbc2025Parameters,
-        electronegativity_weighted: bool,
-    ) -> Result<Array1<Real>> {
+    ) -> Result<(Array1<Real>, Array1<Real>)> {
         let natoms = self.natoms();
-        let mut coordination_numbers = Array1::zeros(natoms);
         let cutoff2 = parameters.global.coordination_cutoff * parameters.global.coordination_cutoff;
-
-        for iat in 0..natoms {
-            let izp = self.atomic_numbers[iat];
-            let ipar = parameters.element(izp)?;
-            for jat in 0..=iat {
-                let jzp = self.atomic_numbers[jat];
-                let jpar = parameters.element(jzp)?;
-                let den = if electronegativity_weighted {
-                    eeqbc_normalized_pauling(jzp) - eeqbc_normalized_pauling(izp)
-                } else {
-                    1.0
-                };
-
-                for translation in translation_iter(translations) {
-                    let r2 = translated_distance2(positions, iat, jat, translation);
-                    if r2 > cutoff2 || r2 < SELF_DISTANCE_EPS2 {
-                        continue;
-                    }
-                    let count = den
-                        * eeqbc_erf_count(
+        let pairs = CoordinationPairTable::new(&self.atomic_numbers, parameters)?;
+        let translations = translation_iter(translations);
+        let work: Vec<usize> = (0..natoms).map(|iat| (iat + 1) * translations.len()).collect();
+        let chunks = crate::parallel::balanced_ranges(&work, EEQBC_PAIR_CHUNKS);
+        let workers = crate::parallel::thread_count(
+            chunks.len(),
+            work.iter().sum(),
+            EEQBC_PAIRS_PER_WORKER,
+        );
+        let parts = crate::parallel::map_dynamic(chunks, workers, |_, atoms| {
+            let mut coordination_numbers = vec![0.0; natoms];
+            let mut local_charges = vec![0.0; natoms];
+            for iat in atoms {
+                for jat in 0..=iat {
+                    let (covalent_radius, covalent_scale) = pairs.radius(iat, jat);
+                    let den = pairs.pauling(jat) - pairs.pauling(iat);
+                    for &translation in &translations {
+                        let r2 = translated_distance2(positions, iat, jat, translation);
+                        if r2 > cutoff2 || r2 < SELF_DISTANCE_EPS2 {
+                            continue;
+                        }
+                        let count = eeqbc_erf_count_scaled(
                             r2.sqrt(),
-                            ipar.covalent_radius + jpar.covalent_radius,
+                            covalent_radius,
+                            covalent_scale,
                             parameters.global,
                         );
-                    coordination_numbers[iat] += count;
-                    if iat != jat {
-                        let directed_factor = if electronegativity_weighted {
-                            -1.0
-                        } else {
-                            1.0
-                        };
-                        coordination_numbers[jat] += count * directed_factor;
+                        let weighted = den * count;
+                        coordination_numbers[iat] += count;
+                        local_charges[iat] += weighted;
+                        if iat != jat {
+                            coordination_numbers[jat] += count;
+                            local_charges[jat] += weighted * -1.0;
+                        }
                     }
                 }
             }
+            (coordination_numbers, local_charges)
+        });
+        let mut coordination_numbers = Array1::zeros(natoms);
+        let mut local_charges = Array1::zeros(natoms);
+        for (part_cn, part_charge) in parts {
+            for atom in 0..natoms {
+                coordination_numbers[atom] += part_cn[atom];
+                local_charges[atom] += part_charge[atom];
+            }
         }
-
-        Ok(coordination_numbers)
+        Ok((coordination_numbers, local_charges))
     }
 
     fn coordination_state_derivatives(
@@ -2631,17 +2729,70 @@ fn eeqbc_bond_capacity(
     0.5 * (lhs.capacitance * rhs.capacitance).sqrt() * (1.0 + libm::erf(argument))
 }
 
-fn eeqbc_erf_count(
+/// Fixed `iat` chunks of the EEQBC pair recurrences.
+const EEQBC_PAIR_CHUNKS: usize = 128;
+/// Atom-pair visits per worker of an EEQBC pair recurrence.
+const EEQBC_PAIRS_PER_WORKER: usize = 16_384;
+
+/// Per-element-pair inputs of the EEQBC CN count: the summed covalent radius
+/// and its normalization power, plus each atom's normalized Pauling EN.
+struct CoordinationPairTable {
+    slot: Vec<usize>,
+    slots: usize,
+    radius: Vec<(Real, Real)>,
+    pauling: Vec<Real>,
+}
+
+impl CoordinationPairTable {
+    fn new(atomic_numbers: &[usize], parameters: &Eeqbc2025Parameters) -> Result<Self> {
+        let mut present = atomic_numbers.to_vec();
+        present.sort_unstable();
+        present.dedup();
+        let slots = present.len();
+        let slot = atomic_numbers
+            .iter()
+            .map(|number| present.binary_search(number).expect("present element"))
+            .collect();
+        let covalent = present
+            .iter()
+            .map(|&number| Ok(parameters.element(number)?.covalent_radius))
+            .collect::<Result<Vec<Real>>>()?;
+        let mut radius = Vec::with_capacity(slots * slots);
+        for &left in &covalent {
+            for &right in &covalent {
+                let sum = left + right;
+                radius.push((sum, sum.powf(parameters.global.coordination_norm_exp)));
+            }
+        }
+        let pauling = atomic_numbers.iter().map(|&number| eeqbc_normalized_pauling(number)).collect();
+        Ok(Self { slot, slots, radius, pauling })
+    }
+
+    /// `(R_cov,ij, R_cov,ij^norm_exp)`.
+    #[inline]
+    fn radius(&self, iat: usize, jat: usize) -> (Real, Real) {
+        self.radius[self.slot[iat] * self.slots + self.slot[jat]]
+    }
+
+    #[inline]
+    fn pauling(&self, atom: usize) -> Real {
+        self.pauling[atom]
+    }
+}
+
+/// EEQBC error-function CN count with `covalent_scale = R_cov^norm_exp`
+/// precomputed per element pair.
+#[inline]
+fn eeqbc_erf_count_scaled(
     distance: Real,
     covalent_radius: Real,
+    covalent_scale: Real,
     global: Eeqbc2025GlobalParameters,
 ) -> Real {
     0.5 * (1.0
-        + libm::erf(
-            -global.coordination_steepness * (distance - covalent_radius)
-                / covalent_radius.powf(global.coordination_norm_exp),
-        ))
+        + libm::erf(-global.coordination_steepness * (distance - covalent_radius) / covalent_scale))
 }
+
 
 pub(crate) fn eeqbc_normalized_pauling(atomic_number: usize) -> Real {
     let mut en = if atomic_number < 90 {
@@ -3214,6 +3365,65 @@ fn resize_or_zero(array: &mut Array1<Real>, len: usize) {
 fn copy_slice_to_array(array: &mut Array1<Real>, slice: &[Real]) {
     for (dst, &src) in array.iter_mut().zip(slice.iter()) {
         *dst = src;
+    }
+}
+
+/// Finite EEQBC2025 system on the sparse capacity graph:
+/// `M q + 1 lambda = b`, `1^T q = Q`, with `M_ii = 1 + C_ii (eta_i + sqrt(2/pi)/R_i)`
+/// and `M_ij = -C_ij erf(beta r)/r` for neighbor pairs with nonzero capacity.
+#[derive(Default)]
+struct EeqbcSparseSystem {
+    natoms: usize,
+    a_diag: Vec<Real>,
+    inv_diag: Vec<Real>,
+    row_offsets: Vec<usize>,
+    col_indices: Vec<usize>,
+    a_offdiag: Vec<Real>,
+    /// Positive pair capacity `C_ij` of each off-diagonal entry.
+    capacities: Vec<Real>,
+    /// `C_ii`, the capacity row sums.
+    c_diag: Vec<Real>,
+    /// `v = M^-1 1`, shared by every constrained solve.
+    constraint: Vec<Real>,
+    constraint_sum: Real,
+}
+
+impl EeqbcSparseSystem {
+    fn apply(&self, x: &[Real], out: &mut [Real]) {
+        for i in 0..self.natoms {
+            let mut acc = self.a_diag[i] * x[i];
+            for idx in self.row_offsets[i]..self.row_offsets[i + 1] {
+                acc += self.a_offdiag[idx] * x[self.col_indices[idx]];
+            }
+            out[i] = acc;
+        }
+    }
+
+    /// Solve the saddle-point system for `q` with one Jacobi-preconditioned
+    /// BiCGSTAB solve: `M u = b`, `lambda = (1^T u - Q) / (1^T v)`,
+    /// `q = u - lambda v`. `M` is symmetric, so this also solves the
+    /// transposed (adjoint) system.
+    fn solve_constrained(
+        &self,
+        rhs: &[Real],
+        total: Real,
+        tolerance: Real,
+        max_iter: usize,
+    ) -> Result<Vec<Real>> {
+        let u = bicgstab_solve(
+            self.natoms,
+            &|x: &[Real], out: &mut [Real]| self.apply(x, out),
+            &self.inv_diag,
+            rhs,
+            tolerance,
+            max_iter,
+        )?;
+        let sum_u: Real = u.iter().sum();
+        let lambda = (sum_u - total) / self.constraint_sum;
+        Ok(u.iter()
+            .zip(&self.constraint)
+            .map(|(&u, &v)| u - lambda * v)
+            .collect())
     }
 }
 

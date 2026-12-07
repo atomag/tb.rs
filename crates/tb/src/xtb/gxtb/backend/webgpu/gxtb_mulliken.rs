@@ -359,6 +359,7 @@ impl WebGpuContext {
         graph.encode(self, encoder, density0, density1)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gxtb_mulliken_state_f32(
         &self,

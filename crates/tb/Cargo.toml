@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "tb"
 version.workspace = true
 edition.workspace = true
@@ -12,6 +13,10 @@ autobenches = false
 name = "memory-phases-bench"
 path = "src/bin/memory-phases-bench.rs"
 required-features = ["serde_json"]
+
+[lib]
+# Doc examples are documentation; behaviour is covered by unit and integration tests.
+doctest = false
 
 [lints]
 workspace = true
@@ -86,155 +91,36 @@ serde.workspace = true
 serde_json.workspace = true
 
 
-[[test]]
-name = "gxtb_properties"
-path = "tests/gxtb_properties.rs"
-required-features = ["parity-tests"]
 
-[[test]]
-name = "gxtb_molecule_charge_parity"
-path = "tests/gxtb_molecule_charge_parity.rs"
-required-features = ["parity-tests"]
 
-[[test]]
-name = "gxtb_one_center_parity"
-path = "tests/gxtb_one_center_parity.rs"
-required-features = ["parity-tests"]
 
-[[test]]
-name = "gxtb_g1_s_parity"
-path = "tests/gxtb_g1_s_parity.rs"
-required-features = ["parity-tests"]
 
-[[test]]
-name = "shell_coulomb_bilinear_parity"
-path = "tests/shell_coulomb_bilinear_parity.rs"
-required-features = ["parity-tests"]
 
-[[test]]
-name = "d4_periodic_test"
-path = "tests/d4_periodic_test.rs"
-required-features = ["periodic-tests"]
 
-[[test]]
-name = "eeqbc2025_pbc"
-path = "tests/eeqbc2025_pbc.rs"
-required-features = ["periodic-tests"]
 
-[[test]]
-name = "gxtb_pbc"
-path = "tests/gxtb_pbc.rs"
-required-features = ["periodic-tests"]
 
-[[test]]
-name = "gxtb_periodic_pulay"
-path = "tests/gxtb_periodic_pulay.rs"
-required-features = ["gxtb-audit"]
 
-[[test]]
-name = "gxtb_periodic_workflows"
-path = "tests/gxtb_periodic_workflows.rs"
-required-features = ["periodic-tests"]
 
-[[test]]
-name = "gxtb_root_protection"
-path = "tests/gxtb_root_protection.rs"
-required-features = ["periodic-tests"]
 
-[[test]]
-name = "gxtb_root_protection_bench"
-path = "tests/gxtb_root_protection_bench.rs"
-required-features = ["periodic-tests"]
 
-[[test]]
-name = "gxtb_aes_per_term_gradient_parity"
-path = "tests/gxtb_aes_per_term_gradient_parity.rs"
-required-features = ["finite-difference-tests"]
 
-[[test]]
-name = "gxtb_exchange_audit"
-path = "tests/gxtb_exchange_audit.rs"
-required-features = ["diagnostic-tests"]
 
-[[test]]
-name = "gxtb_gradient"
-path = "tests/gxtb_gradient.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "gxtb_heavy_final_products"
-path = "tests/gxtb_heavy_final_products.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "gxtb_pbc_stability_analysis"
-path = "tests/gxtb_pbc_stability_analysis.rs"
-required-features = ["diagnostic-tests"]
 
-[[test]]
-name = "solvation_integration"
-path = "tests/solvation_integration.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "solvation_parity"
-path = "tests/solvation_parity.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "solvation_wave1"
-path = "tests/solvation_wave1.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "calculation_solvation"
-path = "tests/calculation_solvation.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "test_solvation_born"
-path = "tests/test_solvation_born.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "test_solvation_cds"
-path = "tests/test_solvation_cds.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "test_solvation_cpcm"
-path = "tests/test_solvation_cpcm.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "test_solvation_shift"
-path = "tests/test_solvation_shift.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "test_solvation_surface"
-path = "tests/test_solvation_surface.rs"
-required-features = ["slow-tests"]
 
-[[test]]
-name = "wgxtb_geometry_matching"
-required-features = ["wgxtb"]
 
-[[test]]
-name = "wgxtb_perf"
-required-features = ["wgxtb", "webgpu"]
 
-[[test]]
-name = "wgxtb_response"
-required-features = ["wgxtb"]
 
-[[test]]
-name = "wgxtb_wb97mv"
-required-features = ["wgxtb"]
 
-[[test]]
-name = "wgxtb_webgpu"
-required-features = ["wgxtb", "webgpu"]
 
 [[example]]
 name = "wgxtb_accuracy_panel"
@@ -247,3 +133,8 @@ required-features = ["wgxtb"]
 [[example]]
 name = "wgxtb_startup"
 required-features = ["wgxtb"]
+
+# One integration binary: each test file is a module, so the crate graph links once.
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

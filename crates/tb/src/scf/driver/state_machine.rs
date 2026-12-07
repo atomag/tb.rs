@@ -6,6 +6,51 @@ thread_local! {
     static SUPPRESS_SCF_RETURN_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Tiled form of `symmetrize_fock_storage`: the upper triangle wins unless it
+/// is an exact zero opposite a nonzero lower entry.
+fn symmetrize_fock_storage_tiled(matrix: &mut Array2<f64>) {
+    const TILE: usize = 64;
+    struct Shared(*mut f64);
+    // SAFETY: the tasks below touch disjoint element pairs (see there).
+    unsafe impl Sync for Shared {}
+    let n = matrix.nrows().min(matrix.ncols());
+    let stride = matrix.ncols();
+    let Some(data) = matrix.as_slice_mut() else {
+        symmetrize_fock_storage(matrix);
+        return;
+    };
+    let (len, data) = (data.len(), Shared(data.as_mut_ptr()));
+    let blocks = n.div_ceil(TILE);
+    let workers = crate::parallel::thread_count(blocks, n * n / 2, 1 << 14);
+    // Row block `b` owns every pair (row, col) with row in `b` and col < row.
+    // Each unordered pair belongs to exactly one block, so no element is
+    // touched by two tasks, and the result does not depend on scheduling.
+    crate::parallel::map_chunks(blocks, workers, |block| {
+        let data = &data;
+        let row_block = block * TILE;
+        let row_end = (row_block + TILE).min(n);
+        for col_block in (0..=row_block).step_by(TILE) {
+            for row in row_block..row_end {
+                let col_end = (col_block + TILE).min(row);
+                for col in col_block..col_end {
+                    let lower = row * stride + col;
+                    let upper = col * stride + row;
+                    debug_assert!(lower < len && upper < len);
+                    // SAFETY: both indices are in bounds and owned by this block.
+                    unsafe {
+                        let (lower, upper) = (data.0.add(lower), data.0.add(upper));
+                        if *upper != 0.0 || *lower == 0.0 {
+                            *lower = *upper;
+                        } else {
+                            *upper = *lower;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Run SCF iterations
 pub fn scf_iterate(
     structure: &Structure,
@@ -306,10 +351,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     }
     let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);
     wfn.set_fractional_electron_occupation(target_occupation);
-    let resident_orbital_updates = method_hooks.uses_resident_orbital_updates();
     if settings.gxtb_periodic_pulay.is_some()
         && (gxtb_scf_policy.is_none()
-            || resident_orbital_updates
             || temperature != 0.0
             || settings.kdiis.enabled
             || settings.auto_trah.enabled
@@ -320,15 +363,11 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             "periodic Pulay requires zero-temperature CPU g-xTB full-Fock SCF without orbital optimizers or level shifting".into(),
         ));
     }
-    let mut fock_diis = if resident_orbital_updates {
-        None
-    } else {
-        gxtb_scf_policy.as_ref().map(|policy| {
-            let mut mixer = FockDiisMixer::from_policy(basis.nao(), wfn.nspin.max(1), policy);
-            mixer.set_periodic_pulay(settings.gxtb_periodic_pulay);
-            mixer
-        })
-    };
+    let mut fock_diis = gxtb_scf_policy.as_ref().map(|policy| {
+        let mut mixer = FockDiisMixer::from_policy(basis.nao(), wfn.nspin.max(1), policy);
+        mixer.set_periodic_pulay(settings.gxtb_periodic_pulay);
+        mixer
+    });
     let mut kdiis_controller = KdiisOrbitalController::new(settings.kdiis.clone());
     let mut autotrah_monitor = AutoTrahMonitor::new(settings.auto_trah);
     let mut trah_phase = TrahPhaseState::new(settings.trah);
@@ -492,6 +531,16 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     } else {
         None
     };
+    // Closed-shell integer occupations only: rotations inside the occupied
+    // block must leave the density unchanged.
+    let mut pseudo_diagonalization = (wfn.nspin == 1
+        && temperature == 0.0
+        && eigensolver_algorithm == ScfEigensolver::Sygvd
+        && matches!(hamiltonian.method_kind(), CoreMethod::Gxtb)
+        && wfn.nel.len() == 2
+        && wfn.nel[0] == wfn.nel[1]
+        && wfn.nel[0].fract() == 0.0)
+        .then(crate::scf::pseudo_diag::PseudoDiagonalization::new);
 
     if let Some(block_solver) = block_eigensolver.as_ref() {
         if diagnostic_env_var_os!("TB_DEBUG_BLOCK_SCF").is_some() {
@@ -525,11 +574,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     let mut gxtb_convergence_latch = GxtbConvergenceLatch::default();
     let mut range_i_last_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
     let mut next_dense_fock_generation: Option<DenseFockStateGeneration> = None;
-    let generation_pipeline_enabled = method_hooks.uses_generation_fock_pipeline(basis);
-    let settle_generation_fock_for_energy =
-        method_hooks.settles_generation_fock_for_energy(basis, wfn.nspin);
-    let method_owns_dense_fock = method_hooks.owns_dense_fock_channels();
-    let mut prefetched_method_fock: Option<Box<dyn PendingScfFockChannels>> = None;
     for iter in 0..max_iter {
         if iter + 1 == max_iter
             && translation_block_solver
@@ -584,7 +628,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                     block_solver.symmetrize_equivalent_block_state(&mut wfn, basis, structure)?;
                 if projected {
                     next_dense_fock_generation = None;
-                    prefetched_method_fock = None;
                 }
             }
         }
@@ -662,11 +705,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         }
 
         let build_started = timing.as_ref().map(|_| Instant::now());
-        let use_prefetched_generation = prefetched_method_fock.is_some();
-        let potential_started = (!use_prefetched_generation)
-            .then(|| timing.as_ref().map(|_| Instant::now()))
-            .flatten();
-        if !use_prefetched_generation {
+        let potential_started = timing.as_ref().map(|_| Instant::now());
+        {
             let dcache_mut = dcache.as_deref_mut();
             let icache_mut = icache.as_deref_mut();
             update_scc_potential_for_fock_with_method_hooks(
@@ -695,117 +735,51 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
 
         let h0_assembly_started = timing.as_ref().map(|_| Instant::now());
         let nspin = wfn.nspin;
-        let mut pending_method_fock = if use_prefetched_generation {
-            prefetched_method_fock.take()
-        } else {
-            let ElectronicState {
-                density,
-                coeff,
-                qsh,
-                ..
-            } = &mut *wfn;
-            let charge_shell_charges = qsh.first().map(|charges| charges.view());
-            method_hooks.begin_fock_channels(
-                ScfExecutionFockInput {
-                    structure,
-                    basis,
-                    h0: h0_matrix,
-                    integrals: integral_bundle,
-                    potential: &scratch.scc_potential,
-                    density,
-                    charge_shell_charges,
-                    nspin,
-                },
-                &mut coeff[..nspin],
-                dense_fock.as_deref_mut(),
-            )?
-        };
-        let pending_owns_dense_fock = pending_method_fock
-            .as_ref()
-            .is_some_and(|pending| pending.owns_dense_exchange());
-        let method_built_fock = if pending_method_fock.is_some() {
-            if !pending_owns_dense_fock {
-                for fock in &mut wfn.coeff[..nspin] {
-                    fock.fill(0.0);
-                }
-            }
-            true
-        } else {
-            let ElectronicState {
-                density,
-                coeff,
-                qsh,
-                ..
-            } = &mut *wfn;
-            let charge_shell_charges = qsh.first().map(|charges| charges.view());
-            method_hooks.build_fock_channels(
-                ScfExecutionFockInput {
-                    structure,
-                    basis,
-                    h0: h0_matrix,
-                    integrals: integral_bundle,
-                    potential: &scratch.scc_potential,
-                    density,
-                    charge_shell_charges,
-                    nspin,
-                },
-                &mut coeff[..nspin],
-            )?
-        };
-        if !method_built_fock {
-            build_ao_fock_channels_from_scratch(
-                &mut wfn.coeff,
-                nspin,
-                M::GXTB_FOCK_STORAGE,
-                h0_matrix,
-                overlap,
-                &scratch.scc_potential,
-                basis,
-                integral_bundle,
-                sparse_kernel_cache,
-            )?;
-        }
+        build_ao_fock_channels_from_scratch(
+            &mut wfn.coeff,
+            nspin,
+            M::GXTB_FOCK_STORAGE,
+            h0_matrix,
+            overlap,
+            &scratch.scc_potential,
+            basis,
+            integral_bundle,
+            sparse_kernel_cache,
+        )?;
         if let (Some(stats), Some(started)) = (timing.as_mut(), h0_assembly_started) {
             stats.fock_h0_assembly_time += started.elapsed();
         }
         let dense_add_started = timing.as_ref().map(|_| Instant::now());
-        if !method_owns_dense_fock && !pending_owns_dense_fock {
-            if let Some(contribution) = dense_fock.as_mut() {
-                let nspin = wfn.nspin;
-                let ElectronicState {
-                    density,
-                    coeff,
-                    qsh,
-                    ..
-                } = &mut *wfn;
-                let charge_shell_charges = qsh.first().map(|charges| charges.view());
-                add_dense_fock_contribution_to_channels(
-                    *contribution,
-                    structure,
-                    basis,
-                    overlap,
-                    density,
-                    nspin,
-                    charge_shell_charges,
-                    next_dense_fock_generation.take(),
-                    &mut coeff[..nspin],
-                )?;
-                if let (Some(stats), Some(started)) = (timing.as_mut(), dense_add_started) {
-                    stats.dense_fock_add_time += started.elapsed();
-                    stats.dense_fock_add_calls += 1;
-                }
+        if let Some(contribution) = dense_fock.as_mut() {
+            let nspin = wfn.nspin;
+            let ElectronicState {
+                density,
+                coeff,
+                qsh,
+                ..
+            } = &mut *wfn;
+            let charge_shell_charges = qsh.first().map(|charges| charges.view());
+            add_dense_fock_contribution_to_channels(
+                *contribution,
+                structure,
+                basis,
+                overlap,
+                density,
+                nspin,
+                charge_shell_charges,
+                next_dense_fock_generation.take(),
+                &mut coeff[..nspin],
+            )?;
+            if let (Some(stats), Some(started)) = (timing.as_mut(), dense_add_started) {
+                stats.dense_fock_add_time += started.elapsed();
+                stats.dense_fock_add_calls += 1;
             }
         }
-        if let Some(pending) = pending_method_fock.take() {
-            pending.finish_into(&mut wfn.coeff[..nspin])?;
-        }
-        // Complete generation tickets already contain both symmetric triangles.
-        // Partial host builders retain the established canonicalization before
-        // the released full-Fock DIIS boundary.
-        if fock_diis.is_some() && !pending_owns_dense_fock {
+        // Host builders canonicalize before the released full-Fock DIIS boundary.
+        if fock_diis.is_some() {
             let nspin = wfn.nspin.max(1);
             for fock in wfn.coeff.iter_mut().take(nspin) {
-                symmetrize_fock_storage(fock);
+                symmetrize_fock_storage_tiled(fock);
             }
         }
         let trace_nspin = wfn.nspin.max(1);
@@ -1196,27 +1170,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 }
             }
         }
-        let resident_orbital_step = if resident_orbital_updates
-            && !orbital_update_applied
-            && !trah_diagonalization_suspended
-            && translation_block_cycle.is_none()
-        {
-            method_hooks.resident_orbital_step(iter, &mut wfn, overlap)?
-        } else {
-            None
-        };
-        if let Some(step) = resident_orbital_step {
-            gxtb_fock_error_rmsd = Some(step.error_rmsd);
-            trace_diis_applied = step.history_len > 1;
-        }
-        let resident_eigensolve_replaced = resident_orbital_step
-            .map(|step| step.replaced_eigensolve)
-            .unwrap_or(false);
-        if resident_eigensolve_replaced {
-            for slot in range_i_last_limits.iter_mut().take(wfn.nspin.max(1)) {
-                *slot = Some(overlap.nrows());
-            }
-        }
         // A geometric symmetry may be spontaneously broken by the current
         // electronic state. Automatic acceleration must preserve the original
         // pencil and every spin density, including explicit negative-mode seeds.
@@ -1233,9 +1186,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 .as_ref()
                 .map(|solvers| solvers.len() >= 2)
                 .unwrap_or(false);
-        if resident_eigensolve_replaced {
-            debug_print_coeff_array_if_requested(iter + 1, 0, &wfn.coeff[0]);
-        } else if orbital_update_applied {
+        if orbital_update_applied {
             assert_eq!(
                 wfn.coeff.len(),
                 wfn.nspin.max(1),
@@ -1550,6 +1501,21 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                                 half_exposed_unrestricted_fock,
                             );
                             Some(limit.min(fock.ncols()).min(emo.len()))
+                        } else if let Some(pseudo) = pseudo_diagonalization.as_mut().filter(|_| {
+                            temperature == 0.0
+                                && !unrestricted_solver
+                                && effective_level_shift.is_none()
+                        }) {
+                            Some(pseudo.solve(
+                                iter,
+                                eigensolver,
+                                fock,
+                                overlap,
+                                emo,
+                                nocc_target.ceil() as usize,
+                                gxtb_fock_error_rmsd,
+                                energy_prev,
+                            )?)
                         } else {
                             let mut iu = iu;
                             let fock_backup_available = if temperature > 0.0 {
@@ -1676,10 +1642,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         previous_gap = current_gap;
 
         let density_started = timing.as_ref().map(|_| Instant::now());
-        if resident_eigensolve_replaced {
-            // The resident occupied-plus-low-virtual update already produced
-            // the density consumed by this macrocycle.
-        } else if orbital_update_applied && orbital_update_density_current {
+        if orbital_update_applied && orbital_update_density_current {
             // The TRAH trial helper has already rebuilt the density from rotated orbitals.
         } else if trah_diagonalization_suspended {
             // Active TRAH owns this macrocycle; if no step was accepted, preserve the
@@ -1692,7 +1655,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             wfn.update_density();
         } else if let Some(block_solver) = block_eigensolver.as_mut() {
             block_solver.update_wavefunction_density(&mut wfn)?;
-        } else if !method_hooks.update_density(&mut wfn)? {
+        } else {
             wfn.update_density();
         }
         if let (Some(stats), Some(started)) = (timing.as_mut(), density_started) {
@@ -1731,103 +1694,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
 
         let energy_generation =
             (!orbital_update_requested).then(|| DenseFockStateGeneration::new((iter + 1) as u64));
-
-        if generation_pipeline_enabled && !orbital_update_requested {
-            let prefetch_potential_started = timing.as_ref().map(|_| Instant::now());
-            {
-                let dcache_mut = dcache.as_deref_mut();
-                let icache_mut = icache.as_deref_mut();
-                update_scc_potential_for_fock_with_method_hooks(
-                    hamiltonian,
-                    &wfn,
-                    structure,
-                    basis,
-                    coulomb,
-                    shell_cache.as_deref_mut(),
-                    generic_spin_polarization,
-                    &mut *method_hooks,
-                    cn,
-                    third_order,
-                    multipole,
-                    interactions,
-                    settings.include_stabilizers,
-                    dispersion,
-                    external_electric_field,
-                    dcache_mut,
-                    icache_mut,
-                    &mut scratch,
-                )?;
-            }
-            if let (Some(stats), Some(started)) = (timing.as_mut(), prefetch_potential_started) {
-                stats.scc_potential_time += started.elapsed();
-            }
-            let nspin = wfn.nspin;
-            let prefetched = {
-                let ElectronicState {
-                    density,
-                    coeff,
-                    qsh,
-                    ..
-                } = &mut *wfn;
-                let charge_shell_charges = qsh.first().map(|charges| charges.view());
-                method_hooks
-                    .begin_fock_channels(
-                        ScfExecutionFockInput {
-                            structure,
-                            basis,
-                            h0: h0_matrix,
-                            integrals: integral_bundle,
-                            potential: &scratch.scc_potential,
-                            density,
-                            charge_shell_charges,
-                            nspin,
-                        },
-                        &mut coeff[..nspin],
-                        dense_fock.as_deref_mut(),
-                    )?
-                    .ok_or_else(|| {
-                        Error::InvalidInput(
-                            "g-xTB generation pipeline did not produce a prefetched Fock ticket"
-                                .to_string(),
-                        )
-                    })?
-            };
-            prefetched_method_fock = Some(prefetched);
-            if settle_generation_fock_for_energy {
-                let settled = prefetched_method_fock
-                    .take()
-                    .expect("generation prefetch was just installed")
-                    .settle_for_energy()?;
-                let generation = energy_generation.ok_or_else(|| {
-                    Error::InvalidInput(
-                        "settled generation Fock is missing its exact state identity".to_string(),
-                    )
-                })?;
-                let energy = settled.dense_exchange_energy.ok_or_else(|| {
-                    Error::InvalidInput(
-                        "settled generation Fock did not return dense-exchange energy".to_string(),
-                    )
-                })?;
-                let response = settled.shell_potential_handoff.ok_or_else(|| {
-                    Error::InvalidInput(
-                        "settled generation Fock did not return its shell-response handoff"
-                            .to_string(),
-                    )
-                })?;
-                let contribution = dense_fock.as_deref_mut().ok_or_else(|| {
-                    Error::InvalidInput(
-                        "settled generation Fock requires the matching dense-exchange owner"
-                            .to_string(),
-                    )
-                })?;
-                if !contribution.accept_external_generation(generation, energy, response)? {
-                    return Err(Error::InvalidInput(
-                        "dense-exchange owner rejected the settled GPU generation".to_string(),
-                    ));
-                }
-                prefetched_method_fock = Some(settled.pending);
-            }
-        }
 
         let effective_multipole = scratch.multipole.as_ref().or(multipole);
         let mut energy = timed_evaluate_wavefunction_scf_energy(
@@ -2280,57 +2146,22 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             convergence_accepted = false;
         }
         let mut returned_state_fock_rmsd = None;
-        // The released input-map residual proposes a return, but does not
-        // certify the density just produced by diagonalizing the mixed Fock.
-        // Generation-pipelined WebGPU SCF already settled the candidate state's
-        // physical Fock on the device, so inspect that mapped ticket in place
-        // without discarding the next-cycle prefetch if certification rejects.
+        let mut returned_state_focks: Option<Vec<Array2<f64>>> = None;
+        // The released input-map residual proposes a return, but for metallic
+        // periodic states (LiC12) it can accept a density whose physical Fock
+        // is still far from the mixed operator. Molecular energy-only runs
+        // never reject here (288-1008 atoms), so they return directly.
+        // Molecular gradients also need the variational condition below, which
+        // the terminal solve reuses the physical Fock of.
         if convergence_accepted
+            && (structure.periodic != mctc::io::PeriodicBoundary::None || build_xmat)
             && M::GXTB_FOCK_STORAGE
-            && (method_hooks.supports_returned_state_fock_check() || generation_pipeline_enabled)
+            && method_hooks.supports_returned_state_fock_check()
             && !conflicting_scf_solver
             && !level_shift_projection_requested
-            && !method_owns_dense_fock
-            && !resident_orbital_updates
         {
             let check_started = Instant::now();
-            let mut physical_focks = if generation_pipeline_enabled {
-                let nspin = wfn.nspin.max(1);
-                let mut channels =
-                    vec![Array2::<f64>::zeros((overlap.nrows(), overlap.ncols())); nspin];
-                let pending = prefetched_method_fock.as_mut().ok_or_else(|| {
-                    Error::InvalidInput(
-                        "generation-pipelined returned-state check is missing its prefetched Fock"
-                            .into(),
-                    )
-                })?;
-                let pending_owns_dense = pending.owns_dense_exchange();
-                if !pending.peek_into(&mut channels)? {
-                    return Err(Error::InvalidInput(
-                        "generation-pipelined Fock ticket does not support returned-state inspection"
-                            .into(),
-                    ));
-                }
-                if !pending_owns_dense {
-                    if let Some(contribution) = dense_fock.as_deref_mut() {
-                        add_dense_fock_contribution_to_channels(
-                            contribution,
-                            structure,
-                            basis,
-                            overlap,
-                            &wfn.density,
-                            nspin,
-                            wfn.qsh.first().map(|charges| charges.view()),
-                            next_dense_fock_generation,
-                            &mut channels,
-                        )?;
-                    }
-                    for fock in &mut channels {
-                        symmetrize_fock_storage(fock);
-                    }
-                }
-                channels
-            } else {
+            let physical_focks = {
                 let mut physical = build_raw_focks_for_wavefunction_with_method_hooks(
                     &wfn,
                     hamiltonian,
@@ -2395,13 +2226,18 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                     // required by the analytical gradient. Use the occupied factor
                     // residual for integer-occupied states, otherwise FPS-SPF.
                     // g-xTB stores the physical operator in its upper triangle.
-                    for fock in &mut physical_focks {
-                        for row in 0..fock.nrows() {
-                            for col in 0..row {
-                                fock[[row, col]] = fock[[col, row]];
+                    let symmetric_focks: Vec<Array2<f64>> = physical_focks
+                        .iter()
+                        .map(|fock| {
+                            let mut full = fock.clone();
+                            for row in 0..full.nrows() {
+                                for col in 0..row {
+                                    full[[row, col]] = full[[col, row]];
+                                }
                             }
-                        }
-                    }
+                            full
+                        })
+                        .collect();
                     let integer_occupied = wfn.nspin == 1
                         && wfn.focc.len() == 2
                         && wfn.focc[0] == wfn.focc[1]
@@ -2414,39 +2250,35 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                     let physical_gradient = if integer_occupied {
                         let occupied = wfn.focc[0].iter().filter(|&&v| v == 1.0).count();
                         crate::scf::orbital_gradient::occupied_stationarity_max(
-                            physical_focks[0].view(),
+                            symmetric_focks[0].view(),
                             wfn.coeff[0].view(),
                             overlap.view(),
                             occupied,
                         )?
                     } else {
                         crate::scf::orbital_gradient::spin_orbital_gradient_stats(
-                            &physical_focks,
+                            &symmetric_focks,
                             &wfn.density,
                             overlap.view(),
                             wfn.nspin,
                         )?
                         .max_abs
                     };
-                    let stationarity_limit = if method_hooks.uses_f32_fock_channels() {
-                        1e-6_f64.max(3e-7 * (overlap.nrows() as f64).sqrt())
-                    } else {
-                        1e-6
-                    };
-                    convergence_accepted &= physical_gradient <= stationarity_limit;
+                    convergence_accepted &= physical_gradient <= 1e-6;
                 }
             }
             status =
                 scf_convergence_status(energy_converged, physical_density_converged, false, false);
-            if !generation_pipeline_enabled {
-                if let Some(stats) = timing.as_mut() {
-                    stats.fock_build_time += check_started.elapsed();
-                    stats.fock_calls += 1;
-                }
+            if let Some(stats) = timing.as_mut() {
+                stats.fock_build_time += check_started.elapsed();
+                stats.fock_calls += 1;
             }
             if diagnostic_env_var_os!("TB_DEBUG_SCF_CONV").is_some() {
                 eprintln!("DBG_GXTB_RETURNED_STATE iter={} input_rms={input_rms:.16e} returned_rms={physical_rms:.16e} accepted={convergence_accepted} elapsed_seconds={:.6}",
                     iter + 1, check_started.elapsed().as_secs_f64());
+            }
+            if convergence_accepted {
+                returned_state_focks = Some(physical_focks);
             }
         }
 
@@ -2554,36 +2386,22 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         energy_prev = energy;
 
         if convergence_accepted {
+            let nspin = wfn.nspin.max(1);
+            let nao = overlap.nrows();
             let range_i_terminal_partial = range_i_last_limits
                 .iter()
-                .take(wfn.nspin.max(1))
-                .any(|limit| limit.is_some_and(|limit| limit < overlap.nrows()));
-            if range_i_terminal_partial {
+                .take(nspin)
+                .any(|limit| limit.is_some_and(|limit| limit < nao));
+            // g-xTB returns the solved prefix, which built the density;
+            // GxtbCalculation::state solves the virtuals on first access. Other
+            // methods and SCF info reports keep the full canonical spectrum.
+            let occupied_prefix_only = M::GXTB_FOCK_STORAGE && !collect_info;
+            if range_i_terminal_partial && (build_xmat || !occupied_prefix_only) {
+                // The energy-weighted density needs the occupied eigenpairs of
+                // the returned state's unmixed Fock. Its exchange term is the
+                // cache the final energy evaluation already built.
                 let solver_started = timing.as_ref().map(|_| Instant::now());
-                let nspin = wfn.nspin.max(1);
-                let mut terminal_focks = if let Some(pending) = prefetched_method_fock.take() {
-                    let pending_owns_dense = pending.owns_dense_exchange();
-                    let mut focks =
-                        vec![Array2::<f64>::zeros((overlap.nrows(), overlap.ncols())); nspin];
-                    pending.finish_into(&mut focks[..nspin])?;
-                    if !pending_owns_dense {
-                        if let Some(contribution) = dense_fock.as_deref_mut() {
-                            add_dense_fock_contribution_to_channels(
-                                contribution,
-                                structure,
-                                basis,
-                                overlap,
-                                &wfn.density,
-                                nspin,
-                                wfn.qsh.first().map(|charges| charges.view()),
-                                None,
-                                &mut focks[..nspin],
-                            )?;
-                        }
-                        for fock in &mut focks {
-                            symmetrize_fock_storage(fock);
-                        }
-                    }
+                let mut terminal_focks = if let Some(focks) = returned_state_focks.take() {
                     focks
                 } else {
                     let mut terminal = build_raw_focks_for_wavefunction_with_method_hooks(
@@ -2626,7 +2444,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                             &wfn.density,
                             nspin,
                             wfn.qsh.first().map(|charges| charges.view()),
-                            None,
+                            next_dense_fock_generation,
                             &mut terminal.focks[..nspin],
                         )?;
                     }
@@ -2634,32 +2452,44 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 };
                 let eigensolver = eigensolver.as_mut().ok_or_else(|| {
                     Error::InvalidInput(
-                        "Range-I terminal canonicalization requires the prepared dense eigensolver"
-                            .to_string(),
+                        "Range-I terminal solve requires the prepared dense eigensolver".to_string(),
                     )
                 })?;
                 let half_exposed_unrestricted_fock =
                     wfn.nspin == 2 && M::HALF_EXPOSED_UNRESTRICTED_FOCK;
                 for ispin in 0..nspin {
+                    let limit = range_i_last_limits
+                        .get(ispin)
+                        .copied()
+                        .flatten()
+                        .filter(|&limit| occupied_prefix_only && limit < nao);
                     let energies = wfn.emo.get_mut(ispin).ok_or_else(|| {
                         Error::InvalidInput(
-                            "Range-I terminal canonicalization is missing an orbital-energy channel"
+                            "Range-I terminal solve is missing an orbital-energy channel"
                                 .to_string(),
                         )
                     })?;
-                    eigensolver.solve_values_into_prepared_in_place(
-                        &mut terminal_focks[ispin],
-                        overlap,
-                        energies,
-                    )?;
+                    if let Some(iu) = limit {
+                        eigensolver.solve_values_up_to_prepared_in_place(
+                            &mut terminal_focks[ispin],
+                            overlap,
+                            energies,
+                            iu,
+                        )?;
+                    } else {
+                        eigensolver.solve_values_into_prepared_in_place(
+                            &mut terminal_focks[ispin],
+                            overlap,
+                            energies,
+                        )?;
+                    }
                     scale_half_exposed_unrestricted_solver_eigenvalues(
                         energies,
                         half_exposed_unrestricted_fock,
                     );
                     let coefficients = wfn.coeff.get_mut(ispin).ok_or_else(|| {
                         Error::InvalidInput(
-                            "Range-I terminal canonicalization is missing a coefficient channel"
-                                .to_string(),
+                            "Range-I terminal solve is missing a coefficient channel".to_string(),
                         )
                     })?;
                     std::mem::swap(coefficients, &mut terminal_focks[ispin]);
@@ -2669,41 +2499,9 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                     stats.eigensolver_time += started.elapsed();
                     stats.solver_calls += nspin;
                 }
-            } else if let Some(pending) = prefetched_method_fock.take() {
-                pending.finish_discard()?;
             }
-            if method_hooks.restore_resident_final_fock(&mut wfn)? {
-                let solver_started = timing.as_ref().map(|_| Instant::now());
-                let eigensolver = eigensolver.as_mut().ok_or_else(|| {
-                    Error::InvalidInput(
-                        "resident final canonicalization requires the prepared dense eigensolver"
-                            .to_string(),
-                    )
-                })?;
-                let wfn_ref: &mut ElectronicState = &mut wfn;
-                let ElectronicState {
-                    coeff: coefficient_channels,
-                    emo: energy_channels,
-                    ..
-                } = wfn_ref;
-                let fock = coefficient_channels.get_mut(0).ok_or_else(|| {
-                    Error::InvalidInput(
-                        "resident final canonicalization is missing its Fock channel".to_string(),
-                    )
-                })?;
-                let energies = energy_channels.get_mut(0).ok_or_else(|| {
-                    Error::InvalidInput(
-                        "resident final canonicalization is missing its orbital-energy channel"
-                            .to_string(),
-                    )
-                })?;
-                eigensolver.solve_values_into_prepared_in_place(fock, overlap, energies)?;
-                if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
-                    stats.eigensolver_time += started.elapsed();
-                    stats.solver_calls += 1;
-                }
-                debug_print_coeff_array_if_requested(iter + 1, 0, fock);
-            }
+            // Energy-only g-xTB states keep the converged occupied prefix; the
+            // solver zeroes coefficient columns and eigenvalues past it.
             if let Some(solver) = translation_block_solver.as_ref() {
                 solver.emit_summary(true);
             }
@@ -2724,29 +2522,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             drop(mixer);
             drop(range_i_fock_backups);
             let mut wfn_final = wfn.into_inner();
-            if method_hooks.requires_final_host_potential_rebuild() {
-                method_hooks.enable_host_potential_rebuild();
-                update_scc_potential_for_fock_with_method_hooks(
-                    hamiltonian,
-                    &wfn_final,
-                    structure,
-                    basis,
-                    coulomb,
-                    shell_cache.as_deref_mut(),
-                    generic_spin_polarization,
-                    &mut *method_hooks,
-                    cn,
-                    third_order,
-                    multipole,
-                    interactions,
-                    settings.include_stabilizers,
-                    dispersion,
-                    external_electric_field,
-                    dcache.as_deref_mut(),
-                    icache.as_deref_mut(),
-                    &mut scratch,
-                )?;
-            }
             let crate::scf::runtime::ScfScratch {
                 scc_potential: final_potential,
                 ..
@@ -2754,7 +2529,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             if build_xmat {
                 if let Some(block_solver) = block_eigensolver.as_mut() {
                     block_solver.update_wavefunction_energy_weighted_density(&mut wfn_final)?;
-                } else if !method_hooks.update_energy_weighted_density(&mut wfn_final)? {
+                } else {
                     wfn_final.update_energy_weighted_density();
                 }
             } else {
@@ -2799,9 +2574,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             });
         }
     }
-    if let Some(pending) = prefetched_method_fock.take() {
-        pending.finish_discard()?;
-    }
 
     if let Some(solver) = translation_block_solver.as_ref() {
         solver.emit_summary(false);
@@ -2825,29 +2597,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     drop(mixer);
     drop(range_i_fock_backups);
     let mut wfn_final = wfn.into_inner();
-    if method_hooks.requires_final_host_potential_rebuild() {
-        method_hooks.enable_host_potential_rebuild();
-        update_scc_potential_for_fock_with_method_hooks(
-            hamiltonian,
-            &wfn_final,
-            structure,
-            basis,
-            coulomb,
-            shell_cache.as_deref_mut(),
-            generic_spin_polarization,
-            &mut *method_hooks,
-            cn,
-            third_order,
-            multipole,
-            interactions,
-            settings.include_stabilizers,
-            dispersion,
-            external_electric_field,
-            dcache.as_deref_mut(),
-            icache.as_deref_mut(),
-            &mut scratch,
-        )?;
-    }
     let crate::scf::runtime::ScfScratch {
         scc_potential: final_potential,
         ..
@@ -2855,7 +2604,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     if build_xmat {
         if let Some(block_solver) = block_eigensolver.as_mut() {
             block_solver.update_wavefunction_energy_weighted_density(&mut wfn_final)?;
-        } else if !method_hooks.update_energy_weighted_density(&mut wfn_final)? {
+        } else {
             wfn_final.update_energy_weighted_density();
         }
     } else {
@@ -2990,9 +2739,6 @@ pub(crate) fn run_prepared_coulomb_scf(
                 model,
                 model_cache,
                 dense_fock,
-                webgpu_policy,
-                #[cfg(feature = "webgpu")]
-                webgpu,
                 ..
             } = runtime;
             let prepared_dispersion = prepared_dispersion.as_ref();
@@ -3010,9 +2756,6 @@ pub(crate) fn run_prepared_coulomb_scf(
                 pre_scf_components.as_deref(),
                 model,
                 model_cache,
-                *webgpu_policy,
-                #[cfg(feature = "webgpu")]
-                webgpu.as_mut(),
             );
             let dense_fock = dense_fock
                 .as_deref_mut()

@@ -254,7 +254,7 @@ fn broken_lic6_unrestricted_stability() {
     state.coeff=vec![c];state.density=vec![p];calc.replace_state(state).unwrap();
     let energy=calc.energy(&options).unwrap();
     let cert=super::super::qualify::certify(&calc,&energy,&method,&options,8,&mut CpuRootWork::default()).unwrap();
-    let mut search=GxtbCpuRootSearch::new_coherent(method,grid.supercell().clone(),options).unwrap();
+    let mut search=GxtbCpuRootSearch::new(method,grid.supercell().clone(),options).unwrap();
     search.current=calc;search.primary_attempted=true;search.result=Some(energy);search.certificate=Some(cert);
     let phase=grid.check_reference_translations(&search,&primitive,1e-7).unwrap();
     let report=search.probe_real_stability(CpuRealStabilityOptions{space:CpuRealStabilitySpace::Unrestricted,

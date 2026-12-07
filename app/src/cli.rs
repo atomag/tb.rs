@@ -257,8 +257,9 @@ impl Cli {
                 method: Method::parse(str_arg(matches, "method")),
                 backend: match str_arg(matches, "backend") {
                     "cpu" => tb::xtb::gxtb::scf::ExecutionPolicy::cpu_reference(),
-                    "webgpu" => tb::xtb::gxtb::scf::ExecutionPolicy::webgpu_required(),
-                    "resident-webgpu" => tb::xtb::gxtb::scf::ExecutionPolicy::resident_webgpu_required(),
+                    "webgpu" | "resident-webgpu" => {
+                        tb::xtb::gxtb::scf::ExecutionPolicy::resident_webgpu_required()
+                    }
                     _ => unreachable!("clap validated frequency backend"),
                 },
                 output: opt_path(matches, "output"),

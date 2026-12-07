@@ -1,8 +1,13 @@
+#[cfg(test)]
 use super::{
     gxtb_acp_hamiltonian_f32, gxtb_acp_weights_f32, gxtb_multipole_shell_pairs_f32,
-    gxtb_qvszp_prepare_shells_f32, gxtb_spherical_count_f32, validate_gxtb_acp_weight_inputs_f32,
-    validate_gxtb_qvszp_shell_inputs_f32, GxtbAcpContractionF32, GxtbAcpWeightInputF32,
-    GxtbGaussianShellF32, GxtbMultipolePairF32, GxtbQvszpAtomF32, GxtbQvszpShellInputF32,
+    gxtb_qvszp_prepare_shells_f32, GxtbAcpContractionF32, GxtbGaussianShellF32,
+    GxtbMultipolePairF32,
+};
+use super::{
+    gxtb_spherical_count_f32, validate_gxtb_acp_weight_inputs_f32,
+    validate_gxtb_qvszp_shell_inputs_f32, GxtbAcpWeightInputF32, GxtbQvszpAtomF32,
+    GxtbQvszpShellInputF32,
 };
 use crate::error::{Error, Result};
 
@@ -22,6 +27,7 @@ pub(crate) struct GxtbAcpProjectorF32 {
 }
 
 /// Complete finite resident ACP result in production AO/auxiliary orientation.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbAcpQvszpOutputF32 {
     pub nao: u32,
@@ -35,6 +41,7 @@ pub(crate) struct GxtbAcpQvszpOutputF32 {
 }
 
 /// Final-only output of the resident WebGPU ACP route.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbAcpQvszpHamiltonianF32 {
     pub nao: u32,
@@ -59,9 +66,11 @@ pub(crate) fn gxtb_acp_primitive_normalization_f32(angular: u32, exponent: f32) 
             "native-f32 g-xTB ACP primitive received angular={angular}, exponent={exponent}"
         )));
     }
-    Ok((2.0 * exponent / std::f32::consts::PI).powf(0.75)
+    // Evaluate in f64: an f32 pi alone biases every projector by -2e-8.
+    let exponent = f64::from(exponent);
+    Ok(((2.0 * exponent / std::f64::consts::PI).powf(0.75)
         * (4.0 * exponent).sqrt().powi(angular as i32)
-        / ACP_DFACT_F32[angular as usize].sqrt())
+        / f64::from(ACP_DFACT_F32[angular as usize]).sqrt()) as f32)
 }
 
 pub(crate) fn validate_gxtb_acp_qvszp_inputs_f32(
@@ -145,6 +154,7 @@ pub(crate) fn validate_gxtb_acp_qvszp_inputs_f32(
 }
 
 /// Compose q-vSZP shell roots, ACP projector overlap, Eq. 80 weights, and HACP.
+#[cfg(test)]
 pub(crate) fn gxtb_acp_from_qvszp_f32(
     atoms: &[GxtbQvszpAtomF32],
     positions: &[[f32; 3]],

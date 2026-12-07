@@ -132,9 +132,14 @@ fn contracted_quadratic_accepts_strided_charges_and_handles_empty_ranges() {
         .unwrap();
     assert_eq!(g, expected_g);
     assert_eq!(s, expected_s);
+    // Production sums private partials of the fixed chunks in chunk order; an
+    // empty range contributes nothing.
+    let (chunks, _) = finite_shell_pair_chunks(&mol, &basis);
     let mut partition_g = Array2::zeros((mol.natoms, 3));
     let mut partition_s = [[0.0; 3]; 3];
-    for range in [0..0, 0..2, 2..5] {
+    for range in std::iter::once(0..0).chain(chunks) {
+        let mut local_g = Array2::zeros((mol.natoms, 3));
+        let mut local_s = [[0.0; 3]; 3];
         accumulate_bilinear_shell_coulomb_0d_range::<true>(
             range,
             &mol,
@@ -145,9 +150,15 @@ fn contracted_quadratic_accepts_strided_charges_and_handles_empty_ranges() {
             model.charge.hubbard_screening,
             q.as_slice().unwrap(),
             q.as_slice().unwrap(),
-            &mut partition_g,
-            &mut partition_s,
+            &mut local_g,
+            &mut local_s,
         );
+        partition_g += &local_g;
+        for c in 0..3 {
+            for d in 0..3 {
+                partition_s[c][d] += local_s[c][d];
+            }
+        }
     }
     assert_eq!(g, partition_g);
     for c in 0..3 {

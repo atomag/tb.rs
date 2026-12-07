@@ -141,7 +141,7 @@ pub(crate) fn dgemm_mat_mul(
     debug_assert_eq!(a.nrows(), c.nrows());
     debug_assert_eq!(b.ncols(), c.ncols());
 
-    crate::blas_backend::dgemm_portable(alpha, a, b, beta, c)
+    crate::blas_backend::dgemm(alpha, a, b, beta, c)
 }
 
 #[cfg(test)]

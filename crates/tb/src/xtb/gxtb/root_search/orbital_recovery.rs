@@ -424,7 +424,7 @@ mod tests {
     fn resumed_spin_checkpoint_uses_unchanged_public_root_qualification() {
         let (candidate,_,options)=displaced(true);
         let seed=candidate.state().unwrap().unwrap().clone();
-        let mut search=GxtbCpuRootSearch::new_coherent(Gxtb::default(),molecule(),options).unwrap();
+        let mut search=GxtbCpuRootSearch::new(Gxtb::default(),molecule(),options).unwrap();
         search.qualify_current().unwrap();
         let energy=search.result().unwrap().total;
         let original=search.current.state().unwrap().unwrap().density.clone();
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn invalid_recovery_controls_do_not_run_primary() {
-        let mut search=GxtbCpuRootSearch::new_coherent(Gxtb::default(),molecule(),controls()).unwrap();
+        let mut search=GxtbCpuRootSearch::new(Gxtb::default(),molecule(),controls()).unwrap();
         let before=search.work();
         for bad in [CpuOrbitalRecoveryOptions{max_steps:0,..Default::default()},
                     CpuOrbitalRecoveryOptions{trust_radius:f64::NAN,..Default::default()},
@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn recovery_of_qualified_minimum_retains_incumbent() {
-        let mut search=GxtbCpuRootSearch::new_coherent(Gxtb::default(),molecule(),controls()).unwrap();
+        let mut search=GxtbCpuRootSearch::new(Gxtb::default(),molecule(),controls()).unwrap();
         search.qualify_current().unwrap();
         let energy=search.result().unwrap().total;
         let density=search.current.state().unwrap().unwrap().density.clone();

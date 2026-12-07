@@ -19,7 +19,8 @@ use tb::audit::binary::exchange::{
     gxtb_kfock_hadamard_add_aliases, gxtb_kfock_pre_stage_symmetric_factor,
 };
 use tb::audit::exchange::{
-    gxtb_fock_charge_exchange_scaling_by_atom_shell, GxtbKfockLocalCorrectionScales,
+    gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_onsite_fx_scaling_tensor_from_tables,
+    gxtb_fock_onsite_ri_scaling_tensor_from_tables, GxtbKfockLocalCorrectionScales,
 };
 use tb::audit::OneElectronResponseSource;
 use tb::basis::BasisSet;
@@ -4438,6 +4439,8 @@ fn print_xtbrestart_released_kfock_audit(
     }
 
     let scale_fields = GxtbKfockLocalCorrectionScales::from_gxtb_tables(structure, basis)?;
+    let onsite_fx_tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(structure, basis)?;
+    let onsite_ri_tensor = gxtb_fock_onsite_ri_scaling_tensor_from_tables(basis)?;
     let atom_shell_charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
     let shell_scale =
         shell_pair_geometric_scale_from_atom_shell_descriptor(basis, &atom_shell_charge_exchange)?;
@@ -4468,7 +4471,7 @@ fn print_xtbrestart_released_kfock_audit(
             1,
             zero_dgemm_workspace_scratch.view(),
             basis,
-            scale_fields.onsite_fock_exchange_tensor.view(),
+            onsite_fx_tensor.view(),
         )?;
 
         print_matrix_stats(
@@ -4511,7 +4514,12 @@ fn print_xtbrestart_released_kfock_audit(
                 .copied(),
         );
 
-        let scale_inputs = scale_fields.scale_inputs_with_prefactors(basis, shell_scale.view())?;
+        let scale_inputs = scale_fields.scale_inputs_with_prefactors(
+            basis,
+            &onsite_fx_tensor,
+            &onsite_ri_tensor,
+            shell_scale.view(),
+        )?;
         let aliases = gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage(
             &stage,
             stage.source_stage.density_overlap_product.view(),

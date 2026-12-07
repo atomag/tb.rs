@@ -3,15 +3,13 @@
 //! The generic iterator owns convergence, mixing, diagonalization, occupation
 //! updates, and orbital controllers. Method implementations contribute their
 //! physical potential, energy, state-resolution, and response behavior through
-//! this contract. Alternate execution backends are owned by
-//! [`crate::scf::execution`].
+//! this contract.
 
 use crate::basis::BasisSet;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
-use crate::scf::execution::ScfExecutionHooks;
 use crate::scf::potential::ScfPotentialScratch;
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -45,7 +43,7 @@ pub(crate) struct ScfMethodResponseInput<'a> {
 /// hook per SCF evaluation. This keeps hot matrix and vector kernels outside
 /// dynamic dispatch while preventing the generic driver from depending on
 /// concrete GFN2/g-xTB implementation types.
-pub(crate) trait ScfMethodHooks: ScfExecutionHooks {
+pub(crate) trait ScfMethodHooks {
     /// CPU g-xTB hooks whose isolated fork preserves all density-energy owners.
     fn supports_density_energy_difference(&self) -> bool {
         false
@@ -116,15 +114,6 @@ pub(crate) trait ScfMethodHooks: ScfExecutionHooks {
         ))
     }
 
-    /// Whether `add_potential` deferred host SCC potential storage during SCF
-    /// and requires a full host potential rebuild on the final wavefunction.
-    fn requires_final_host_potential_rebuild(&self) -> bool {
-        false
-    }
-
-    /// Switch the hook to materialize full host SCC potential terms.
-    fn enable_host_potential_rebuild(&mut self) {}
-
     /// Evaluate method-specific post-trace energy terms.
     fn energy(
         &mut self,
@@ -149,5 +138,4 @@ pub(crate) trait ScfMethodHooks: ScfExecutionHooks {
 #[derive(Debug, Default)]
 pub(crate) struct NoScfMethodHooks;
 
-impl ScfExecutionHooks for NoScfMethodHooks {}
 impl ScfMethodHooks for NoScfMethodHooks {}

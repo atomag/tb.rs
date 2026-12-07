@@ -123,9 +123,6 @@ impl OwnedGxtbScfHooks {
             self.pre_scf.as_deref(),
             &self.model,
             &mut self.model_cache,
-            gxtb::scf::IterationPolicy::CpuF64,
-            #[cfg(feature = "webgpu")]
-            None,
         );
         hooks.include_repulsion = self.include_repulsion;
         hooks.add_potential_response(input, response, potential, multipole_input, atom_buffer)

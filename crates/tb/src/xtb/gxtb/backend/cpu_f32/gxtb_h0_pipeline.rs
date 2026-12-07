@@ -1,10 +1,12 @@
+#[cfg(test)]
 use super::{
     gxtb_diatomic_scaled_overlap_blocks_f32, gxtb_eht_assemble_ao_blocks_f32,
     gxtb_eht_shell_pair_factors_f32, gxtb_multipole_shell_pairs_f32, gxtb_qvszp_prepare_shells_f32,
-    gxtb_spherical_count_f32, validate_gxtb_eht_shell_pair_inputs_f32,
-    validate_gxtb_qvszp_shell_inputs_f32, GxtbDiatomicOverlapBlockF32, GxtbEhtAoBlockF32,
-    GxtbEhtPairF32, GxtbEhtShellF32, GxtbGaussianShellF32, GxtbMultipolePairF32, GxtbQvszpAtomF32,
-    GxtbQvszpShellInputF32,
+    GxtbDiatomicOverlapBlockF32, GxtbEhtAoBlockF32, GxtbGaussianShellF32,
+};
+use super::{
+    validate_gxtb_eht_shell_pair_inputs_f32, validate_gxtb_qvszp_shell_inputs_f32, GxtbEhtPairF32,
+    GxtbEhtShellF32, GxtbMultipolePairF32, GxtbQvszpAtomF32, GxtbQvszpShellInputF32,
 };
 use crate::error::{Error, Result};
 
@@ -23,6 +25,7 @@ pub(crate) struct GxtbQvszpH0AtomPairF32 {
 }
 
 /// One completed offsite H0 atom block in cumulative tblite AO order.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbQvszpH0AtomPairOutputF32 {
     pub row_atom: u32,
@@ -38,7 +41,6 @@ pub(crate) struct GxtbQvszpH0BlockLayoutF32 {
     pub col_shells: Vec<usize>,
     pub value_offset: usize,
     pub factor_offset: usize,
-    pub multipole_pair_offset: usize,
     pub row_dimension: usize,
     pub col_dimension: usize,
 }
@@ -46,10 +48,8 @@ pub(crate) struct GxtbQvszpH0BlockLayoutF32 {
 #[derive(Debug, Clone)]
 pub(crate) struct GxtbQvszpH0PlanF32 {
     pub block_layouts: Vec<GxtbQvszpH0BlockLayoutF32>,
-    pub eht_pairs: Vec<GxtbEhtPairF32>,
     pub pair_count: usize,
     pub total_values: usize,
-    pub total_multipole_values: usize,
 }
 
 #[inline]
@@ -72,7 +72,11 @@ fn build_gxtb_qvszp_h0_plan_f32(
     eht_shells: &[GxtbEhtShellF32],
     atom_pairs: &[GxtbQvszpH0AtomPairF32],
     collect_pair_records: bool,
-) -> Result<(GxtbQvszpH0PlanF32, Vec<GxtbMultipolePairF32>)> {
+) -> Result<(
+    GxtbQvszpH0PlanF32,
+    Vec<GxtbMultipolePairF32>,
+    Vec<GxtbEhtPairF32>,
+)> {
     validate_gxtb_qvszp_shell_inputs_f32(atoms, qvszp_shells)?;
     if eht_shells.len() != qvszp_shells.len() {
         return Err(Error::InvalidInput(format!(
@@ -103,7 +107,6 @@ fn build_gxtb_qvszp_h0_plan_f32(
     let mut multipole_pair_count = 0usize;
     let mut eht_pairs = Vec::new();
     let mut total_values = 0usize;
-    let mut total_multipole_values = 0usize;
 
     for (block_index, block) in atom_pairs.iter().enumerate() {
         let row_atom = block.row_atom as usize;
@@ -158,7 +161,6 @@ fn build_gxtb_qvszp_h0_plan_f32(
         }
         let distance = distance_squared.sqrt();
         let factor_offset = multipole_pair_count;
-        let multipole_pair_offset = multipole_pair_count;
         for (local_row, &row_shell) in row_shells.iter().enumerate() {
             for (local_col, &col_shell) in col_shells.iter().enumerate() {
                 multipole_pair_count = multipole_pair_count.checked_add(1).ok_or_else(|| {
@@ -181,17 +183,6 @@ fn build_gxtb_qvszp_h0_plan_f32(
                         hscale: block.hscale[local_row * col_shells.len() + local_col],
                     });
                 }
-                total_multipole_values = total_multipole_values
-                    .checked_add(
-                        gxtb_spherical_count_f32(qvszp_shells[row_shell].angular)
-                            * gxtb_spherical_count_f32(qvszp_shells[col_shell].angular),
-                    )
-                    .ok_or_else(|| {
-                        Error::InvalidInput(
-                            "native-f32 resident g-xTB H0 multipole extent overflows usize"
-                                .to_string(),
-                        )
-                    })?;
             }
         }
         block_layouts.push(GxtbQvszpH0BlockLayoutF32 {
@@ -199,7 +190,6 @@ fn build_gxtb_qvszp_h0_plan_f32(
             col_shells: col_shells.clone(),
             value_offset: total_values,
             factor_offset,
-            multipole_pair_offset,
             row_dimension,
             col_dimension,
         });
@@ -216,12 +206,11 @@ fn build_gxtb_qvszp_h0_plan_f32(
     Ok((
         GxtbQvszpH0PlanF32 {
             block_layouts,
-            eht_pairs,
             pair_count: multipole_pair_count,
             total_values,
-            total_multipole_values,
         },
         multipole_pairs,
+        eht_pairs,
     ))
 }
 
@@ -232,17 +221,18 @@ pub(crate) fn validate_gxtb_qvszp_h0_inputs_f32(
     atom_pairs: &[GxtbQvszpH0AtomPairF32],
 ) -> Result<GxtbQvszpH0PlanF32> {
     build_gxtb_qvszp_h0_plan_f32(atoms, qvszp_shells, eht_shells, atom_pairs, false)
-        .map(|(plan, _)| plan)
+        .map(|(plan, _, _)| plan)
 }
 
 /// Compose q-vSZP basis preparation through final offsite H0 AO blocks in native f32.
+#[cfg(test)]
 pub(crate) fn gxtb_qvszp_h0_atom_pairs_f32(
     atoms: &[GxtbQvszpAtomF32],
     qvszp_shells: &[GxtbQvszpShellInputF32],
     eht_shells: &[GxtbEhtShellF32],
     atom_pairs: &[GxtbQvszpH0AtomPairF32],
 ) -> Result<Vec<GxtbQvszpH0AtomPairOutputF32>> {
-    let (plan, multipole_pairs) =
+    let (plan, multipole_pairs, eht_pairs) =
         build_gxtb_qvszp_h0_plan_f32(atoms, qvszp_shells, eht_shells, atom_pairs, true)?;
     if atom_pairs.is_empty() {
         return Ok(Vec::new());
@@ -257,13 +247,13 @@ pub(crate) fn gxtb_qvszp_h0_atom_pairs_f32(
         })
         .collect::<Vec<_>>();
     debug_assert_eq!(multipole_pairs.len(), plan.pair_count);
-    debug_assert_eq!(plan.eht_pairs.len(), plan.pair_count);
+    debug_assert_eq!(eht_pairs.len(), plan.pair_count);
     let multipole_blocks = gxtb_multipole_shell_pairs_f32(&gaussian_shells, &multipole_pairs)?;
 
     let mut raw_overlap_blocks = Vec::with_capacity(atom_pairs.len());
     for (block, layout) in atom_pairs.iter().zip(&plan.block_layouts) {
         let mut overlap = vec![0.0_f32; layout.row_dimension * layout.col_dimension];
-        let mut pair_index = layout.multipole_pair_offset;
+        let mut pair_index = layout.factor_offset;
         for &row_shell in &layout.row_shells {
             let row_angular = qvszp_shells[row_shell].angular as usize;
             let row_offset = row_angular * row_angular;
@@ -292,7 +282,7 @@ pub(crate) fn gxtb_qvszp_h0_atom_pairs_f32(
     }
 
     let scaled_overlap_blocks = gxtb_diatomic_scaled_overlap_blocks_f32(&raw_overlap_blocks)?;
-    let factors = gxtb_eht_shell_pair_factors_f32(eht_shells, &plan.eht_pairs)?;
+    let factors = gxtb_eht_shell_pair_factors_f32(eht_shells, &eht_pairs)?;
     let eht_blocks = scaled_overlap_blocks
         .iter()
         .zip(&plan.block_layouts)

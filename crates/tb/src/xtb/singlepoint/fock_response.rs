@@ -156,9 +156,6 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
                 gxtb.pre_scf_components.as_deref(),
                 &gxtb.model,
                 &mut gxtb.model_cache,
-                gxtb::scf::IterationPolicy::CpuF64,
-                #[cfg(feature = "webgpu")]
-                None,
             );
             hooks.add_potential_response(
                 crate::scf::model::ScfMethodInput {
@@ -370,9 +367,6 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
                 gxtb.pre_scf_components.as_deref(),
                 &gxtb.model,
                 &mut gxtb.model_cache,
-                gxtb::scf::IterationPolicy::CpuF64,
-                #[cfg(feature = "webgpu")]
-                None,
             );
             hooks.add_potential_response(
                 crate::scf::model::ScfMethodInput {

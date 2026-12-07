@@ -181,11 +181,10 @@ pub(super) struct GxtbResidentD4InputF32<'a> {
 }
 
 pub(super) struct GxtbResidentD4Graph {
-    atom_count: usize,
     _params: wgpu::Buffer,
     _kernel_matrix: wgpu::Buffer,
     _charge_parameters: wgpu::Buffer,
-    atom_output: wgpu::Buffer,
+    _atom_output: wgpu::Buffer,
     _extra_energy: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,
@@ -290,11 +289,10 @@ impl GxtbResidentD4Graph {
                 ],
             });
         Ok(Self {
-            atom_count: input.atom_count,
             _params: params,
             _kernel_matrix: kernel_matrix,
             _charge_parameters: charge_parameters,
-            atom_output: atom_output.clone(),
+            _atom_output: atom_output.clone(),
             _extra_energy: extra_energy.clone(),
             pipeline,
             bind_group,
@@ -317,6 +315,7 @@ impl GxtbResidentD4Graph {
         context.telemetry.record_dispatch();
     }
 
+    #[cfg(test)]
     pub(super) fn encode_with_cursor(
         &self,
         context: &WebGpuContext,
@@ -328,14 +327,6 @@ impl GxtbResidentD4Graph {
             ..Default::default()
         });
         self.encode_in_pass_with_cursor(context, &mut pass, cursor);
-    }
-
-    pub(super) fn atom_output(&self) -> &wgpu::Buffer {
-        &self.atom_output
-    }
-
-    pub(super) fn atom_count(&self) -> usize {
-        self.atom_count
     }
 }
 

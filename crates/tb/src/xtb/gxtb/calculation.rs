@@ -87,6 +87,9 @@ pub struct GxtbCalculation {
     state: OnceLock<ElectronicState>,
     density_components: OnceLock<Box<super::PreparedSystem>>,
     pending_state: Mutex<Option<ElectronicState>>,
+    /// Set when `pending_state` is a CPU state that still lacks virtual
+    /// orbitals; [`Self::state`] solves them with these options on first access.
+    orbital_completion: Mutex<Option<ScfOptions>>,
     last_total_energy: Mutex<Option<EnergyResult>>,
     work: SinglepointExecutionRuntime,
     diagnostics_valid: std::sync::atomic::AtomicBool,
@@ -234,6 +237,7 @@ impl GxtbCalculation {
             state: OnceLock::new(),
             density_components: OnceLock::new(),
             pending_state: Mutex::new(None),
+            orbital_completion: Mutex::new(None),
             last_total_energy: Mutex::new(None),
             work,
             diagnostics_valid: std::sync::atomic::AtomicBool::new(false),
@@ -242,6 +246,87 @@ impl GxtbCalculation {
             independent_restore: false,
             periodic: None,
         }
+    }
+
+    /// Whether the retained CPU state still awaits its virtual orbitals.
+    pub(super) fn orbitals_deferred(&self) -> bool {
+        self.orbital_completion
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Retain a successful host SCF state. Range-I SCF returns only the occupied
+    /// orbitals; such a state waits in `pending_state` until [`Self::state`]
+    /// solves its virtual orbitals, so energy and gradient runs never pay for them.
+    fn retain_solved_state(&mut self, state: Option<ElectronicState>, options: &ScfOptions) {
+        if state.as_ref().is_some_and(ElectronicState::has_unsolved_orbitals) {
+            self.state = OnceLock::new();
+            *self
+                .pending_state
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+            *self
+                .orbital_completion
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(options.clone());
+        } else {
+            self.state = state.map(OnceLock::from).unwrap_or_default();
+        }
+    }
+
+    /// Read the accepted host state for a density-only consumer. A deferred
+    /// state is read in place, without solving its virtual orbitals.
+    pub(super) fn with_density_state<T>(
+        &self,
+        read: impl FnOnce(&ElectronicState) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if self.state.get().is_none() && self.orbitals_deferred() {
+            let pending = self
+                .pending_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return pending.as_ref().map(read).transpose();
+        }
+        self.state()?.map(read).transpose()
+    }
+
+    /// Move a deferred CPU state into `state` without solving its virtual orbitals,
+    /// for an operation that immediately replaces it by a new SCF solution.
+    /// Returns whether one was moved; SCF guesses need only its density.
+    fn take_deferred_state(&mut self) -> bool {
+        if self
+            .orbital_completion
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .is_none()
+        {
+            return false;
+        }
+        if let Some(state) = self
+            .pending_state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            self.state = OnceLock::from(state);
+        }
+        true
+    }
+
+    /// Solve the virtual orbitals of a deferred state from the physical Fock of
+    /// its density: one fixed-density Fock build and one full eigensolve.
+    fn complete_deferred_orbitals(
+        &self,
+        state: &mut ElectronicState,
+        options: &ScfOptions,
+    ) -> Result<()> {
+        let ledger = self.fixed_density_full_ledger(state, options)?;
+        let focks = ledger.matrices.hamiltonian.ok_or_else(|| {
+            Error::Numerical("orbital completion has no physical Fock".into())
+        })?;
+        state.complete_orbitals(&focks, &ledger.matrices.overlap)
     }
 
     pub(crate) fn last_total_energy(&self) -> Option<Real> {
@@ -465,7 +550,9 @@ impl GxtbCalculation {
                 .pending_state
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
-        } else if result.is_ok() || !resident_restart {
+        } else if result.is_ok() {
+            self.retain_solved_state(state, &options);
+        } else if !resident_restart {
             self.state = state.map(OnceLock::from).unwrap_or_default();
         }
         *self
@@ -504,8 +591,11 @@ impl GxtbCalculation {
         if self.last_total_energy().is_none() || !self.diagnostics_valid.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Error::InvalidInput("derivatives require an unchanged converged state".into()));
         }
-        // Bulk resident derivatives consume device matrices directly.
-        if self.system.structure.periodic == mctc::io::PeriodicBoundary::None {
+        // Bulk resident derivatives consume device matrices directly. A deferred
+        // CPU state already holds the occupied orbitals the derivatives need.
+        if self.system.structure.periodic == mctc::io::PeriodicBoundary::None
+            && !self.orbitals_deferred()
+        {
             self.state()?;
         }
         let state = self.state.get_mut().or_else(|| self.pending_state.get_mut()
@@ -556,7 +646,9 @@ impl GxtbCalculation {
                 .pending_state
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
-        } else if result.is_ok() || !resident_restart {
+        } else if result.is_ok() {
+            self.retain_solved_state(state, &options);
+        } else if !resident_restart {
             self.state = state.map(OnceLock::from).unwrap_or_default();
         }
         *self
@@ -576,14 +668,9 @@ impl GxtbCalculation {
     }
 
     pub(super) fn cpu_nuclear_response(&self) -> bool {
-        use super::scf::{IterationPolicy, OneElectronPolicy};
-        let geometry = self.structure().periodic;
-        let nao = self.basis().nao();
-        let execution = self.method.execution();
-        geometry == mctc::io::PeriodicBoundary::None
-            && execution.scf.resolve_for_geometry(nao, geometry) == IterationPolicy::CpuF64
-            && execution.one_electron.resolve_for_geometry(nao, geometry)
-                == OneElectronPolicy::CpuF64
+        use super::scf::IterationPolicy;
+        self.structure().periodic == mctc::io::PeriodicBoundary::None
+            && self.method.execution().scf == IterationPolicy::CpuF64
     }
 
     /// Evaluate the sealed stationary root without changing its SCF state.
@@ -740,7 +827,9 @@ impl GxtbCalculation {
         self.diagnostics_valid
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let options = self.options(options);
-        self.state()?;
+        if !self.take_deferred_state() {
+            self.state()?;
+        }
         let mut state = self.state.take();
         let result = run_atomic_energies(
             &self.system,
@@ -749,7 +838,11 @@ impl GxtbCalculation {
             &mut self.work,
             &options,
         );
-        self.state = state.map(OnceLock::from).unwrap_or_default();
+        if result.is_ok() {
+            self.retain_solved_state(state, &options);
+        } else {
+            self.state = state.map(OnceLock::from).unwrap_or_default();
+        }
         result
     }
 
@@ -762,7 +855,7 @@ impl GxtbCalculation {
                 "molecular dipole moment is unavailable for periodic systems".into(),
             ));
         }
-        if self.last_total_energy().is_none() || self.state()?.is_none() {
+        if self.last_total_energy().is_none() || self.with_density_state(|_| Ok(()))?.is_none() {
             let res = self.energy(options)?;
             if !res.convergence.converged {
                 return Err(Error::Numerical(
@@ -770,9 +863,11 @@ impl GxtbCalculation {
                 ));
             }
         }
-        let state = self
-            .state()?
-            .ok_or_else(|| Error::InvalidInput("missing g-xTB state after SCF".into()))?;
+        self.with_density_state(|state| self.dipole_from_state(state))?
+            .ok_or_else(|| Error::InvalidInput("missing g-xTB state after SCF".into()))
+    }
+
+    fn dipole_from_state(&self, state: &ElectronicState) -> Result<[Real; 3]> {
         let has_dipoles = state
             .dpat
             .first()
@@ -853,7 +948,13 @@ impl GxtbCalculation {
         if let Some(context) = self.work.gxtb_preparation_context() {
             work.webgpu = Some(context.fork_session());
         }
-        let restart = self.state.get();
+        // A deferred host state is a complete SCF guess without virtual orbitals.
+        let deferred = self.orbitals_deferred();
+        let pending = self
+            .pending_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let restart = self.state.get().or(pending.as_ref().filter(|_| deferred));
         crate::xtb::common::PreparedXtbSystem::compute_property_with_runtime(
             &self.system,
             &self.system.structure,
@@ -939,7 +1040,9 @@ impl GxtbCalculation {
         self.diagnostics_valid
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let options = self.options(options);
-        self.state()?;
+        if !self.take_deferred_state() {
+            self.state()?;
+        }
         if self.state.get().is_none() {
             self.state = OnceLock::from(ElectronicState::new(
                 self.system.basis(),
@@ -952,10 +1055,12 @@ impl GxtbCalculation {
             &self.system.structure,
             &self.system,
             state,
-            options,
+            options.clone(),
             &mut self.work,
             capture_hamiltonian,
         )?;
+        let solved = self.state.take();
+        self.retain_solved_state(solved, &options);
         let gradient = raw.gradient.take();
         let stress = raw.stress.take();
         Ok(GxtbAuditResult {
@@ -1139,16 +1244,18 @@ impl GxtbCalculation {
 
     /// Evaluate the retained electron density (or spin density) at Cartesian points in Bohr.
     pub fn evaluate_density_points(&self, points: &[[Real; 3]], spin: bool) -> Result<Vec<Real>> {
-        let state = self.state()?.ok_or_else(|| {
+        self.with_density_state(|state| {
+            crate::fields::evaluate_density_points(
+                &self.system.structure,
+                self.system.basis(),
+                state,
+                points,
+                spin,
+            )
+        })?
+        .ok_or_else(|| {
             Error::InvalidInput("g-xTB state is empty; run energy() or gradient() first".into())
-        })?;
-        crate::fields::evaluate_density_points(
-            &self.system.structure,
-            self.system.basis(),
-            state,
-            points,
-            spin,
-        )
+        })
     }
 
     /// Evaluate one signed molecular orbital at Cartesian points in Bohr.
@@ -1197,10 +1304,12 @@ impl GxtbCalculation {
 
     /// Whether matrix data from a retained GPU state still awaits host readback.
     pub fn has_pending_matrices(&self) -> bool {
-        self.pending_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        !self.orbitals_deferred()
+            && self
+                .pending_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
     }
 
     /// Retain the accepted AO density on its owning GPU without host publication.
@@ -1222,9 +1331,9 @@ impl GxtbCalculation {
     /// and $\Delta\langle S^2 \rangle$) for the retained electronic state, if present.
     pub fn spin_contamination(&self) -> Result<Option<crate::electronic::SpinContamination>> {
         self.require_gamma_state()?;
-        if let Some(state) = self.state.get() {
+        if self.state.get().is_some() || self.orbitals_deferred() {
             let overlap = self.overlap()?;
-            return state.spin_contamination(overlap).map(Some);
+            return self.with_density_state(|state| state.spin_contamination(overlap));
         }
         let pending = self
             .pending_state
@@ -1296,7 +1405,7 @@ impl GxtbCalculation {
     pub fn flip_atom_spins(&mut self, atoms: &[usize]) -> Result<()> {
         self.require_gamma_state()?;
         #[cfg(feature = "webgpu")]
-        if self.state.get().is_none() {
+        if self.state.get().is_none() && !self.orbitals_deferred() {
             let mut pending = self
                 .pending_state
                 .lock()
@@ -1334,8 +1443,11 @@ impl GxtbCalculation {
 
     /// Borrow the last completed SCF state, materializing resident matrices once.
     ///
-    /// GPU readback failures are returned and may be retried. Repeated successful
-    /// queries borrow the cached matrices without synchronization or cloning.
+    /// A CPU SCF returns only its occupied orbitals; the first query solves the
+    /// virtual orbitals from the physical Fock of the accepted density.
+    /// GPU readback and orbital-completion failures are returned and may be
+    /// retried. Repeated successful queries borrow the cached matrices without
+    /// synchronization or cloning.
     /// `None` precedes the first operation and follows export or reset. Convergence
     /// remains an explicit property of the last operation's result.
     pub fn state(&self) -> Result<Option<&ElectronicState>> {
@@ -1348,6 +1460,24 @@ impl GxtbCalculation {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(state) = pending.as_mut() {
+            let completion = self
+                .orbital_completion
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(options) = completion {
+                self.complete_deferred_orbitals(state, &options)?;
+                let state = pending.take().expect("pending state held under its lock");
+                *self
+                    .orbital_completion
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                assert!(
+                    self.state.set(state).is_ok(),
+                    "one materializer owns the pending state"
+                );
+                return Ok(self.state.get());
+            }
             #[cfg(feature = "webgpu")]
             {
                 let context = self.work.gxtb_preparation_context().ok_or_else(|| {
@@ -1412,6 +1542,9 @@ impl GxtbCalculation {
                                 *target = Real::from(bytemuck::pod_read_unaligned::<f32>(value));
                             }
                         }
+                        for density in &mut state.density {
+                            crate::scf::f32_native::symmetrize_device_matrix(density);
+                        }
                         Ok(())
                     })
                     .map_err(|error| {
@@ -1472,6 +1605,10 @@ impl GxtbCalculation {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
+            .orbital_completion
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
             .last_total_energy
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
@@ -1507,6 +1644,10 @@ impl GxtbCalculation {
         self.state = OnceLock::new();
         *self
             .pending_state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .orbital_completion
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self

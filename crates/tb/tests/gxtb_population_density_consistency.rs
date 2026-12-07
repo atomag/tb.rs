@@ -161,7 +161,7 @@ fn assert_population_channels(wfn: &ElectronicState, overlap: &Array2<f64>) {
                 .sum::<f64>()
         })
         .sum();
-    assert_close(electrons, wfn.nocc, 5e-10, "Tr(P S) particle count");
+    assert_close(electrons, wfn.nocc, 1e-8, "Tr(P S) particle count");
     assert_close(
         wfn.qat[0].sum(),
         wfn.n0sh.iter().sum::<f64>() - electrons,

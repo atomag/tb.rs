@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "algebra"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "faer",
  "matrixmultiply",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "atomio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "atomio-hdf5-lite",
  "serde",
@@ -96,14 +96,14 @@ dependencies = [
 
 [[package]]
 name = "atomio-device"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "wgpu",
 ]
 
 [[package]]
 name = "atomio-hdf5-lite"
-version = "0.21.2"
+version = "0.21.3"
 dependencies = [
  "byteorder",
  "flate2",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "integral"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
  "faer",
@@ -1725,7 +1725,7 @@ checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
 name = "solvation"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libm",
  "nalgebra",
@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "spg"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
 ]

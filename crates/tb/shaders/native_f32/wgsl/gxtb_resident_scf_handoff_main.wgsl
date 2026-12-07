@@ -7,7 +7,11 @@
 @group(0) @binding(6) var<storage, read> spectral_state_beta: array<u32>;
 
 @compute @workgroup_size(64)
-fn gxtb_resident_scf_handoff_main(@builtin(global_invocation_id) id: vec3<u32>) {
+fn gxtb_resident_scf_handoff_main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) nwg: vec3<u32>,
+) {
+    let id = vec3<u32>(gid.y * nwg.x * 64u + gid.x, 0u, 0u);
     let src_len = arrayLength(&complete_fock);
     let dst_len = arrayLength(&current_fock);
     if (src_len == 2u * dst_len) {

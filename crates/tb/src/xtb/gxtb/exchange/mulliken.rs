@@ -352,40 +352,52 @@ pub fn gxtb_mfx_reference_distances_from_tables(structure: &Structure) -> Result
         )));
     }
 
+    let atomic_numbers: Vec<usize> =
+        structure.elements.iter().map(|element| element.atomic_number() as usize).collect();
+    let scales = atomic_numbers
+        .iter()
+        .map(|&z| gxtb_mfx_rvdw_scale(z))
+        .collect::<Result<Vec<_>>>()?;
     let mut reference_distances = Array2::zeros((structure.natoms, structure.natoms));
-    for iat in 0..structure.natoms {
-        let zi = structure.elements[iat].atomic_number() as usize;
-        let si = gxtb_mfx_rvdw_scale(zi)?;
-        for jat in 0..=iat {
-            let zj = structure.elements[jat].atomic_number() as usize;
-            let sj = gxtb_mfx_rvdw_scale(zj)?;
-            let pair_radius = gxtb_mfx_vdw_pair_radius(zi, zj)?;
-            let reference_distance =
-                pair_radius * MCTC_BOHR_PER_ANGSTROM * arithmetic_average(si, sj);
-            reference_distances[[iat, jat]] = reference_distance;
-            reference_distances[[jat, iat]] = reference_distance;
+    // Entry (A, B) is evaluated as (max, min), the order of the serial
+    // lower-triangle sweep that mirrored it.
+    crate::parallel::fill_rows::<Error>(&mut reference_distances, PAIR_TABLE_ELEMENTS_PER_WORKER, |row, values| {
+        for (col, value) in values.iter_mut().enumerate() {
+            let (iat, jat) = if col <= row { (row, col) } else { (col, row) };
+            let pair_radius = gxtb_mfx_vdw_pair_radius(atomic_numbers[iat], atomic_numbers[jat])?;
+            *value = pair_radius * MCTC_BOHR_PER_ANGSTROM * arithmetic_average(scales[iat], scales[jat]);
         }
-    }
+        Ok(())
+    })?;
 
     Ok(reference_distances)
 }
 
+/// Pair-table entries (table lookups, a few ns each) per worker.
+const PAIR_TABLE_ELEMENTS_PER_WORKER: usize = 16_384;
+/// MFX shell-pair kernels (erf, exp and three powf each) per worker.
+const MFX_PAIR_KERNELS_PER_WORKER: usize = 1_024;
+
 fn gxtb_bocorr_pair_matrix(
     atom_parameters: &GxtbMfxAtomParameters,
     values: &[Real],
-    combine: impl Fn(Real, Real) -> Real,
+    combine: impl Fn(Real, Real) -> Real + Sync,
 ) -> Result<Array2<Real>> {
     validate_bocorr_atom_parameters(atom_parameters)?;
     let nat = atom_parameters.len();
     debug_assert_eq!(values.len(), nat);
     let mut matrix = Array2::zeros((nat, nat));
-    for iat in 0..nat {
-        for jat in 0..=iat {
-            let value = combine(values[iat], values[jat]);
-            matrix[[iat, jat]] = value;
-            matrix[[jat, iat]] = value;
+    // (max, min) order, as the serial lower-triangle sweep combined them.
+    crate::parallel::fill_rows::<Error>(&mut matrix, PAIR_TABLE_ELEMENTS_PER_WORKER, |row, out| {
+        for (col, value) in out.iter_mut().enumerate() {
+            *value = if col <= row {
+                combine(values[row], values[col])
+            } else {
+                combine(values[col], values[row])
+            };
         }
-    }
+        Ok(())
+    })?;
     Ok(matrix)
 }
 
@@ -574,8 +586,10 @@ pub fn gxtb_bocorr_damping_matrix(
     }
 
     let mut damping = Array2::zeros((nat, nat));
-    for iat in 1..nat {
-        for jat in 0..iat {
+    // The lower triangle is evaluated once per pair and reflected, the value
+    // the serial sweep wrote to both mirror entries; the diagonal stays zero.
+    crate::parallel::fill_rows::<Error>(&mut damping, PAIR_TABLE_ELEMENTS_PER_WORKER, |iat, values| {
+        for (jat, value) in values.iter_mut().enumerate().take(iat) {
             let distance = ((positions[[iat, 0]] - positions[[jat, 0]]).powi(2)
                 + (positions[[iat, 1]] - positions[[jat, 1]]).powi(2)
                 + (positions[[iat, 2]] - positions[[jat, 2]]).powi(2))
@@ -589,11 +603,11 @@ pub fn gxtb_bocorr_damping_matrix(
                 )));
             }
             let argument = -kq * (distance - reference_radius) / damping_width;
-            let value = 0.5 * strength * (1.0 + libm::erf(argument));
-            damping[[iat, jat]] = value;
-            damping[[jat, iat]] = value;
+            *value = 0.5 * strength * (1.0 + libm::erf(argument));
         }
-    }
+        Ok(())
+    })?;
+    crate::parallel::reflect_lower_to_upper(&mut damping);
 
     Ok(damping)
 }
@@ -760,6 +774,16 @@ pub fn mfx_screened_gamma_from_effective_hardness(
     parameters: Kernel,
 ) -> Result<Real> {
     parameters.validate()?;
+    mfx_screened_gamma_with_valid_kernel(distance, reference_distance, effective_hardness, parameters)
+}
+
+/// [`mfx_screened_gamma_from_effective_hardness`] for a validated `parameters`.
+fn mfx_screened_gamma_with_valid_kernel(
+    distance: Real,
+    reference_distance: Real,
+    effective_hardness: Real,
+    parameters: Kernel,
+) -> Result<Real> {
     if !distance.is_finite() || distance < 0.0 {
         return Err(Error::InvalidInput(format!(
             "g-xTB MFX distance must be finite and non-negative, got {distance}"
@@ -983,6 +1007,26 @@ pub fn gxtb_mfx_ao_gamma_from_tables(
     reference_distances: ArrayView2<'_, Real>,
     parameters: Kernel,
 ) -> Result<Array2<Real>> {
+    let shell_gamma =
+        gxtb_mfx_shell_gamma_from_tables(structure, basis, reference_distances, parameters)?;
+    let mut gamma = Array2::zeros((basis.nao, basis.nao));
+    for ((ish, jsh), &value) in shell_gamma.indexed_iter() {
+        let rows = basis.iao_sh[ish]..basis.iao_sh[ish] + basis.nao_sh[ish];
+        let cols = basis.iao_sh[jsh]..basis.iao_sh[jsh] + basis.nao_sh[jsh];
+        gamma.slice_mut(ndarray::s![rows, cols]).fill(value);
+    }
+    Ok(gamma)
+}
+
+/// Shell-pair `gamma^MFX` (SI Eq. 149) from the g-xTB shell tables: entry
+/// `(ish, jsh)` is the value of every AO pair of the two shells in
+/// [`gxtb_mfx_ao_gamma_from_tables`]. Every entry is finite.
+pub fn gxtb_mfx_shell_gamma_from_tables(
+    structure: &Structure,
+    basis: &BasisSet,
+    reference_distances: ArrayView2<'_, Real>,
+    parameters: Kernel,
+) -> Result<Array2<Real>> {
     parameters.validate()?;
     validate_gxtb_mfx_gamma_inputs(structure, basis, reference_distances)?;
 
@@ -1006,41 +1050,71 @@ pub fn gxtb_mfx_ao_gamma_from_tables(
         average_exponent.push(shell_xi);
     }
 
-    let mut gamma = Array2::zeros((basis.nao, basis.nao));
+    // The effective hardness depends only on the two shells' (element, local
+    // shell) types, except for a shell with itself. Evaluate it once per type
+    // pair with the same function the per-pair loop used.
+    let mut type_ids = Vec::with_capacity(basis.nsh);
+    let mut types: Vec<(usize, usize, usize)> = Vec::new();
     for ish in 0..basis.nsh {
         let iat = basis.sh2at[ish];
-        let iao_start = basis.iao_sh[ish];
-        let iao_end = iao_start + basis.nao_sh[ish];
-        for jsh in 0..basis.nsh {
-            let jat = basis.sh2at[jsh];
-            let jao_start = basis.iao_sh[jsh];
-            let jao_end = jao_start + basis.nao_sh[jsh];
-            let distance = atom_distance(structure, iat, jat)?;
-            let local_i = ish - basis.ish_at[iat];
-            let local_j = jsh - basis.ish_at[jat];
+        let local = ish - basis.ish_at[iat];
+        let z = structure.elements[iat].atomic_number() as usize;
+        let id = types.iter().position(|&(tz, tl, _)| tz == z && tl == local).unwrap_or_else(|| {
+            types.push((z, local, ish));
+            types.len() - 1
+        });
+        type_ids.push(id);
+    }
+    let ntypes = types.len();
+    let mut type_hardness = Array2::<Real>::zeros((ntypes, ntypes));
+    for (a, &(_, local_a, ish)) in types.iter().enumerate() {
+        for (b, &(_, local_b, jsh)) in types.iter().enumerate() {
             let xi = mfx_pair_average_exponent(average_exponent[ish], average_exponent[jsh])?;
-            let effective_hardness = gxtb_mfx_effective_pair_hardness(
+            type_hardness[[a, b]] = gxtb_mfx_effective_pair_hardness(
                 shell_hubbard[ish],
                 shell_hubbard[jsh],
                 xi,
-                local_i,
-                local_j,
-                iat == jat && local_i == local_j,
+                local_a,
+                local_b,
+                false,
             )?;
-            let value = mfx_screened_gamma_from_effective_hardness(
+        }
+    }
+
+    let mut gamma = Array2::zeros((basis.nsh, basis.nsh));
+    crate::parallel::fill_rows::<Error>(&mut gamma, MFX_PAIR_KERNELS_PER_WORKER, |ish, row| {
+        let iat = basis.sh2at[ish];
+        let local_i = ish - basis.ish_at[iat];
+        for (jsh, value) in row.iter_mut().enumerate() {
+            let jat = basis.sh2at[jsh];
+            let distance = atom_distance(structure, iat, jat)?;
+            let effective_hardness = if jsh == ish {
+                let xi = mfx_pair_average_exponent(average_exponent[ish], average_exponent[jsh])?;
+                gxtb_mfx_effective_pair_hardness(
+                    shell_hubbard[ish],
+                    shell_hubbard[jsh],
+                    xi,
+                    local_i,
+                    local_i,
+                    true,
+                )?
+            } else {
+                type_hardness[[type_ids[ish], type_ids[jsh]]]
+            };
+            *value = mfx_screened_gamma_with_valid_kernel(
                 distance,
                 reference_distances[[iat, jat]],
                 effective_hardness,
                 parameters,
             )?;
-            for iao in iao_start..iao_end {
-                for jao in jao_start..jao_end {
-                    gamma[[iao, jao]] = value;
-                }
+            if !value.is_finite() {
+                return Err(Error::Numerical(format!(
+                    "g-xTB MFX shell gamma ({ish},{jsh}) is not finite: {value}"
+                )));
             }
         }
-    }
-
+        Ok(())
+    })?;
     Ok(gamma)
 }
 

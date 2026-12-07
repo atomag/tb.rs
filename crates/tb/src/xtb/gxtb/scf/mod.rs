@@ -7,6 +7,4 @@ pub(crate) mod webgpu;
 
 pub use super::model::RuntimeCache;
 
-pub use policy::{
-    AdapterSelector, ExecutionPolicy, IterationPolicy, OneElectronPolicy, WEBGPU_CROSSOVER_NAO,
-};
+pub use policy::{AdapterSelector, ExecutionPolicy, IterationPolicy};

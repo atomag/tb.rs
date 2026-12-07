@@ -3,7 +3,7 @@
 // Source: xtb/qvszp.rs::{qvszp_effective_charge, qvszp_effective_charge_derivatives}.
 // q is the pre-SCF EEQBC solution (State.solve.z), never accepted Mulliken charge.
 // The normal/H0 parameters can differ; both depend on the same geometric q,CN.
-// prepare writes the existing gxtb_qvszp_shell_prepare_main atom ABI directly.
+// prepare writes the (q, CN, q_EEQBC, -), (k0..k3) atom records read by gxtb_periodic_basis_main.
 // reverse combines the two basis adjoints into the EEQBC transpose RHS and the
 // q-vSZP CN adjoint. No dq/dR, dCN/dR or per-coordinate response is an input.
 struct Params {counts:vec4<u32>,offsets:vec4<u32>,}; // nat,role(0 normal/1 H0),add_rhs,0; normal/H0 adjoint offsets

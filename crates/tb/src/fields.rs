@@ -363,6 +363,11 @@ impl<'a> FieldEvaluator<'a> {
                                     "orbital spin, band, or AO dimensions are invalid".into(),
                                 )
                             })?;
+                        if band >= self.state.solved_orbital_count(spin) {
+                            return Err(Error::InvalidInput(
+                                "orbital band was not solved; take the state from the calculation's state()".into(),
+                            ));
+                        }
                         self.orbitals
                             .push(((spin, band), coefficients.column(band).to_vec()));
                     }

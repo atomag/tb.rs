@@ -41,15 +41,6 @@ pub struct CpuRootReference {
 }
 
 impl GxtbCpuRootSearch {
-    /// Prepare a full-spectrum CPU root search for derivative-coherent work.
-    /// Partial-spectrum exit canonicalization can rotate returned coefficients
-    /// while retaining the prior density. Full-spectrum macrocycles form both
-    /// together. Physical controls and requested accuracy remain unchanged.
-    pub fn new_coherent(method: Gxtb, structure: Structure, mut options: ScfOptions) -> Result<Self> {
-        options.execution.range_i_enabled = false;
-        Self::new(method, structure, options)
-    }
-
     /// Qualify, with at most one explicitly budgeted same-density restart.
     /// The restart is an ordinary Aufbau solve under identical physical and
     /// accuracy controls. It introduces no cold seed or relaxed certificate.
@@ -146,7 +137,7 @@ impl CpuRootReference {
             return Err(Error::InvalidInput("branch continuation changes topology, charge, spin or periodicity".into()));
         }
         let unchanged = structure == self.structure;
-        let mut next = GxtbCpuRootSearch::new_coherent(self.method.clone(), structure, self.options.clone())?;
+        let mut next = GxtbCpuRootSearch::new(self.method.clone(), structure, self.options.clone())?;
         next.current.replace_state(self.state.clone())?;
         if unchanged {
             // Exact state/geometry/control identity retains the sealed certificate.

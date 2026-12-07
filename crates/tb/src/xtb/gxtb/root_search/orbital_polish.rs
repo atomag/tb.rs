@@ -17,7 +17,6 @@ fn boundary_step(x:&[f64],p:&[f64],radius:f64)->Result<f64> {
 pub(super) struct NewtonStep {
     pub rotation:Vec<f64>,
     pub products:usize,
-    pub residual:f64,
     pub boundary:bool,
     pub negative_curvature:bool,
 }
@@ -37,7 +36,7 @@ pub(super) fn truncated_newton(
     let mut p:Vec<_>=z.iter().map(|v|-v).collect();
     let mut rz=dot(&r,&z);
     let mut error=norm(&r);
-    if error<=tolerance {return Ok(NewtonStep{rotation:x,products:0,residual:error,boundary:false,negative_curvature:false});}
+    if error<=tolerance {return Ok(NewtonStep{rotation:x,products:0,boundary:false,negative_curvature:false});}
     for iteration in 1..=max_products {
         // Normalized probes keep finite-difference signal independent of the
         // shrinking Newton residual. The callback returns H times this unit vector.
@@ -53,19 +52,19 @@ pub(super) fn truncated_newton(
         if curvature<=0.0 || !alpha.is_finite() || trial_norm_sq>=radius*radius {
             let tau=boundary_step(&x,&p,radius)?;
             for (x,p) in x.iter_mut().zip(&p) {*x+=tau*p;}
-            return Ok(NewtonStep{rotation:x,products:iteration,residual:error,boundary:true,negative_curvature:curvature<=0.0});
+            return Ok(NewtonStep{rotation:x,products:iteration,boundary:true,negative_curvature:curvature<=0.0});
         }
         for ((x,r),(p,hp)) in x.iter_mut().zip(&mut r).zip(p.iter().zip(&hp)) {*x+=alpha*p;*r+=alpha*hp;}
         error=norm(&r);
         if !error.is_finite() {return Err(Error::Numerical("nonfinite Newton residual".into()));}
-        if error<=tolerance {return Ok(NewtonStep{rotation:x,products:iteration,residual:error,boundary:false,negative_curvature:false});}
+        if error<=tolerance {return Ok(NewtonStep{rotation:x,products:iteration,boundary:false,negative_curvature:false});}
         for ((z,r),d) in z.iter_mut().zip(&r).zip(diagonal) {*z=r/d.abs().max(1e-3);}
         let next=dot(&r,&z);let beta=next/rz;
         if !beta.is_finite() || next<0.0 {return Err(Error::Numerical("invalid preconditioned Newton residual".into()));}
         for (p,z) in p.iter_mut().zip(&z) {*p= -z+beta * *p;}
         rz=next;
     }
-    Ok(NewtonStep{rotation:x,products:max_products,residual:error,boundary:false,negative_curvature:false})
+    Ok(NewtonStep{rotation:x,products:max_products,boundary:false,negative_curvature:false})
 }
 
 #[cfg(test)]
@@ -95,6 +94,6 @@ mod tests {
     fn newton_rejects_invalid_operator_and_honors_budget() {
         assert!(truncated_newton(&[1.0],&[1.0],0.1,1e-12,3,&mut |_|Ok(vec![f64::NAN])).is_err());
         let r=truncated_newton(&[1.0,2.0],&[1.0,1.0],100.0,1e-14,1,&mut |v|Ok(vec![2.0*v[0]+v[1],v[0]+4.0*v[1]])).unwrap();
-        assert_eq!(r.products,1);assert!(r.residual>1e-6);
+        assert_eq!(r.products,1);
     }
 }

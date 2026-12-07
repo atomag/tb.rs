@@ -23,7 +23,10 @@ mod ewald_support_tests;
 #[path = "shell_curvature.rs"]
 mod curvature;
 pub(crate) use curvature::ShellPairCurvature;
-const SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD: usize = 150_000;
+/// Fixed atom chunks of a finite shell-pair derivative sweep.
+const SHELL_COULOMB_GRADIENT_CHUNKS: usize = 128;
+/// Shell pairs (one kernel evaluation each) per finite derivative worker.
+const SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD: usize = 4_000;
 
 /// Shared shell-resolved Coulomb cache for the SCF effective Coulomb path.
 #[derive(Clone)]
@@ -98,7 +101,6 @@ pub(crate) struct PeriodicShellCoulombGeometryF32 {
     pub reciprocal_translations: Vec<[f32; 4]>,
     pub ws_translations: Vec<[f32; 4]>,
     pub pair_offsets: Vec<u32>,
-    pub image_indices: Vec<u32>,
 }
 
 pub(crate) fn periodic_shell_coulomb_geometry_f32(
@@ -171,21 +173,20 @@ pub(crate) fn periodic_shell_coulomb_geometry_f32(
         Error::InvalidInput("periodic shell Coulomb pair extent overflows usize".into())
     })?;
     let mut pair_offsets = Vec::with_capacity(pair_count + 1);
-    let mut image_indices = Vec::new();
+    let mut image_count = 0usize;
     pair_offsets.push(0);
     for source in 0..nat {
         for target in 0..nat {
             let nimg = geometry.ws.nimg[[source, target]];
             for image in 0..nimg {
-                image_indices.push(
-                    u32::try_from(geometry.ws.tridx[[image, source, target]]).map_err(|_| {
-                        Error::InvalidInput(
-                            "periodic shell Coulomb translation index exceeds u32".into(),
-                        )
-                    })?,
-                );
+                u32::try_from(geometry.ws.tridx[[image, source, target]]).map_err(|_| {
+                    Error::InvalidInput(
+                        "periodic shell Coulomb translation index exceeds u32".into(),
+                    )
+                })?;
+                image_count += 1;
             }
-            pair_offsets.push(u32::try_from(image_indices.len()).map_err(|_| {
+            pair_offsets.push(u32::try_from(image_count).map_err(|_| {
                 Error::InvalidInput("periodic shell Coulomb image list exceeds u32".into())
             })?);
         }
@@ -198,7 +199,6 @@ pub(crate) fn periodic_shell_coulomb_geometry_f32(
         reciprocal_translations,
         ws_translations,
         pair_offsets,
-        image_indices,
     })
 }
 
@@ -556,30 +556,6 @@ impl ShellCoulombCache {
             };
             build_damat_dgamma_3d(model, structure, basis, hubbard, atom_types, geometry)
         }
-    }
-
-    /// Geometry-only Cartesian derivative of each offsite shell-kernel element.
-    /// Uses the identical Wigner-Seitz, direct and reciprocal owners as the
-    /// fixed-charge response below, but has no electronic-state input.
-    #[cfg(feature = "webgpu")]
-    pub(crate) fn for_each_periodic_cartesian_pair_response(
-        &mut self,
-        model: &EffectiveCoulomb,
-        structure: &Structure,
-        basis: &BasisSet,
-        mut emit: impl FnMut(usize, usize, [f64; 3]) -> crate::error::Result<()>,
-    ) -> crate::error::Result<()> {
-        let geometry = self.periodic_geometry(structure)?.ok_or_else(|| {
-            Error::InvalidInput("shell response requires a periodic lattice".into())
-        })?;
-        Self::for_each_periodic_pair_derivative(
-            geometry,
-            model,
-            structure,
-            basis,
-            true,
-            |s, t, d_g, _| emit(s, t, d_g),
-        )
     }
 
     fn for_each_periodic_pair_derivative(
@@ -1020,21 +996,9 @@ fn accumulate_shell_coulomb_derivs_0d<'a>(
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
 ) {
+    // Only the diagnostic tensor dump reaches this dense (3, natoms, nsh)
+    // owner; molecular forces use the contracted sweep below.
     let hubbard = hubbard.into();
-    if try_accumulate_shell_coulomb_derivs_0d_parallel(
-        structure,
-        basis,
-        hubbard,
-        atom_types,
-        gexp,
-        hubbard_screening,
-        qsh,
-        dadr,
-        dad_l,
-    ) {
-        return;
-    }
-
     accumulate_shell_coulomb_derivs_0d_range(
         0..structure.natoms,
         structure,
@@ -1049,72 +1013,6 @@ fn accumulate_shell_coulomb_derivs_0d<'a>(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn try_accumulate_shell_coulomb_derivs_0d_parallel(
-    structure: &Structure,
-    basis: &BasisSet,
-    hubbard: ShellHubbardSource<'_>,
-    atom_types: Option<&[usize]>,
-    gexp: f64,
-    hubbard_screening: Option<f64>,
-    qsh: &Array1<f64>,
-    dadr: &mut Array3<f64>,
-    dad_l: &mut Array3<f64>,
-) -> bool {
-    let atom_work = shell_coulomb_0d_atom_work(structure, basis);
-    let total_work = atom_work.iter().sum::<usize>();
-    let thread_count = thread_count(
-        structure.natoms,
-        total_work,
-        SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD,
-    );
-    if thread_count <= 1 {
-        return false;
-    }
-
-    let ranges = balanced_ranges(&atom_work, thread_count);
-    if ranges.len() <= 1 {
-        return false;
-    }
-
-    let partials = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(ranges.len());
-        for range in ranges {
-            handles.push(scope.spawn(move || {
-                let mut local_dadr = Array3::zeros((3, structure.natoms, basis.nsh));
-                let mut local_dad_l = Array3::zeros((3, 3, basis.nsh));
-                accumulate_shell_coulomb_derivs_0d_range(
-                    range,
-                    structure,
-                    basis,
-                    hubbard,
-                    atom_types,
-                    gexp,
-                    hubbard_screening,
-                    qsh,
-                    &mut local_dadr,
-                    &mut local_dad_l,
-                );
-                (local_dadr, local_dad_l)
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .expect("parallel shell Coulomb gradient worker panicked")
-            })
-            .collect::<Vec<_>>()
-    });
-
-    for (local_dadr, local_dad_l) in partials {
-        add_array3_in_place(dadr, &local_dadr);
-        add_array3_in_place(dad_l, &local_dad_l);
-    }
-    true
-}
-
 fn shell_coulomb_0d_atom_work(structure: &Structure, basis: &BasisSet) -> Vec<usize> {
     let mut prefix_shells = 0usize;
     let mut work = Vec::with_capacity(structure.natoms);
@@ -1126,11 +1024,23 @@ fn shell_coulomb_0d_atom_work(structure: &Structure, basis: &BasisSet) -> Vec<us
     work
 }
 
-fn add_array3_in_place(dst: &mut Array3<f64>, src: &Array3<f64>) {
-    debug_assert_eq!(dst.dim(), src.dim());
-    for (lhs, rhs) in dst.iter_mut().zip(src.iter()) {
-        *lhs += *rhs;
-    }
+/// Fixed atom chunks of a finite lower-triangle shell-pair sweep, balanced by
+/// shell-pair work and independent of the thread count, with the worker count
+/// for them. Callers sum chunk partials in chunk order, so every `TB_THREADS`
+/// gives the same bits.
+pub(crate) fn finite_shell_pair_chunks(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> (Vec<Range<usize>>, usize) {
+    let atom_work = shell_coulomb_0d_atom_work(structure, basis);
+    let total_work = atom_work.iter().sum::<usize>();
+    let chunks = balanced_ranges(&atom_work, SHELL_COULOMB_GRADIENT_CHUNKS);
+    let workers = thread_count(
+        chunks.len(),
+        total_work,
+        SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD,
+    );
+    (chunks, workers)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1227,7 +1137,7 @@ fn quadratic_shell_coulomb_gradient_sigma_0d_into(
     };
     let atom_types = model.charge.atom_types.as_deref();
     let mut sigma_acc = [[0.0; 3]; 3];
-    if !try_bilinear_shell_coulomb_gradient_sigma_0d_parallel::<true>(
+    bilinear_shell_coulomb_gradient_sigma_0d_chunked::<true>(
         model,
         structure,
         basis,
@@ -1237,21 +1147,7 @@ fn quadratic_shell_coulomb_gradient_sigma_0d_into(
         charges,
         gradient,
         &mut sigma_acc,
-    ) {
-        accumulate_bilinear_shell_coulomb_0d_range::<true>(
-            0..structure.natoms,
-            structure,
-            basis,
-            hubbard,
-            atom_types,
-            model.charge.gexp,
-            model.charge.hubbard_screening,
-            charges,
-            charges,
-            gradient,
-            &mut sigma_acc,
-        );
-    }
+    );
     for ic in 0..3 {
         for jc in 0..3 {
             sigma[[ic, jc]] += sigma_acc[ic][jc];
@@ -1295,7 +1191,7 @@ fn bilinear_shell_coulomb_gradient_sigma_0d(
     let mut gradient = Array2::zeros((structure.natoms, 3));
     let mut sigma_acc = [[0.0_f64; 3]; 3];
 
-    if !try_bilinear_shell_coulomb_gradient_sigma_0d_parallel::<false>(
+    bilinear_shell_coulomb_gradient_sigma_0d_chunked::<false>(
         model,
         structure,
         basis,
@@ -1305,21 +1201,7 @@ fn bilinear_shell_coulomb_gradient_sigma_0d(
         right,
         &mut gradient,
         &mut sigma_acc,
-    ) {
-        accumulate_bilinear_shell_coulomb_0d_range::<false>(
-            0..structure.natoms,
-            structure,
-            basis,
-            hubbard,
-            atom_types,
-            model.charge.gexp,
-            model.charge.hubbard_screening,
-            left,
-            right,
-            &mut gradient,
-            &mut sigma_acc,
-        );
-    }
+    );
 
     let mut sigma = Array2::zeros((3, 3));
     for ic in 0..3 {
@@ -1331,7 +1213,7 @@ fn bilinear_shell_coulomb_gradient_sigma_0d(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel<const QUADRATIC: bool>(
+fn bilinear_shell_coulomb_gradient_sigma_0d_chunked<const QUADRATIC: bool>(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
@@ -1341,67 +1223,40 @@ fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel<const QUADRATIC: bool>(
     right: &[f64],
     gradient: &mut Array2<f64>,
     sigma: &mut [[f64; 3]; 3],
-) -> bool {
-    let atom_work = shell_coulomb_0d_atom_work(structure, basis);
-    let total_work = atom_work.iter().sum::<usize>();
-    let thread_count = thread_count(
-        structure.natoms,
-        total_work,
-        SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD,
-    );
-    if thread_count <= 1 {
-        return false;
-    }
-    let ranges = balanced_ranges(&atom_work, thread_count);
-    if ranges.len() <= 1 {
-        return false;
-    }
-
+) {
+    let (chunks, workers) = finite_shell_pair_chunks(structure, basis);
     let gexp = model.charge.gexp;
     let hubbard_screening = model.charge.hubbard_screening;
-    let partials = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(ranges.len());
-        for range in ranges {
-            handles.push(scope.spawn(move || {
-                let mut local_gradient = Array2::zeros((structure.natoms, 3));
-                let mut local_sigma = [[0.0_f64; 3]; 3];
-                accumulate_bilinear_shell_coulomb_0d_range::<QUADRATIC>(
-                    range,
-                    structure,
-                    basis,
-                    hubbard,
-                    atom_types,
-                    gexp,
-                    hubbard_screening,
-                    left,
-                    right,
-                    &mut local_gradient,
-                    &mut local_sigma,
-                );
-                (local_gradient, local_sigma)
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .expect("parallel shell Coulomb bilinear gradient worker panicked")
-            })
-            .collect::<Vec<_>>()
+    // A chunk ending at atom `end` only touches gradient rows below `end`.
+    let partials = crate::parallel::map_dynamic(chunks, workers, |_, range| {
+        let mut local_gradient = Array2::zeros((range.end, 3));
+        let mut local_sigma = [[0.0_f64; 3]; 3];
+        accumulate_bilinear_shell_coulomb_0d_range::<QUADRATIC>(
+            range,
+            structure,
+            basis,
+            hubbard,
+            atom_types,
+            gexp,
+            hubbard_screening,
+            left,
+            right,
+            &mut local_gradient,
+            &mut local_sigma,
+        );
+        (local_gradient, local_sigma)
     });
-
     for (local_gradient, local_sigma) in partials {
-        for (dst, src) in gradient.iter_mut().zip(local_gradient.iter()) {
-            *dst += *src;
-        }
+        let rows = local_gradient.nrows();
+        gradient
+            .slice_mut(s![..rows, ..])
+            .zip_mut_with(&local_gradient, |dst, src| *dst += *src);
         for ic in 0..3 {
             for jc in 0..3 {
                 sigma[ic][jc] += local_sigma[ic][jc];
             }
         }
     }
-    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1469,6 +1324,189 @@ fn accumulate_bilinear_shell_coulomb_0d_range<'a, const QUADRATIC: bool>(
             }
         }
     }
+}
+
+/// Finite g-xTB shell-TB derivatives of the screened Eq. 101 kernel `A`.
+///
+/// `A` enters two shell functionals: the quadratic TB2 energy `1/2 q^T A q`
+/// and the TB1 fixed-reference energy `q^T (A - A_onsite) r`. One
+/// lower-triangle atom-pair sweep evaluates each shell-pair element's radial
+/// and Hubbard-average derivative once and contracts both with both charge
+/// weights, giving the Cartesian and strain derivatives and the shell-hardness
+/// adjoints `dE/dU_s` (`gamma_st` is the harmonic mean of `U_s` and `U_t`).
+/// The finite onsite block is `A_st = gamma_st`: it has no geometry
+/// derivative, contributes `dA/dgamma = 1` to the quadratic adjoint, and is
+/// removed from TB1.
+pub(crate) struct FiniteShellKernelDerivatives {
+    pub quadratic_gradient: Array2<f64>,
+    pub quadratic_sigma: Array2<f64>,
+    pub quadratic_hardness: Vec<f64>,
+    pub reference_gradient: Array2<f64>,
+    pub reference_sigma: Array2<f64>,
+    pub reference_hardness: Vec<f64>,
+}
+
+/// One chunk's share of [`FiniteShellKernelDerivatives`]; index 0 is the
+/// quadratic and index 1 the fixed-reference functional. A chunk ending at
+/// atom `end` touches only atoms and shells below `end`.
+struct FiniteShellKernelPartial {
+    gradient: [Vec<[f64; 3]>; 2],
+    sigma: [[[f64; 3]; 3]; 2],
+    hardness: [Vec<f64>; 2],
+}
+
+pub(crate) fn finite_shell_kernel_derivatives(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    charges: &[f64],
+    reference: &[f64],
+) -> crate::error::Result<FiniteShellKernelDerivatives> {
+    let nat = structure.natoms;
+    let nsh = basis.nsh;
+    if structure.periodic != mctc::io::PeriodicBoundary::None
+        || charges.len() != nsh
+        || reference.len() != nsh
+    {
+        return Err(Error::InvalidInput(format!(
+            "finite shell-kernel derivatives need a molecule and {nsh} shell charges, got {}/{}",
+            charges.len(),
+            reference.len()
+        )));
+    }
+    let shell_hardness = model.charge.shell_hardness.as_ref().ok_or_else(|| {
+        Error::InvalidInput("finite shell-kernel derivatives need shell hardnesses".into())
+    })?;
+    let atom_types = model.charge.atom_types.as_deref();
+    let blocks = ShellHubbardBlocks::new(
+        ShellHubbardSource::HarmonicShellHardness(shell_hardness),
+        atom_types,
+    );
+    let mut hardness = Vec::with_capacity(nsh);
+    for shell in 0..nsh {
+        let atom = basis.sh2at[shell];
+        let value =
+            shell_hardness[[shell - basis.ish_at[atom], blocks.atomic_type(structure, atom)]];
+        if !(value.is_finite() && value > 0.0) {
+            return Err(Error::InvalidInput(format!(
+                "finite shell-kernel derivative needs positive shell hardness, shell {shell} has {value}"
+            )));
+        }
+        hardness.push(value);
+    }
+    // d gamma_st / dU_s for the harmonic mean gamma_st = 2 U_s U_t / (U_s + U_t).
+    let mean_derivative = |lhs: f64, rhs: f64| {
+        let denom = lhs + rhs;
+        2.0 * rhs * rhs / (denom * denom)
+    };
+    let radial = EffectiveCoulombRadialKernel::new(model.charge.gexp, model.charge.hubbard_screening);
+    let (chunks, workers) = finite_shell_pair_chunks(structure, basis);
+    let partials = crate::parallel::map_dynamic(chunks, workers, |_, range| {
+        let shell_end = basis.ish_at[range.end - 1] + basis.nsh_at[range.end - 1];
+        let mut part = FiniteShellKernelPartial {
+            gradient: std::array::from_fn(|_| vec![[0.0; 3]; range.end]),
+            sigma: [[[0.0; 3]; 3]; 2],
+            hardness: std::array::from_fn(|_| vec![0.0; shell_end]),
+        };
+        let mut gam_block = vec![0.0_f64; blocks.block_capacity(basis)];
+        for iat in range {
+            let ii = basis.ish_at[iat];
+            let nsh_i = basis.nsh_at[iat];
+            let zi = blocks.row_type(structure, iat);
+            for jat in 0..iat {
+                let jj = basis.ish_at[jat];
+                let nsh_j = basis.nsh_at[jat];
+                let vec = [
+                    structure.positions[iat].x - structure.positions[jat].x,
+                    structure.positions[iat].y - structure.positions[jat].y,
+                    structure.positions[iat].z - structure.positions[jat].z,
+                ];
+                let r1 = norm3(vec);
+                if r1 < EWD_TOL {
+                    continue;
+                }
+                let zj = blocks.column_type(structure, jat);
+                blocks.load(zi, zj, nsh_i, nsh_j, &mut gam_block);
+                let radial_at = radial.at_distance(r1);
+                let mut coeff = [0.0_f64; 2];
+                for local_ish in 0..nsh_i {
+                    let ish = ii + local_ish;
+                    let (qi, ri, ui) = (charges[ish], reference[ish], hardness[ish]);
+                    let row = &gam_block[local_ish * nsh_j..local_ish * nsh_j + nsh_j];
+                    for local_jsh in 0..nsh_j {
+                        let jsh = jj + local_jsh;
+                        let (qj, rj, uj) = (charges[jsh], reference[jsh], hardness[jsh]);
+                        let (d_r, d_gamma) = radial_at.eval_with_gamma_derivative(row[local_jsh]);
+                        let weights = [qi * qj, qi * rj + ri * qj];
+                        let (dgam_di, dgam_dj) = (mean_derivative(ui, uj), mean_derivative(uj, ui));
+                        for (k, &weight) in weights.iter().enumerate() {
+                            coeff[k] += d_r * weight;
+                            let adjoint = d_gamma * weight;
+                            part.hardness[k][ish] += adjoint * dgam_di;
+                            part.hardness[k][jsh] += adjoint * dgam_dj;
+                        }
+                    }
+                }
+                for k in 0..2 {
+                    for ic in 0..3 {
+                        let component = coeff[k] * vec[ic];
+                        part.gradient[k][iat][ic] += component;
+                        part.gradient[k][jat][ic] -= component;
+                        for jc in 0..3 {
+                            part.sigma[k][ic][jc] += component * vec[jc];
+                        }
+                    }
+                }
+            }
+            for local_ish in 0..nsh_i {
+                let ish = ii + local_ish;
+                for local_jsh in 0..=local_ish {
+                    let jsh = ii + local_jsh;
+                    let weight = if ish == jsh {
+                        0.5 * charges[ish] * charges[ish]
+                    } else {
+                        charges[ish] * charges[jsh]
+                    };
+                    let (ui, uj) = (hardness[ish], hardness[jsh]);
+                    part.hardness[0][ish] += weight * mean_derivative(ui, uj);
+                    part.hardness[0][jsh] += weight * mean_derivative(uj, ui);
+                }
+            }
+        }
+        part
+    });
+
+    let mut gradient = [Array2::zeros((nat, 3)), Array2::zeros((nat, 3))];
+    let mut sigma = [[[0.0_f64; 3]; 3]; 2];
+    let mut hardness_adjoint = [vec![0.0; nsh], vec![0.0; nsh]];
+    for part in partials {
+        for k in 0..2 {
+            for (atom, row) in part.gradient[k].iter().enumerate() {
+                for ic in 0..3 {
+                    gradient[k][[atom, ic]] += row[ic];
+                }
+            }
+            for ic in 0..3 {
+                for jc in 0..3 {
+                    sigma[k][ic][jc] += part.sigma[k][ic][jc];
+                }
+            }
+            for (dst, src) in hardness_adjoint[k].iter_mut().zip(&part.hardness[k]) {
+                *dst += *src;
+            }
+        }
+    }
+    let [quadratic_gradient, reference_gradient] = gradient;
+    let [quadratic_hardness, reference_hardness] = hardness_adjoint;
+    let to_array = |m: [[f64; 3]; 3]| Array2::from_shape_fn((3, 3), |(i, j)| m[i][j]);
+    Ok(FiniteShellKernelDerivatives {
+        quadratic_gradient,
+        quadratic_sigma: to_array(sigma[0]),
+        quadratic_hardness,
+        reference_gradient,
+        reference_sigma: to_array(sigma[1]),
+        reference_hardness,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1879,53 +1917,63 @@ fn build_amat_0d<'a>(
     gexp: f64,
     hubbard_screening: Option<f64>,
 ) -> Array2<f64> {
+    /// Fixed atom chunks, each owning the contiguous shell rows of its atoms.
+    const AMAT_ATOM_CHUNKS: usize = 64;
+    /// Shell-pair kernels (two `powf` each) per worker.
+    const AMAT_KERNELS_PER_WORKER: usize = 2_048;
+
     let hubbard = hubbard.into();
-    let mut amat = Array2::zeros((basis.nsh, basis.nsh));
-
-    for iat in 0..structure.natoms {
-        let ii = basis.ish_at[iat];
-        let nsh_i = basis.nsh_at[iat];
-
-        for jat in 0..=iat {
-            if jat < iat {
-                let jj = basis.ish_at[jat];
-                let nsh_j = basis.nsh_at[jat];
-                let vec = structure.positions[jat] - structure.positions[iat];
-                let r = vec.norm();
-                if r < EWD_TOL {
-                    continue;
+    let nsh = basis.nsh;
+    let mut amat = Array2::zeros((nsh, nsh));
+    let nat = structure.natoms;
+    let chunks = AMAT_ATOM_CHUNKS.min(nat).max(1);
+    let workers = thread_count(chunks, nsh * nsh, AMAT_KERNELS_PER_WORKER);
+    let mut rest = amat.as_slice_mut().expect("fresh matrices are standard layout");
+    let mut parts = Vec::with_capacity(chunks);
+    for chunk in 0..chunks {
+        let atoms = crate::parallel::chunk_range(nat, chunks, chunk);
+        let rows = if atoms.is_empty() {
+            0
+        } else {
+            basis.ish_at[atoms.end - 1] + basis.nsh_at[atoms.end - 1] - basis.ish_at[atoms.start]
+        };
+        let (head, tail) = std::mem::take(&mut rest).split_at_mut(rows * nsh);
+        parts.push((atoms, head));
+        rest = tail;
+    }
+    // The lower triangle (higher atom, or higher local shell on one atom)
+    // holds one kernel evaluation per entry; the reflection below copies it onto
+    // the upper triangle, as the serial sweep stored both mirror positions.
+    crate::parallel::map_dynamic(parts, workers, |_, (atoms, block)| {
+        let Some(first_atom) = atoms.clone().next() else { return };
+        let first_row = basis.ish_at[first_atom];
+        for iat in atoms {
+            for local_ish in 0..basis.nsh_at[iat] {
+                let ish = basis.ish_at[iat] + local_ish;
+                let row = &mut block[(ish - first_row) * nsh..][..nsh];
+                for local_jsh in 0..=local_ish {
+                    row[basis.ish_at[iat] + local_jsh] = shell_pair_hubbard(
+                        hubbard, atom_types, basis, structure, iat, iat, local_ish, local_jsh,
+                    );
                 }
-
-                for local_ish in 0..nsh_i {
-                    let ish = ii + local_ish;
-                    for local_jsh in 0..nsh_j {
-                        let jsh = jj + local_jsh;
+                for jat in 0..iat {
+                    let vec = structure.positions[jat] - structure.positions[iat];
+                    let r = vec.norm();
+                    if r < EWD_TOL {
+                        continue;
+                    }
+                    for local_jsh in 0..basis.nsh_at[jat] {
                         let gam = shell_pair_hubbard(
                             hubbard, atom_types, basis, structure, iat, jat, local_ish, local_jsh,
                         );
-                        let val = effective_coulomb_kernel(r, gam, gexp, hubbard_screening);
-                        amat[[jsh, ish]] += val;
-                        amat[[ish, jsh]] += val;
+                        row[basis.ish_at[jat] + local_jsh] =
+                            effective_coulomb_kernel(r, gam, gexp, hubbard_screening);
                     }
-                }
-            } else {
-                for local_ish in 0..nsh_i {
-                    let ish = ii + local_ish;
-                    for local_jsh in 0..local_ish {
-                        let jsh = ii + local_jsh;
-                        let gam = shell_pair_hubbard(
-                            hubbard, atom_types, basis, structure, iat, iat, local_ish, local_jsh,
-                        );
-                        amat[[jsh, ish]] += gam;
-                        amat[[ish, jsh]] += gam;
-                    }
-                    amat[[ish, ish]] += shell_pair_hubbard(
-                        hubbard, atom_types, basis, structure, iat, iat, local_ish, local_ish,
-                    );
                 }
             }
         }
-    }
+    });
+    crate::parallel::reflect_lower_to_upper(&mut amat);
 
     amat
 }
@@ -2505,6 +2553,15 @@ struct EffectiveCoulombRadialAtDistance {
 impl EffectiveCoulombRadialAtDistance {
     #[inline]
     fn eval(&self, gam: f64) -> f64 {
+        self.eval_with_gamma_derivative(gam).0
+    }
+
+    /// Radial derivative over `r` and Hubbard-average derivative `dA/dgamma`
+    /// of one kernel element. With `s = gamma^-g exp(-g k r)` and
+    /// `D = r^g + s`, `dA/dgamma = D^(-1/g - 1) s / gamma`, which reuses the
+    /// radial factors.
+    #[inline]
+    fn eval_with_gamma_derivative(&self, gam: f64) -> (f64, f64) {
         let gam = gam.max(1.0e-12);
         let screened_inverse = gam.powf(-self.gexp) * self.screen_exp;
         let denom = self.r_pow_gexp + screened_inverse;
@@ -2514,7 +2571,12 @@ impl EffectiveCoulombRadialAtDistance {
             GexpForm::Linear => kernel,
             _ => kernel.powf(self.inv_gexp),
         };
-        -((self.r_pow_gexp_minus_one - self.screening * screened_inverse) / self.r) * kernel * ko
+        let kernel_ko = kernel * ko;
+        (
+            -((self.r_pow_gexp_minus_one - self.screening * screened_inverse) / self.r) * kernel
+                * ko,
+            kernel_ko * screened_inverse / gam,
+        )
     }
 }
 

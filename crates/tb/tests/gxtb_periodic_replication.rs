@@ -289,7 +289,8 @@ fn periodic_electronic_fock_matches_runtime_fock() {
     for name in ["liBcc", "graphite"] {
         for count in [1, 2] {
             let structure = repeated(&fixture(name), 0, count);
-            let model = Model::from_gxtb_tables(&structure).unwrap();
+            let mut model = Model::from_gxtb_tables(&structure).unwrap();
+            model.set_gamma_exchange_truncation(Some(tb::xtb::gxtb::GammaExchangeTruncation::new(1.5, 2.0).unwrap()));
             let prepared = model
                 .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
                 .unwrap();
@@ -323,7 +324,7 @@ fn periodic_electronic_fock_matches_runtime_fock() {
                     &[p.clone()],
                 )
                 .unwrap();
-            let calc = Gxtb::default().prepare(structure.clone()).unwrap();
+            let calc = Gxtb::default().with_gamma_exchange_truncation(1.5, 2.0).unwrap().prepare(structure.clone()).unwrap();
             let runtime = calc
                 .fixed_density_electronic_ledger(&state, &ScfOptions::default())
                 .unwrap();
@@ -397,7 +398,7 @@ fn periodic_dilute_molecular_limit_probe() {
             )
         };
         let mut search =
-            GxtbCpuRootSearch::new_coherent(Gxtb::default(), structure, controls.clone()).unwrap();
+            GxtbCpuRootSearch::new(Gxtb::default(), structure, controls.clone()).unwrap();
         let outcome = (|| -> tb::error::Result<Value> {
             search.qualify_with_polish(250)?;
             let gradient = search.qualified_gradient_with_polish(250)?;
@@ -637,7 +638,7 @@ fn periodic_kdiis_recovery_probe() {
     trial_options.kdiis.enabled = true;
     trial_options.execution.range_i_enabled = false;
     let trial = calc.energy(&trial_options);
-    let mut ordinary = GxtbCpuRootSearch::new_coherent(method, structure, options).unwrap();
+    let mut ordinary = GxtbCpuRootSearch::new(method, structure, options).unwrap();
     let requalified = if trial.as_ref().is_ok_and(|r| r.convergence.converged) {
         Some(format!(
             "{:?}",

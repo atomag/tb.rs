@@ -8,9 +8,7 @@ use crate::error::{Error, Result};
 
 pub use tblite_impl::Multipole;
 #[cfg(feature = "webgpu")]
-pub(crate) use tblite_impl::{
-    periodic_multipole_geometry_f32, periodic_multipole_response_coefficients,
-};
+pub(crate) use tblite_impl::periodic_multipole_geometry_f32;
 #[cfg(all(feature = "webgpu", test))]
 pub(crate) use tblite_impl::periodic_multipole_geometry_f32_with_convention;
 pub(crate) use tblite_impl::{
@@ -811,6 +809,7 @@ mod tblite_impl {
         pub reciprocal_translations: Vec<[f32; 4]>,
         pub ws_translations: Vec<[f32; 4]>,
         pub pair_offsets: Vec<u32>,
+        #[cfg(test)]
         pub image_indices: Vec<u32>,
     }
 
@@ -915,6 +914,7 @@ mod tblite_impl {
             reciprocal_translations,
             ws_translations,
             pair_offsets,
+            #[cfg(test)]
             image_indices,
         })
     }
@@ -1641,9 +1641,6 @@ mod tblite_impl {
         }
         Ok(output)
     }
-
-    #[cfg(feature = "webgpu")]
-    include!("multipole_resident_response.rs");
 
     include!("multipole_periodic_packed.rs");
 

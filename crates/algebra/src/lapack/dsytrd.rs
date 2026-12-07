@@ -1405,7 +1405,8 @@ mod tests {
         assert_panel_update_matches_scalar_reference('L', 131, 9);
     }
 
-    fn assert_striped_panel_update_matches_tiled_bitwise(uplo: char) {
+    // Bitwise only with the portable GEMM; a vendor BLAS may reassociate K.
+    fn assert_striped_panel_update_matches_tiled(uplo: char) {
         let n = 257usize;
         let k = 32usize;
         let c_offset = 0usize;
@@ -1452,18 +1453,17 @@ mod tests {
         );
 
         for (index, (lhs, rhs)) in tiled.iter().zip(striped.iter()).enumerate() {
-            assert_eq!(
-                lhs.to_bits(),
-                rhs.to_bits(),
-                "striped DSYTRD update differs bitwise for uplo={uplo} at flat index {index}"
+            assert!(
+                (lhs - rhs).abs() <= 1.0e-14 * lhs.abs().max(1.0),
+                "striped DSYTRD update differs for uplo={uplo} at flat index {index}: {lhs} vs {rhs}"
             );
         }
     }
 
     #[test]
-    fn dsytrd_striped_panel_updates_match_tiled_bitwise() {
-        assert_striped_panel_update_matches_tiled_bitwise('U');
-        assert_striped_panel_update_matches_tiled_bitwise('L');
+    fn dsytrd_striped_panel_updates_match_tiled() {
+        assert_striped_panel_update_matches_tiled('U');
+        assert_striped_panel_update_matches_tiled('L');
     }
 
     #[test]

@@ -128,8 +128,6 @@ fn kfock_charge_tangent(
         Error::InvalidInput("g-xTB charge tangent needs the prepared KFOCK geometry scales".into())
     })?;
     local.atom_bond_order_damping_matrix.fill(0.0);
-    local.onsite_fock_exchange_tensor.fill(0.0);
-    local.onsite_rotational_invariance_tensor.fill(0.0);
     Ok(tangent)
 }
 

@@ -239,6 +239,7 @@ struct H0GradientPartial {
     sigma: [Real; 9],
     d_edcn: Vec<Real>,
     h0_qeff_adjoint: Vec<Real>,
+    normal_qeff_adjoint: Vec<Real>,
     timing: H0GradientTimingSummary,
 }
 
@@ -249,6 +250,7 @@ impl H0GradientPartial {
             sigma: [0.0; 9],
             d_edcn: vec![0.0; nat],
             h0_qeff_adjoint: vec![0.0; nat],
+            normal_qeff_adjoint: vec![0.0; nat],
             timing: if collect_timing {
                 H0GradientTimingSummary::default()
             } else {
@@ -376,6 +378,7 @@ fn h0_gradient_partial_for_range(
     shell_pair_screening_cutoff2: &[Real],
     multipole_shell_pair_screening_cutoff2: &[Real],
     h0_derivative_cgtos: Option<&[Vec<Cgto>]>,
+    normal_derivative_cgtos: Option<&[Vec<Cgto>]>,
     spin_inputs: HamiltonianSpinInputs<'_>,
     vao_charge: &[Real],
     vao_magnet: Option<&[Real]>,
@@ -406,6 +409,7 @@ fn h0_gradient_partial_for_range(
             shell_pair_screening_cutoff2,
             multipole_shell_pair_screening_cutoff2,
             h0_derivative_cgtos,
+            normal_derivative_cgtos,
             &spin,
             charge_xmat,
             atom_potentials,
@@ -431,6 +435,7 @@ fn h0_gradient_partial_for_range(
             shell_pair_screening_cutoff2,
             multipole_shell_pair_screening_cutoff2,
             h0_derivative_cgtos,
+            normal_derivative_cgtos,
             &spin,
             charge_xmat,
             atom_potentials,
@@ -835,6 +840,7 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
     shell_pair_screening_cutoff2: &[Real],
     multipole_shell_pair_screening_cutoff2: &[Real],
     h0_derivative_cgtos: Option<&[Vec<Cgto>]>,
+    normal_derivative_cgtos: Option<&[Vec<Cgto>]>,
     spin: &S,
     charge_xmat: HamiltonianMatrixInput<'_>,
     atom_potentials: &H0DerivativeAtomPotentials,
@@ -844,6 +850,7 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
 ) -> Result<H0GradientPartial> {
     let mut partial = H0GradientPartial::new(nat, collect_timing);
     let mut multipole_grad_direct_workspaces = H0MultipoleGradDirectWorkspaceCache::default();
+    let mut multipole_workspace = MultipoleCgtoWorkspace::default();
 
     for iat in atom_range {
         let type_i = atom_type_indices[iat];
@@ -1022,6 +1029,27 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                     // the accepted density and final multipole potentials.
                     // The old specialized branch returned before this shared
                     // contraction and silently dropped both response owners.
+                    // The normal q-vSZP coefficient adjoint contracts the same
+                    // normal-basis multipole block with the same weights; it
+                    // belongs to the normal-basis primitive screen only.
+                    let normal_derivatives = match normal_derivative_cgtos {
+                        Some(cgtos)
+                            if r2 <= multipole_shell_pair_screening_cutoff2[pair_key] =>
+                        {
+                            let derivative_i = cgtos[iat].get(local_ish).ok_or_else(|| {
+                                Error::InvalidInput(format!(
+                                    "missing normal q-vSZP derivative CGTO atom={iat} shell={local_ish}"
+                                ))
+                            })?;
+                            let derivative_j = cgtos[jat].get(local_jsh).ok_or_else(|| {
+                                Error::InvalidInput(format!(
+                                    "missing normal q-vSZP derivative CGTO atom={jat} shell={local_jsh}"
+                                ))
+                            })?;
+                            Some((derivative_j, derivative_i))
+                        }
+                        _ => None,
+                    };
                     if can_use_direct_h0_derivative_shell(multipole_cgto_j)
                         && can_use_direct_h0_derivative_shell(multipole_cgto_i)
                     {
@@ -1064,6 +1092,26 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                                 &mut unused_dcni,
                                 &mut unused_dcnj,
                             );
+                            if let Some((derivative_j, derivative_i)) = normal_derivatives {
+                                let (row_adjoint, column_adjoint) =
+                                    multipole_coefficient_derivative_h0_weighted_contract_spd(
+                                        multipole_cgto_j,
+                                        multipole_cgto_i,
+                                        derivative_j,
+                                        derivative_i,
+                                        r2,
+                                        &vec,
+                                        multipole_basis.intcut,
+                                        &atom_potentials.vdp[iat],
+                                        &atom_potentials.vdp[jat],
+                                        &atom_potentials.vqp[iat],
+                                        &atom_potentials.vqp[jat],
+                                        direct_workspace.cart_dstmp_coeff(),
+                                        direct_workspace.cart_density(),
+                                    );
+                                partial.normal_qeff_adjoint[iat] += column_adjoint;
+                                partial.normal_qeff_adjoint[jat] += row_adjoint;
+                            }
                         }
                     } else {
                         let (direct_workspace, generic_workspace) =
@@ -1110,6 +1158,45 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                                 generic_workspace,
                             );
                         }
+                        if let Some((derivative_j, derivative_i)) = normal_derivatives {
+                            let pair_scale = 0.5 * pair_factor;
+                            partial.normal_qeff_adjoint[iat] += normal_qvszp_materialized_adjoint(
+                                multipole_cgto_j,
+                                derivative_i,
+                                r2,
+                                &vec,
+                                multipole_basis.intcut,
+                                &mut multipole_workspace,
+                                spin,
+                                charge_xmat,
+                                ii,
+                                jj,
+                                nao_i,
+                                nao_j,
+                                pair_scale,
+                                atom_potentials,
+                                iat,
+                                jat,
+                            );
+                            partial.normal_qeff_adjoint[jat] += normal_qvszp_materialized_adjoint(
+                                derivative_j,
+                                multipole_cgto_i,
+                                r2,
+                                &vec,
+                                multipole_basis.intcut,
+                                &mut multipole_workspace,
+                                spin,
+                                charge_xmat,
+                                ii,
+                                jj,
+                                nao_i,
+                                nao_j,
+                                pair_scale,
+                                atom_potentials,
+                                iat,
+                                jat,
+                            );
+                        }
                     }
 
                     partial.d_edcn[iat] += dcni;
@@ -1137,6 +1224,7 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
     shell_pair_screening_cutoff2: &[Real],
     multipole_shell_pair_screening_cutoff2: &[Real],
     h0_derivative_cgtos: Option<&[Vec<Cgto>]>,
+    normal_derivative_cgtos: Option<&[Vec<Cgto>]>,
     spin: &S,
     charge_xmat: HamiltonianMatrixInput<'_>,
     atom_potentials: &H0DerivativeAtomPotentials,
@@ -1158,6 +1246,7 @@ fn h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
             shell_pair_screening_cutoff2,
             multipole_shell_pair_screening_cutoff2,
             h0_derivative_cgtos,
+            normal_derivative_cgtos,
             spin,
             charge_xmat,
             atom_potentials,
@@ -2689,39 +2778,48 @@ fn prepare_shell_pair_screening_cutoffs(
             basis.nsh
         )));
     }
-    out.resize(basis.nsh * basis.nsh, Real::NEG_INFINITY);
-    // `shell_pair_key` lays the table out column-major, so one `chunks_exact_mut`
-    // walk over `out` visits exactly the `col_shell` blocks in order and each
-    // block is indexed by `row_shell` alone. Traversal order is unchanged.
-    for (col_shell, (column, &cgto_index_i)) in out
-        .chunks_exact_mut(basis.nsh.max(1))
-        .zip(shell_cgto_indices)
-        .enumerate()
-    {
-        let cgto_i = basis
+    let nsh = basis.nsh;
+    // `a_i a_j / (a_i + a_j)` increases in both positive exponents, so the
+    // primitive-pair minimum of `cgto_pair_screening_cutoff2` is taken at the
+    // two smallest exponents. Shells with a non-positive exponent (or none)
+    // keep the full primitive-pair evaluation.
+    let mut cgtos = Vec::with_capacity(nsh);
+    let mut min_exponents = Vec::with_capacity(nsh);
+    for (shell, &cgto_index) in shell_cgto_indices.iter().enumerate() {
+        let cgto = basis
             .cgtos
-            .get(cgto_index_i)
+            .get(cgto_index)
             .and_then(|shells| shells.first())
             .ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "missing CGTO for shell-pair screening column shell {col_shell}"
-                ))
+                Error::InvalidInput(format!("missing CGTO for shell-pair screening shell {shell}"))
             })?;
-        for (row_shell, (entry, &cgto_index_j)) in
-            column.iter_mut().zip(shell_cgto_indices).enumerate()
-        {
-            let cgto_j = basis
-                .cgtos
-                .get(cgto_index_j)
-                .and_then(|shells| shells.first())
-                .ok_or_else(|| {
-                    Error::InvalidInput(format!(
-                        "missing CGTO for shell-pair screening row shell {row_shell}"
-                    ))
-                })?;
-            *entry = cgto_pair_screening_cutoff2(cgto_j, cgto_i, intcut);
-        }
+        let exponents = &cgto.exponents[..cgto.nprim];
+        let regular = !exponents.is_empty() && exponents.iter().all(|&exponent| exponent > 0.0);
+        min_exponents.push(regular.then(|| exponents.iter().copied().fold(Real::INFINITY, Real::min)));
+        cgtos.push(cgto);
     }
+    out.clear();
+    out.resize(nsh * nsh, Real::NEG_INFINITY);
+    if nsh == 0 {
+        return Ok(());
+    }
+    // `shell_pair_key` lays the table out column-major: column `ish` is
+    // `out[ish * nsh..][..nsh]`, indexed by the row shell. Columns are disjoint.
+    let columns_per_chunk = nsh.div_ceil(64).max(1);
+    let workers = crate::parallel::thread_count(nsh, nsh * nsh, 1 << 20);
+    let chunks: Vec<_> = out.chunks_mut(columns_per_chunk * nsh).collect();
+    crate::parallel::map_dynamic(chunks, workers, |chunk, block| {
+        for (local, column) in block.chunks_exact_mut(nsh).enumerate() {
+            let col_shell = chunk * columns_per_chunk + local;
+            let cgto_i = cgtos[col_shell];
+            for (row_shell, entry) in column.iter_mut().enumerate() {
+                *entry = match (min_exponents[col_shell], min_exponents[row_shell]) {
+                    (Some(ai), Some(aj)) => intcut / (ai * aj / (ai + aj)),
+                    _ => cgto_pair_screening_cutoff2(cgtos[row_shell], cgto_i, intcut),
+                };
+            }
+        }
+    });
     Ok(())
 }
 
@@ -2787,38 +2885,55 @@ impl H0SpinContraction for H0UnrestrictedSpinContraction<'_> {
     }
 }
 
-/// Recover the normal-basis q-vSZP coefficient adjoint produced inside the
-/// released H0 traversal.
-///
-/// This is the coefficient-space counterpart of the local tblite
-/// `get_hamiltonian_gradient` contraction: the normal q-vSZP basis owns the
-/// raw overlap (final AO potential plus Pulay) and multipole-potential terms,
-/// while the H0-adapted basis owns the scaled EHT overlap separately. Keeping
-/// this contraction on the H0 pair list is essential; replaying an assembled
-/// orthogonal Fock after the traversal changes both ownership and periodic
-/// image multiplicity.
+/// Materialized normal q-vSZP coefficient contraction for shells beyond the
+/// specialized s/p/d kernel. `atom_potentials.vdp` already carries the static
+/// anisotropy field in the fused H0 traversal.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn gxtb_h0_qvszp_normal_effective_charge_adjoint(
-    h0: &CoreHamiltonian,
-    structure: &Structure,
-    h0_basis: &BasisSet,
-    normal_basis: &BasisSet,
-    context: &HamiltonianDerivativeContext,
-    spin_inputs: HamiltonianSpinInputs<'_>,
-    potential: &FinalizedScfPotential<'_>,
-    derivative_cgtos: &[Vec<Cgto>],
-) -> Result<Array1<Real>> {
-    gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy(
-        h0,
-        structure,
-        h0_basis,
-        normal_basis,
-        context,
-        spin_inputs,
-        potential,
-        derivative_cgtos,
-        true,
-    )
+fn normal_qvszp_materialized_adjoint<S: H0SpinContraction>(
+    row_cgto: &Cgto,
+    col_cgto: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    workspace: &mut MultipoleCgtoWorkspace,
+    spin: &S,
+    charge_xmat: HamiltonianMatrixInput<'_>,
+    ii: usize,
+    jj: usize,
+    nao_i: usize,
+    nao_j: usize,
+    pair_scale: Real,
+    atom_potentials: &H0DerivativeAtomPotentials,
+    iat: usize,
+    jat: usize,
+) -> Real {
+    multipole_cgto_into(row_cgto, col_cgto, r2, vec, intcut, workspace);
+    let mut adjoint = 0.0;
+    for mu in 0..nao_i {
+        for nu in 0..nao_j {
+            let row = jj + nu;
+            let col = ii + mu;
+            let overlap = workspace.overlap[[nu, mu]];
+            let dip_i = std::array::from_fn::<_, 3, _>(|c| workspace.dipole[c][[nu, mu]]);
+            let quad_i = std::array::from_fn::<_, 6, _>(|c| workspace.quadrupole[c][[nu, mu]]);
+            let (dip_j, quad_j) = shift_multipole_operator_values(vec, overlap, &dip_i, &quad_i);
+            let (density, overlap_force) = spin.density_and_overlap_force_at(row, col);
+            let mut value =
+                pair_scale * (overlap_force - 2.0 * charge_xmat.value(row, col)) * overlap;
+            for c in 0..3 {
+                value -= pair_scale
+                    * density
+                    * (dip_i[c] * atom_potentials.vdp[iat][c] + dip_j[c] * atom_potentials.vdp[jat][c]);
+            }
+            for c in 0..6 {
+                value -= pair_scale
+                    * density
+                    * (quad_i[c] * atom_potentials.vqp[iat][c] + quad_j[c] * atom_potentials.vqp[jat][c]);
+            }
+            adjoint += value;
+        }
+    }
+    adjoint
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2832,6 +2947,7 @@ pub(crate) fn gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy(
     potential: &FinalizedScfPotential<'_>,
     derivative_cgtos: &[Vec<Cgto>],
     include_anisotropy_field: bool,
+    include_offsite: bool,
 ) -> Result<Array1<Real>> {
     if !h0.is_gxtb() {
         return Err(Error::InvalidInput(
@@ -2861,15 +2977,19 @@ pub(crate) fn gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy(
     // therefore belongs to `normal_basis`; the distinct H0-adapted overlap
     // callback has a separate adjoint below. Reusing the H0 cutoff here drops
     // the more diffuse normal-basis long-range response.
-    let mut normal_shell_cgto_indices = Vec::new();
+    // The onsite owner screens its few same-atom pairs directly, so the full
+    // shell-pair table is built only when this call also owns the offsite pairs.
     let mut shell_pair_screening_cutoff2 = Vec::new();
-    prepare_shell_cgto_indices(normal_basis, &mut normal_shell_cgto_indices)?;
-    prepare_shell_pair_screening_cutoffs(
-        normal_basis,
-        &normal_shell_cgto_indices,
-        normal_basis.intcut,
-        &mut shell_pair_screening_cutoff2,
-    )?;
+    if include_offsite {
+        let mut normal_shell_cgto_indices = Vec::new();
+        prepare_shell_cgto_indices(normal_basis, &mut normal_shell_cgto_indices)?;
+        prepare_shell_pair_screening_cutoffs(
+            normal_basis,
+            &normal_shell_cgto_indices,
+            normal_basis.intcut,
+            &mut shell_pair_screening_cutoff2,
+        )?;
+    }
     let atom_potentials = build_h0_derivative_atom_potentials(potential, structure.natoms);
     // Argument-9 mutation at the released x86 H0 boundary proves that this
     // static field contributes to the normal q-vSZP coefficient callback in
@@ -2912,6 +3032,7 @@ pub(crate) fn gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy(
             &atom_potentials,
             anisotropy_field.view(),
             derivative_cgtos,
+            include_offsite,
         )
     } else {
         let spin = H0RestrictedSpinContraction {
@@ -2929,6 +3050,7 @@ pub(crate) fn gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy(
             &atom_potentials,
             anisotropy_field.view(),
             derivative_cgtos,
+            include_offsite,
         )
     }
 }
@@ -2945,6 +3067,7 @@ fn gxtb_h0_qvszp_normal_adjoint_with_spin<S: H0SpinContraction>(
     atom_potentials: &H0DerivativeAtomPotentials,
     anisotropy_field: ArrayView2<'_, Real>,
     derivative_cgtos: &[Vec<Cgto>],
+    include_offsite: bool,
 ) -> Result<Array1<Real>> {
     let nat = structure.natoms;
     let mut adjoint = Array1::<Real>::zeros(nat);
@@ -2963,7 +3086,9 @@ fn gxtb_h0_qvszp_normal_adjoint_with_spin<S: H0SpinContraction>(
     let mut workspace = MultipoleCgtoWorkspace::default();
     let mut direct_workspaces = H0MultipoleGradDirectWorkspaceCache::default();
 
-    for iat in 0..nat {
+    // The fused H0 Cartesian traversal can accumulate this offsite owner in
+    // its own pair loop; it then requests only the onsite owner below.
+    for iat in (0..nat).filter(|_| include_offsite) {
         let is = normal_basis.ish_at[iat];
         let nsh_i = normal_basis.nsh_at[iat];
         for &pair in context.atom_pairs_for_atom(iat) {
@@ -3193,9 +3318,6 @@ fn gxtb_h0_qvszp_normal_adjoint_with_spin<S: H0SpinContraction>(
 
             for local_jsh in 0..nsh_i {
                 let jsh = is + local_jsh;
-                if shell_pair_screening_cutoff2[shell_pair_key(h0_basis.nsh, jsh, ish)] < 0.0 {
-                    continue;
-                }
                 let jj = normal_basis.iao_sh[jsh];
                 let nao_j = normal_basis.nao_sh[jsh];
                 let idx_j = local_jsh * ntyp_basis + normal_basis.sh2type[jsh];
@@ -3208,6 +3330,9 @@ fn gxtb_h0_qvszp_normal_adjoint_with_spin<S: H0SpinContraction>(
                             "missing onsite normal q-vSZP row CGTO atom={iat} shell={local_jsh}"
                         ))
                     })?;
+                if cgto_pair_screening_cutoff2(cgto_j, cgto_i, normal_basis.intcut) < 0.0 {
+                    continue;
+                }
                 let derivative_j = derivative_cgtos[iat].get(local_jsh).ok_or_else(|| {
                     Error::InvalidInput(format!(
                         "missing onsite normal q-vSZP row derivative CGTO atom={iat} shell={local_jsh}"

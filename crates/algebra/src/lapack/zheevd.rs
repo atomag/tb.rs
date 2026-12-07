@@ -6,7 +6,7 @@ use num_complex::Complex64;
     test,
     all(
         not(feature = "system-openblas"),
-        any(not(target_os = "macos"), feature = "force-portable-math")
+        any(not(target_os = "macos"), feature = "portable-math")
     )
 ))]
 use faer::{Mat, Side};
@@ -15,27 +15,27 @@ use faer::{Mat, Side};
     all(
         target_os = "macos",
         not(feature = "system-openblas"),
-        any(test, not(feature = "force-portable-math"))
+        any(test, not(feature = "portable-math"))
     )
 ))]
 use std::os::raw::c_char;
 
 // Exactly one Hermitian eigensolver is selected at compile time: explicit
 // `system-openblas` uses host LAPACK, default macOS keeps Accelerate, and every
-// other target uses faer's self-adjoint decomposition. `force-portable-math`
+// other target uses faer's self-adjoint decomposition. `portable-math`
 // selects faer on macOS so the offline default can be tested locally. There is
 // no runtime fallback to a general nonsymmetric eigensolver.
 #[cfg(feature = "system-openblas")]
 pub(crate) const ACTIVE_HERMITIAN_EIGENSOLVER: &str = "openblas";
 #[cfg(all(
     target_os = "macos",
-    not(feature = "force-portable-math"),
+    not(feature = "portable-math"),
     not(feature = "system-openblas")
 ))]
 pub(crate) const ACTIVE_HERMITIAN_EIGENSOLVER: &str = "accelerate";
 #[cfg(all(
     not(feature = "system-openblas"),
-    any(not(target_os = "macos"), feature = "force-portable-math")
+    any(not(target_os = "macos"), feature = "portable-math")
 ))]
 pub(crate) const ACTIVE_HERMITIAN_EIGENSOLVER: &str = "faer";
 
@@ -46,7 +46,7 @@ pub(crate) fn complex_hermitian_eigenvalues_eigenvectors(
 
     #[cfg(any(
         feature = "system-openblas",
-        all(target_os = "macos", not(feature = "force-portable-math"))
+        all(target_os = "macos", not(feature = "portable-math"))
     ))]
     {
         return zheevd_hermitian_eigh(matrix);
@@ -54,7 +54,7 @@ pub(crate) fn complex_hermitian_eigenvalues_eigenvectors(
 
     #[cfg(all(
         not(feature = "system-openblas"),
-        any(not(target_os = "macos"), feature = "force-portable-math")
+        any(not(target_os = "macos"), feature = "portable-math")
     ))]
     faer_hermitian_eigh(matrix)
 }
@@ -92,14 +92,14 @@ fn validate_complex_hermitian_matrix(matrix: &Array2<Complex64>) -> Result<()> {
     all(
         target_os = "macos",
         not(feature = "system-openblas"),
-        any(test, not(feature = "force-portable-math"))
+        any(test, not(feature = "portable-math"))
     )
 ))]
 #[cfg_attr(
     all(
         target_os = "macos",
         not(feature = "system-openblas"),
-        any(test, not(feature = "force-portable-math"))
+        any(test, not(feature = "portable-math"))
     ),
     link(name = "Accelerate", kind = "framework")
 )]
@@ -126,7 +126,7 @@ unsafe extern "C" {
     all(
         target_os = "macos",
         not(feature = "system-openblas"),
-        any(test, not(feature = "force-portable-math"))
+        any(test, not(feature = "portable-math"))
     )
 ))]
 fn zheevd_hermitian_eigh(matrix: &Array2<Complex64>) -> Result<(Array1<Real>, Array2<Complex64>)> {
@@ -219,7 +219,7 @@ fn zheevd_hermitian_eigh(matrix: &Array2<Complex64>) -> Result<(Array1<Real>, Ar
     test,
     all(
         not(feature = "system-openblas"),
-        any(not(target_os = "macos"), feature = "force-portable-math")
+        any(not(target_os = "macos"), feature = "portable-math")
     )
 ))]
 fn faer_hermitian_eigh(matrix: &Array2<Complex64>) -> Result<(Array1<Real>, Array2<Complex64>)> {

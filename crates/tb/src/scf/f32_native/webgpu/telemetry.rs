@@ -27,6 +27,7 @@ macro_rules! define_telemetry_counters {
 
             // Preserve counts across SCF epochs. Atomic swaps avoid losing a
             // completed readback increment while an epoch is being archived.
+            #[cfg(test)]
             pub(super) fn reset(&self) {
                 if !self.enabled { return; }
                 let mut completed = self.completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -58,11 +59,6 @@ macro_rules! define_telemetry_counters {
 crate::diagnostics::webgpu_counter_fields!(define_telemetry_counters);
 
 impl WebGpuTelemetry {
-    #[inline]
-    pub(super) fn enabled(&self) -> bool {
-        self.enabled
-    }
-
     #[inline]
     pub(super) fn record_device_initialization(&self, duration: Duration) {
         self.increment(&self.device_initialization_ns, duration_to_ns(duration));
@@ -128,6 +124,7 @@ impl WebGpuTelemetry {
         self.increment(&self.decode_ns, duration_to_ns(duration));
     }
 
+    #[cfg(test)]
     pub(super) fn clear_device_requests(&self) {
         if self.enabled {
             self.device_requests.store(0, Ordering::Relaxed);

@@ -12,9 +12,6 @@
 //! shell-resolved fourth-order source remains separately selectable because the
 //! released executable writes that shell potential directly.
 
-#[cfg(feature = "webgpu")]
-mod resident_response;
-
 use super::support::{
     shell_hardness_from_table, xtb_element_index as gxtb_element_index,
     xtb_shell_index as gxtb_shell_index,
@@ -633,6 +630,28 @@ impl Expansion {
         response: Option<ArrayView1<'_, Real>>,
         out: &mut GxtbShellTbFixedChargeGradient,
     ) -> Result<Array1<Real>> {
+        let shell_hubbard_derivatives = &self.third_order.shell_hubbard_derivatives;
+        let weight = |s: usize, t: usize| {
+            let (qs, qt) = (charges[s], charges[t]);
+            let charge_product = if let Some(dq) = &response {
+                2.0 * qs * dq[s] * qt + qs * qs * dq[t]
+            } else {
+                qs * qs * qt
+            };
+            shell_hubbard_derivatives[s] * charge_product / 3.0
+        };
+        if structure.periodic == mctc::io::PeriodicBoundary::None
+            && self.translations.iter().all(|&value| value == 0.0)
+        {
+            return third_order_derivatives::contract_finite(
+                structure,
+                basis,
+                self.second_order.shell_hardness(),
+                coordination_numbers,
+                weight,
+                out,
+            );
+        }
         let build = || {
             ThirdOrderDerivatives::new(
                 structure,
@@ -654,15 +673,6 @@ impl Expansion {
         } else {
             local = build();
             &local
-        };
-        let weight = |s: usize, t: usize| {
-            let (qs, qt) = (charges[s], charges[t]);
-            let charge_product = if let Some(dq) = &response {
-                2.0 * qs * dq[s] * qt + qs * qs * dq[t]
-            } else {
-                qs * qs * qt
-            };
-            self.third_order.shell_hubbard_derivatives[s] * charge_product / 3.0
         };
         derivatives.contract(structure, basis, coordination_numbers, weight, out)
     }
@@ -1164,54 +1174,66 @@ impl Expansion {
         )
     }
 
-    /// Variational fixed-charge derivative including CN response to lattice strain.
-    pub fn fixed_charge_explicit_gradient_with_cn_lattice_derivatives(
+    /// Molecular TB2 and TB1-offsite kernel derivatives from one fused sweep:
+    /// Cartesian/strain derivatives into `out` and the two `dE/dCN` adjoints
+    /// `(TB1 offsite, TB2)` through the CN dependence of the shell hardness.
+    fn finite_kernel_derivatives(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        fixed_shell_charges: &Array1<Real>,
+        out: &mut GxtbShellTbFixedChargeGradient,
+    ) -> Result<(Array1<Real>, Array1<Real>)> {
+        let charges = fixed_shell_charges
+            .as_slice()
+            .expect("owned shell charges are contiguous");
+        let reference = self.first_order.reference_shell_charge();
+        let reference = reference
+            .as_slice()
+            .ok_or_else(|| Error::InvalidInput("TB1 reference charges are not contiguous".into()))?;
+        let kernel = crate::coulomb::shell::finite_shell_kernel_derivatives(
+            self.second_order.effective_coulomb(),
+            structure,
+            basis,
+            charges,
+            reference,
+        )?;
+        out.second_order.assign(&kernel.quadratic_gradient);
+        out.second_order_sigma.assign(&kernel.quadratic_sigma);
+        out.first_order_offsite.assign(&kernel.reference_gradient);
+        out.first_order_offsite_sigma.assign(&kernel.reference_sigma);
+        let mut d_edcn_tb1_offsite = Array1::zeros(structure.natoms);
+        let mut d_edcn_tb2 = Array1::zeros(structure.natoms);
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
+                structure.elements[iat].atomic_number() as usize,
+                ish - basis.ish_at[iat],
+                coordination_numbers[iat],
+            )?;
+            d_edcn_tb1_offsite[iat] += kernel.reference_hardness[ish] * dui_dcn;
+            d_edcn_tb2[iat] += kernel.quadratic_hardness[ish] * dui_dcn;
+        }
+        Ok((d_edcn_tb1_offsite, d_edcn_tb2))
+    }
+
+    /// Periodic TB2 and TB1-offsite kernel derivatives from the cached Eq. 101
+    /// Ewald partition; returns `(TB1 offsite, TB2)` `dE/dCN` adjoints.
+    fn periodic_kernel_derivatives(
         &mut self,
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
-        coordination_number_derivatives: ArrayView3<'_, Real>,
-        coordination_number_lattice_derivatives: ArrayView3<'_, Real>,
-        atomic_charges: ArrayView1<'_, Real>,
-        shell_charges: ArrayView1<'_, Real>,
-    ) -> Result<GxtbShellTbFixedChargeGradient> {
-        validate_gxtb_shell_tb_inputs(
-            "fixed-charge gradient",
-            structure,
-            basis,
-            coordination_numbers,
-        )?;
-        validate_shell_tb_charge_inputs(
-            basis,
-            &shell_charges.to_owned(),
-            &atomic_charges.to_owned(),
-        )?;
-        if coordination_number_derivatives.dim() != (3, structure.natoms, structure.natoms) {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB shell-TB fixed-charge gradient CN derivative tensor needs shape (3, {}, {}), got {:?}",
-                structure.natoms,
-                structure.natoms,
-                coordination_number_derivatives.dim()
-            )));
-        }
-        if coordination_number_lattice_derivatives.dim() != (3, 3, structure.natoms) {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB shell-TB fixed-charge gradient CN lattice-derivative tensor needs shape (3, 3, {}), got {:?}",
-                structure.natoms,
-                coordination_number_lattice_derivatives.dim()
-            )));
-        }
-
+        fixed_shell_charges: &Array1<Real>,
+        out: &mut GxtbShellTbFixedChargeGradient,
+    ) -> Result<(Array1<Real>, Array1<Real>)> {
         self.ensure_second_order_cache(basis)?;
-        let mut out = GxtbShellTbFixedChargeGradient::new(structure.natoms);
-        let mut d_edcn_tb1_onsite = Array1::zeros(structure.natoms);
         let mut d_edcn_tb1_offsite = Array1::zeros(structure.natoms);
-
         // TB2 is evaluated through one variationally closed cache.  The
         // explicit coordinate derivative and the Hubbard/CN adjoint therefore
         // differentiate exactly the matrix used by energy and potential
         // construction, including its periodic Ewald partition.
-        let fixed_shell_charges = shell_charges.to_owned();
         let (tb2_gradient, tb2_sigma) = self
             .second_order_cache
             .as_mut()
@@ -1220,7 +1242,7 @@ impl Expansion {
                 &self.second_order,
                 structure,
                 basis,
-                &fixed_shell_charges,
+                fixed_shell_charges,
             )?;
         out.second_order.assign(&tb2_gradient);
         out.second_order_sigma.assign(&tb2_sigma);
@@ -1233,28 +1255,8 @@ impl Expansion {
                 structure,
                 basis,
                 coordination_numbers,
-                &fixed_shell_charges,
+                fixed_shell_charges,
             )?;
-
-        for iat in 0..structure.natoms {
-            let z = structure.elements[iat].atomic_number() as usize;
-            let switch = gxtb_tb1_discontinuity_switch(atomic_charges[iat]);
-            let start = basis.ish_at[iat];
-            for local_shell in 0..basis.nsh_at[iat] {
-                let ish = start + local_shell;
-                let dmu_dcn = gxtb_tb1_onsite_chemical_potential_cn_derivative(
-                    z,
-                    local_shell,
-                    coordination_numbers[iat],
-                )
-                .ok_or_else(|| {
-                    Error::InvalidInput(format!(
-                        "g-xTB TB1 missing CN derivative for atomic number {z} shell {local_shell}"
-                    ))
-                })?;
-                d_edcn_tb1_onsite[iat] += shell_charges[ish] * switch * dmu_dcn;
-            }
-        }
 
         // TB1 offsite differentiates the full Eq.101 lattice kernel. Only the
         // central onsite hardness is removed; it has no fixed-CN coordinate or
@@ -1269,7 +1271,7 @@ impl Expansion {
                 self.second_order.effective_coulomb(),
                 structure,
                 basis,
-                &fixed_shell_charges,
+                fixed_shell_charges,
                 &reference,
                 false,
             )?;
@@ -1322,7 +1324,90 @@ impl Expansion {
                     pair_weight * d_a_dgamma * harmonic_average_derivative_rhs(ui, uj) * duj_dcn;
             }
         }
+        Ok((d_edcn_tb1_offsite, d_edcn_tb2))
+    }
 
+    /// Variational fixed-charge derivative including CN response to lattice strain.
+    pub fn fixed_charge_explicit_gradient_with_cn_lattice_derivatives<'a>(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        coordination_number_derivatives: impl Into<tb_gxtb::coordination::CartesianDerivatives<'a>>,
+        coordination_number_lattice_derivatives: ArrayView3<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+    ) -> Result<GxtbShellTbFixedChargeGradient> {
+        validate_gxtb_shell_tb_inputs(
+            "fixed-charge gradient",
+            structure,
+            basis,
+            coordination_numbers,
+        )?;
+        validate_shell_tb_charge_inputs(
+            basis,
+            &shell_charges.to_owned(),
+            &atomic_charges.to_owned(),
+        )?;
+        let coordination_number_derivatives = coordination_number_derivatives.into();
+        if coordination_number_derivatives.dim() != (3, structure.natoms, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB shell-TB fixed-charge gradient CN derivative tensor needs shape (3, {}, {}), got {:?}",
+                structure.natoms,
+                structure.natoms,
+                coordination_number_derivatives.dim()
+            )));
+        }
+        if coordination_number_lattice_derivatives.dim() != (3, 3, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB shell-TB fixed-charge gradient CN lattice-derivative tensor needs shape (3, 3, {}), got {:?}",
+                structure.natoms,
+                coordination_number_lattice_derivatives.dim()
+            )));
+        }
+
+        let mut out = GxtbShellTbFixedChargeGradient::new(structure.natoms);
+        let mut d_edcn_tb1_onsite = Array1::zeros(structure.natoms);
+        let fixed_shell_charges = shell_charges.to_owned();
+        let (d_edcn_tb1_offsite, d_edcn_tb2) = if structure.periodic
+            == mctc::io::PeriodicBoundary::None
+        {
+            self.finite_kernel_derivatives(
+                structure,
+                basis,
+                coordination_numbers,
+                &fixed_shell_charges,
+                &mut out,
+            )?
+        } else {
+            self.periodic_kernel_derivatives(
+                structure,
+                basis,
+                coordination_numbers,
+                &fixed_shell_charges,
+                &mut out,
+            )?
+        };
+
+        for iat in 0..structure.natoms {
+            let z = structure.elements[iat].atomic_number() as usize;
+            let switch = gxtb_tb1_discontinuity_switch(atomic_charges[iat]);
+            let start = basis.ish_at[iat];
+            for local_shell in 0..basis.nsh_at[iat] {
+                let ish = start + local_shell;
+                let dmu_dcn = gxtb_tb1_onsite_chemical_potential_cn_derivative(
+                    z,
+                    local_shell,
+                    coordination_numbers[iat],
+                )
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB TB1 missing CN derivative for atomic number {z} shell {local_shell}"
+                    ))
+                })?;
+                d_edcn_tb1_onsite[iat] += shell_charges[ish] * switch * dmu_dcn;
+            }
+        }
         let d_edcn_tb3 = self.contract_third_order_derivatives(
             structure,
             basis,
@@ -3080,24 +3165,12 @@ fn add_shell_tb_gradient_pair(
     }
 }
 
-fn chain_shell_tb_cn_gradient(
+fn chain_shell_tb_cn_gradient<'a>(
     gradient: &mut Array2<Real>,
     d_edcn: &Array1<Real>,
-    coordination_number_derivatives: ArrayView3<'_, Real>,
+    coordination_number_derivatives: impl Into<tb_gxtb::coordination::CartesianDerivatives<'a>>,
 ) {
-    let nat = gradient.nrows();
-    for moved in 0..nat {
-        for source in 0..d_edcn.len().min(nat) {
-            let weight = d_edcn[source];
-            if weight == 0.0 {
-                continue;
-            }
-            for dir in 0..3 {
-                gradient[[moved, dir]] +=
-                    weight * coordination_number_derivatives[[dir, moved, source]];
-            }
-        }
-    }
+    coordination_number_derivatives.into().add_gradient(d_edcn.as_slice().expect("contiguous TB adjoint"), gradient);
 }
 
 fn chain_shell_tb_cn_sigma(
@@ -3303,6 +3376,9 @@ fn validate_gxtb_tb3_static_inputs(
     Ok(())
 }
 
+/// Shell-pair translation sums (a `powf` each) per worker.
+const TAU_SUMS_PER_WORKER: usize = 2_048;
+
 fn build_gxtb_tb3_tau_matrix(
     structure: &Structure,
     basis: &BasisSet,
@@ -3311,18 +3387,20 @@ fn build_gxtb_tb3_tau_matrix(
 ) -> Result<Array2<Real>> {
     validate_gxtb_tb3_static_inputs(structure, basis, shell_hardness, translations)?;
     let mut tau_matrix = Array2::zeros((basis.nsh, basis.nsh));
-    for ish in 0..basis.nsh {
+    // Every entry is its own translation sum, so fixed row chunks give the
+    // same bits for every worker count.
+    crate::parallel::fill_rows::<Error>(&mut tau_matrix, TAU_SUMS_PER_WORKER, |ish, row| {
         let iat = basis.sh2at[ish];
         let ilocal = ish - basis.ish_at[iat];
         let ui = shell_hardness[[ilocal, iat]];
-        for jsh in 0..basis.nsh {
+        for (jsh, value) in row.iter_mut().enumerate() {
             let jat = basis.sh2at[jsh];
             let jlocal = jsh - basis.ish_at[jat];
             let uj = shell_hardness[[jlocal, jat]];
-            tau_matrix[[ish, jsh]] =
-                gxtb_tb3_periodic_tau_sum(structure, iat, jat, ui, uj, translations);
+            *value = gxtb_tb3_periodic_tau_sum(structure, iat, jat, ui, uj, translations);
         }
-    }
+        Ok(())
+    })?;
     Ok(tau_matrix)
 }
 
@@ -3678,6 +3756,51 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap()
+    }
+
+    /// The fused molecular TB1/TB2 kernel sweep must reproduce the cached
+    /// Eq. 101 derivative owners (the periodic route) on a finite structure.
+    #[test]
+    fn finite_kernel_sweep_matches_cached_kernel_derivatives() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen, Element::Carbon],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.8, 0.2, 0.1),
+                Point3::new(-0.5, 1.7, -0.2),
+                Point3::new(2.9, -2.1, 0.8),
+            ],
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let cn = [1.7, 0.9, 0.95, 2.1];
+        let mut runtime = Expansion::from_gxtb_tables(&structure, &basis, &cn).unwrap();
+        let charges = Array1::from_shape_fn(basis.nsh, |s| 0.3 * (1.3 * s as Real + 0.4).sin());
+        let mut fused = GxtbShellTbFixedChargeGradient::new(structure.natoms);
+        let (tb1_fused, tb2_fused) = runtime
+            .finite_kernel_derivatives(&structure, &basis, &cn, &charges, &mut fused)
+            .unwrap();
+        let mut cached = GxtbShellTbFixedChargeGradient::new(structure.natoms);
+        let (tb1_cached, tb2_cached) = runtime
+            .periodic_kernel_derivatives(&structure, &basis, &cn, &charges, &mut cached)
+            .unwrap();
+        let assert_close = |label: &str, lhs: &[Real], rhs: &[Real]| {
+            let scale = rhs.iter().fold(0.0 as Real, |acc, value| acc.max(value.abs()));
+            assert!(scale > 1.0e-6, "{label} reference vanishes");
+            for (a, b) in lhs.iter().zip(rhs) {
+                assert!((a - b).abs() <= 1.0e-13 * scale, "{label}: {a} vs {b}");
+            }
+        };
+        assert_close("TB1 dE/dCN", tb1_fused.as_slice().unwrap(), tb1_cached.as_slice().unwrap());
+        assert_close("TB2 dE/dCN", tb2_fused.as_slice().unwrap(), tb2_cached.as_slice().unwrap());
+        for (label, lhs, rhs) in [
+            ("TB2 gradient", &fused.second_order, &cached.second_order),
+            ("TB2 sigma", &fused.second_order_sigma, &cached.second_order_sigma),
+            ("TB1 gradient", &fused.first_order_offsite, &cached.first_order_offsite),
+            ("TB1 sigma", &fused.first_order_offsite_sigma, &cached.first_order_offsite_sigma),
+        ] {
+            assert_close(label, lhs.as_slice().unwrap(), rhs.as_slice().unwrap());
+        }
     }
 
     /// The retained SI Eq. 86 offsite potential must equal a fresh contraction.

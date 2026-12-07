@@ -11,7 +11,7 @@ fn initialized_primary() -> GxtbCpuRootSearch {
         max_iter:250,..ScfOptions::default()};
     // Fixed finite-domain fixture; 2 Rc = 6 bohr is below the 6.4-bohr cell.
     let method = Gxtb::default().with_gamma_exchange_truncation(2.0, 3.0).unwrap();
-    let mut search = GxtbCpuRootSearch::new_coherent(method, structure, options).unwrap();
+    let mut search = GxtbCpuRootSearch::new(method, structure, options).unwrap();
     assert!(search.solve_primary().unwrap().convergence.converged);
     // Inject the failure boundary after populations have been initialized.
     // The failure itself is synthetic; the recovery and certificate are real.

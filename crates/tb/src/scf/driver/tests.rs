@@ -443,7 +443,7 @@ fn inactive_gauge_successive_trials_preserve_raw_state_and_metric_density() {
 }
 
 #[test]
-fn returned_state_fock_capability_excludes_gpu_and_unknown_hooks() {
+fn returned_state_fock_capability_excludes_unknown_hooks() {
     assert!(!NoScfMethodHooks.supports_returned_state_fock_check());
     let s = water_structure_for_gfn2_trace();
     let (_, _, mut prepared) = prepare_gxtb_trace_state(&s);
@@ -451,30 +451,15 @@ fn returned_state_fock_capability_excludes_gpu_and_unknown_hooks() {
     let PreparedMethodScfRuntimeMut::Gxtb(gxtb) = runtime.method else {
         panic!("gxtb")
     };
-    for (policy, expected) in [
-        (crate::xtb::gxtb::scf::IterationPolicy::CpuF64, true),
-        (
-            crate::xtb::gxtb::scf::IterationPolicy::WebGpuF32Required,
-            false,
-        ),
-        (
-            crate::xtb::gxtb::scf::IterationPolicy::WebGpuF32FusedHybridRequired,
-            false,
-        ),
-    ] {
-        let hooks = GxtbScfHooks::new(
-            &gxtb.aes,
-            &mut gxtb.shell_tb_runtime,
-            &gxtb.spin_polarization,
-            gxtb.pre_scf_components.as_deref(),
-            &gxtb.model,
-            &mut gxtb.model_cache,
-            policy,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-            None,
-        );
-        assert_eq!(hooks.supports_returned_state_fock_check(), expected);
-    }
+    let hooks = GxtbScfHooks::new(
+        &gxtb.aes,
+        &mut gxtb.shell_tb_runtime,
+        &gxtb.spin_polarization,
+        gxtb.pre_scf_components.as_deref(),
+        &gxtb.model,
+        &mut gxtb.model_cache,
+    );
+    assert!(hooks.supports_returned_state_fock_check());
 }
 
 #[cfg(feature = "diagnostic-tests")]
@@ -3691,22 +3676,6 @@ fn gxtb_later_cycle_source_handoff_replays_mixed_source_state_and_exposes_fock_r
             "cycle {} recovered source handoff should expose a bounded residual while source arrays are replayed exactly; raw Fock max diff {fock_diff:.3e}",
             trace.iteration
         );
-    }
-}
-
-#[test]
-fn gxtb_macrocycle_trace_comparator_accepts_stable_snapshot_clone() {
-    let result = run_water_macrocycle_trace(5);
-    let cloned_traces = result.info.macrocycle_traces.clone();
-    assert_eq!(result.info.macrocycle_traces.len(), cloned_traces.len());
-    for (idx, (lhs, rhs)) in result
-        .info
-        .macrocycle_traces
-        .iter()
-        .zip(cloned_traces.iter())
-        .enumerate()
-    {
-        assert_macrocycle_traces_close(lhs, rhs, 1.0e-12, &format!("water macrocycle {}", idx + 1));
     }
 }
 

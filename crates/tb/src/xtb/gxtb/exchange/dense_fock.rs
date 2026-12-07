@@ -1,4 +1,5 @@
 use super::*;
+use super::kernel::dense_fock::KfockGradientProducts;
 use crate::xtb::gxtb;
 use crate::xtb::qvszp::MetricProductSupport;
 
@@ -405,6 +406,67 @@ pub struct Fock {
     /// GPU-owned full-Fock execution returns the matching exchange energy and
     /// final shell-response source before the next-cycle Fock is consumed.
     exchange_generation_result: Option<GxtbExchangeGenerationResult>,
+    /// Products of the latest molecular energy evaluation that the nuclear
+    /// gradient of the same density consumes. They outlive the SCF run and
+    /// are used only when the gradient input matches their key.
+    gradient_products: Option<Arc<GxtbRetainedGradientProducts>>,
+}
+
+#[derive(Debug)]
+struct GxtbRetainedGradientProducts {
+    key: GxtbGradientProductKey,
+    spins: Vec<(Arc<GxtbExactAoBlocks>, KfockGradientProducts)>,
+}
+
+/// The density state whose products are retained: the SCF driver's
+/// generation label (issued only while it owns an unchanged wavefunction), the
+/// density storage it labelled, and the exact geometry and shell charges.
+/// Comparing it costs O(atoms + shells); no matrix is hashed.
+#[derive(Debug)]
+struct GxtbGradientProductKey {
+    generation: DenseFockStateGeneration,
+    densities: Vec<(usize, usize)>,
+    nao: usize,
+    positions: Vec<[u64; 3]>,
+    shell_charges: Option<Vec<u64>>,
+}
+
+impl GxtbGradientProductKey {
+    fn new(input: DenseFockInput<'_>, generation: DenseFockStateGeneration) -> Self {
+        Self {
+            generation,
+            densities: Self::density_storage(input),
+            nao: input.basis.nao,
+            positions: Self::positions(input),
+            shell_charges: Self::shell_charges(input),
+        }
+    }
+
+    /// Whether `input` reads the same labelled density storage at the same
+    /// geometry and shell charges.
+    fn matches(&self, input: DenseFockInput<'_>) -> bool {
+        self.nao == input.basis.nao
+            && self.densities == Self::density_storage(input)
+            && self.positions == Self::positions(input)
+            && self.shell_charges == Self::shell_charges(input)
+    }
+
+    fn density_storage(input: DenseFockInput<'_>) -> Vec<(usize, usize)> {
+        input.density.iter().take(input.nspin)
+            .map(|density| (density.as_ptr() as usize, density.len()))
+            .collect()
+    }
+
+    fn positions(input: DenseFockInput<'_>) -> Vec<[u64; 3]> {
+        input.structure.positions.iter()
+            .map(|position| std::array::from_fn(|axis| position[axis].to_bits()))
+            .collect()
+    }
+
+    fn shell_charges(input: DenseFockInput<'_>) -> Option<Vec<u64>> {
+        input.charge_shell_charges
+            .map(|charges| charges.iter().map(|charge| charge.to_bits()).collect())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -514,6 +576,7 @@ impl Fock {
             last_shell_potential_handoff: None,
             next_fock_cache: None,
             exchange_generation_result: None,
+            gradient_products: None,
         })
     }
 
@@ -528,6 +591,42 @@ impl Fock {
         self.term_weights.mfx == 0.0
             && self.term_weights.ofx == 0.0
             && self.term_weights.combined_exchange == 1.0
+    }
+
+    /// Return the previous energy state's cache and gradient products to the
+    /// KFOCK matrix pool.
+    fn recycle_previous_state(&mut self) {
+        let cache = self.next_fock_cache.take();
+        let products = self.gradient_products.take().and_then(|products| Arc::try_unwrap(products).ok());
+        let Some(kfock) = self.kfock_mut() else { return };
+        let pool = &kfock.matrix_pool;
+        for matrix in cache.into_iter().flat_map(|cache| cache.ao_caches) {
+            pool.recycle(matrix);
+        }
+        for (_, products) in products.into_iter().flat_map(|products| products.spins) {
+            pool.recycle(products.density_overlap);
+            pool.recycle(products.half_overlap_density_overlap);
+            pool.recycle(products.first_product);
+        }
+    }
+
+    /// The products of the latest labelled energy state, when `input` reads it.
+    /// They are released either way: one gradient consumes them.
+    fn take_retained_gradient_products(
+        &mut self,
+        input: DenseFockInput<'_>,
+    ) -> Option<Arc<GxtbRetainedGradientProducts>> {
+        self.gradient_products.take().filter(|retained| {
+            retained.spins.len() == input.nspin && retained.key.matches(input)
+        })
+    }
+
+    #[cfg(all(test, feature = "gxtb-audit"))]
+    pub(crate) fn takes_retained_gradient_products_for_test(
+        &mut self,
+        input: DenseFockInput<'_>,
+    ) -> bool {
+        self.take_retained_gradient_products(input).is_some()
     }
 
     #[cfg(all(test, feature = "gxtb-audit"))]
@@ -613,6 +712,7 @@ impl Fock {
             last_shell_potential_handoff: None,
             next_fock_cache: None,
             exchange_generation_result: None,
+            gradient_products: None,
         })
     }
 
@@ -655,21 +755,6 @@ impl Fock {
             GxtbExchangeStorage::Diagnostic { kfock, .. } => kfock.as_mut(),
             GxtbExchangeStorage::Combined { kfock } => Some(kfock),
         }
-    }
-
-    #[cfg(feature = "webgpu")]
-    pub(crate) fn prepare_direct_webgpu_coefficients_f32_into(
-        &mut self,
-        input: DenseFockInput<'_>,
-        output: &mut GxtbKfockDirectPreparedF32,
-    ) -> Result<()> {
-        self.kfock_mut()
-            .ok_or_else(|| {
-                Error::InvalidInput(
-                    "direct WebGPU KFOCK coefficients require an active KFOCK owner".to_string(),
-                )
-            })?
-            .prepare_direct_webgpu_coefficients_f32_into(input, output)
     }
 
     #[cfg(feature = "webgpu")]
@@ -1119,31 +1204,57 @@ impl Fock {
             nspin,
             charge_shell_charges,
         };
+        let collect_timing =
+            diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
+        let total_started = collect_timing.then(crate::time::Instant::now);
+        let stage_started = collect_timing.then(crate::time::Instant::now);
+        // The SCF energy evaluation of this exact density already formed
+        // every product below; rebuild them only for any other input.
+        let retained = self.take_retained_gradient_products(input);
         let kfock = self.kfock_mut().ok_or_else(|| {
             Error::InvalidInput(
                 "released get_kgrad runtime derivative is missing recovered KFOCK state"
                     .to_string(),
             )
         })?;
-        let collect_timing =
-            diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
-        let total_started = collect_timing.then(crate::time::Instant::now);
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
         kfock.validate_input(input, None)?;
         let gamma_exchange_truncation = kfock.gamma_exchange_truncation;
-        let stage_started = collect_timing.then(crate::time::Instant::now);
-        let prepared_density_evaluations = kfock_gradient_intermediates_for_input(kfock, input)?;
+        let rebuilt = match retained {
+            Some(_) => Vec::new(),
+            None => kfock_gradient_intermediates_for_input(kfock, input)?,
+        };
+        let rebuilt_first = rebuilt
+            .iter()
+            .map(|spin| spin.first_product(overlap.view()))
+            .collect::<Result<Vec<_>>>()?;
+        let (prepared_density_evaluations, first_products): (Vec<_>, Vec<_>) = match &retained {
+            Some(retained) => retained
+                .spins
+                .iter()
+                .map(|(blocks, products)| {
+                    (KfockSpinProducts::retained(blocks, products), products.first_product.view())
+                })
+                .unzip(),
+            None => rebuilt
+                .iter()
+                .zip(&rebuilt_first)
+                .map(|(spin, first)| (spin.products(), first.view()))
+                .unzip(),
+        };
         if let Some(started) = stage_started {
             eprintln!(
-                "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=runtime.prepare total_ms={:.3}",
+                "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=runtime.prepare reused={} total_ms={:.3}",
+                retained.is_some(),
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
         let stage_started = collect_timing.then(crate::time::Instant::now);
-        let mut overlap_handoff_adjoint = kfock_overlap_handoff_adjoint_for_compact_input(
+        let mut overlap_handoff_adjoint = kfock_overlap_handoff_adjoint(
             input,
             self.term_weights.combined_exchange,
             &prepared_density_evaluations,
+            &first_products,
         )?;
         if let Some(local) = &self.local_response {
             local.add_overlap_adjoint(overlap, &density[..nspin], &mut overlap_handoff_adjoint, -1.0)?;
@@ -1157,7 +1268,7 @@ impl Fock {
         let stage_started = collect_timing.then(crate::time::Instant::now);
         let (explicit_mulliken_bocorr_gradient, explicit_mulliken_bocorr_sigma) =
             if matches!(structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
-                kfock_explicit_adjoint_gradient_sigma_for_compact_input(
+                kfock_explicit_adjoint_gradient_sigma(
                     input,
                     self.term_weights.combined_exchange,
                     &prepared_density_evaluations,
@@ -3036,7 +3147,6 @@ fn kfock_density_evaluations_for_input(
 struct GxtbKfockGradientIntermediates {
     exact_blocks: Arc<GxtbExactAoBlocks>,
     density_overlap: Array2<Real>,
-    overlap_density_owned: Option<Array2<Real>>,
     half_overlap_density_overlap: Array2<Real>,
     overlap_density_hadamard_source: Array2<Real>,
     density_hadamard_source: Array2<Real>,
@@ -3046,9 +3156,52 @@ struct GxtbKfockGradientIntermediates {
 
 impl GxtbKfockGradientIntermediates {
     fn overlap_density(&self) -> ArrayView2<'_, Real> {
-        self.overlap_density_owned
-            .as_ref()
-            .map_or_else(|| self.density_overlap.t(), |matrix| matrix.view())
+        self.density_overlap.t()
+    }
+
+    fn products(&self) -> KfockSpinProducts<'_> {
+        KfockSpinProducts {
+            exact_blocks: &self.exact_blocks,
+            density_overlap: self.density_overlap.view(),
+            half_overlap_density_overlap: self.half_overlap_density_overlap.view(),
+            onsite_fx_density_column: self.onsite_fx_density_column.view(),
+            onsite_fx_density_overlap_diagonal: self.onsite_fx_density_overlap_diagonal.view(),
+        }
+    }
+
+    /// The cluster-1 source plus `S*X`, the first handoff destination.
+    fn first_product(&self, overlap: ArrayView2<'_, Real>) -> Result<Array2<Real>> {
+        let mut first = self.overlap_density_hadamard_source.clone();
+        self.exact_blocks.add_scaled_product(
+            &mut first,
+            overlap,
+            self.density_hadamard_source.view(),
+            1.0,
+        )?;
+        Ok(first)
+    }
+}
+
+/// Final-density products of one spin channel that the exchange nuclear
+/// gradient contracts, borrowed from the SCF energy evaluation or from a
+/// gradient-side rebuild.
+struct KfockSpinProducts<'a> {
+    exact_blocks: &'a GxtbExactAoBlocks,
+    density_overlap: ArrayView2<'a, Real>,
+    half_overlap_density_overlap: ArrayView2<'a, Real>,
+    onsite_fx_density_column: ArrayView1<'a, Real>,
+    onsite_fx_density_overlap_diagonal: ArrayView1<'a, Real>,
+}
+
+impl<'a> KfockSpinProducts<'a> {
+    fn retained(exact_blocks: &'a GxtbExactAoBlocks, products: &'a KfockGradientProducts) -> Self {
+        Self {
+            exact_blocks,
+            density_overlap: products.density_overlap.view(),
+            half_overlap_density_overlap: products.half_overlap_density_overlap.view(),
+            onsite_fx_density_column: products.onsite_fx_density_column.view(),
+            onsite_fx_density_overlap_diagonal: products.onsite_fx_density_overlap_diagonal.view(),
+        }
     }
 }
 
@@ -3103,22 +3256,17 @@ fn kfock_gradient_intermediates_for_input(
     let eval_channel = |density: ArrayView2<'_, Real>,
                         exact_blocks: Arc<GxtbExactAoBlocks>|
      -> Result<GxtbKfockGradientIntermediates> {
-        let reuse_symmetric_reverse = exact_blocks
-            .can_reuse_symmetric_reverse_product(density.view(), input.overlap.view())?;
+        debug_assert!(
+            matches!(
+                exact_blocks.can_reuse_symmetric_reverse_product(density.view(), input.overlap.view()),
+                Ok(true)
+            ),
+            "g-xTB exchange gradient requires symmetric density and overlap"
+        );
         let density_overlap = exact_blocks.product(density.view(), input.overlap.view())?;
-        let overlap_density_owned = if reuse_symmetric_reverse {
-            None
-        } else {
-            Some(exact_blocks.product(input.overlap.view(), density.view())?)
-        };
-        let overlap_density = overlap_density_owned
-            .as_ref()
-            .map_or_else(|| density_overlap.t(), |matrix| matrix.view());
-        let half_overlap_density_overlap = if reuse_symmetric_reverse {
-            exact_blocks.symmetric_product(overlap_density, input.overlap.view())?
-        } else {
-            exact_blocks.product(overlap_density, input.overlap.view())?
-        } * 0.5;
+        let overlap_density = density_overlap.t();
+        let half_overlap_density_overlap =
+            exact_blocks.symmetric_product(overlap_density, input.overlap.view())? * 0.5;
 
         let onsite_fx_density_column = kfock_onsite_overlap_column(
             input.basis,
@@ -3142,6 +3290,7 @@ fn kfock_gradient_intermediates_for_input(
                 rotational_shell_scales.view(),
                 input.structure.periodic,
                 &exact_blocks,
+                &kfock.matrix_pool,
             )?;
         let density_hadamard_source = if matches!(input.structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
             gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks(
@@ -3163,7 +3312,6 @@ fn kfock_gradient_intermediates_for_input(
         Ok(GxtbKfockGradientIntermediates {
             exact_blocks,
             density_overlap,
-            overlap_density_owned,
             half_overlap_density_overlap,
             overlap_density_hadamard_source,
             density_hadamard_source,
@@ -3203,27 +3351,109 @@ fn kfock_lower_overlap_handoff(
     onsite_fx_density_overlap_diagonal: ArrayView1<'_, Real>,
     scale: Real,
 ) -> Result<Array2<Real>> {
-    let mut destination = Array2::zeros(density.dim());
-    blocks.scaled_column_daxpy(
-        &mut destination,
-        density,
-        onsite_fx_density_overlap_diagonal,
-        0.5,
-    )?;
-    blocks.scaled_column_daxpy(
-        &mut destination,
-        density_overlap,
-        onsite_fx_density_column,
-        0.5,
-    )?;
-    destination += &blocks.product(density, first_destination)?;
-    Ok((&destination + &destination.t()) * scale)
+    let nao = blocks.nao;
+    if density.dim() != (nao, nao)
+        || density_overlap.dim() != (nao, nao)
+        || onsite_fx_density_column.len() != nao
+        || onsite_fx_density_overlap_diagonal.len() != nao
+        || onsite_fx_density_column
+            .iter()
+            .chain(onsite_fx_density_overlap_diagonal.iter())
+            .any(|value| !value.is_finite())
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB KFOCK overlap handoff needs ({nao},{nao}) matrices and {nao} finite onsite scales"
+        )));
+    }
+    // Two 0.5-scaled column DAXPY seeds on the exact blocks, then P*X.
+    let mut destination = Array2::<Real>::zeros((nao, nao));
+    let d = density.as_standard_layout();
+    let ds = density_overlap.as_standard_layout();
+    let (d, ds) = (contiguous(&d), contiguous(&ds));
+    let (a, b) = (onsite_fx_density_overlap_diagonal, onsite_fx_density_column);
+    let workers = kfock_row_pass_workers(nao);
+    for indices in &blocks.blocks {
+        let views = split_ao_rows(destination.view_mut(), KFOCK_ROW_CHUNKS);
+        crate::parallel::map_dynamic(views, workers, |chunk, mut rows| {
+            let span = crate::parallel::chunk_range(nao, KFOCK_ROW_CHUNKS, chunk);
+            let rows = rows.as_slice_mut().expect("row chunk of a standard matrix");
+            for &row in rows_in_span(indices, &span) {
+                let target = &mut rows[(row - span.start) * nao..][..nao];
+                for &col in indices {
+                    target[col] =
+                        0.5 * a[col] * d[row * nao + col] + 0.5 * b[col] * ds[row * nao + col];
+                }
+            }
+        });
+    }
+    blocks.add_scaled_product(&mut destination, density, first_destination, 1.0)?;
+    Ok(scaled_symmetric_part(&destination, scale))
 }
 
-fn kfock_overlap_handoff_adjoint_for_compact_input(
+/// `(m + m^T) * scale` in one row-chunked pass.
+fn scaled_symmetric_part(matrix: &Array2<Real>, scale: Real) -> Array2<Real> {
+    let n = matrix.nrows();
+    let source = matrix.as_standard_layout();
+    let source = contiguous(&source);
+    let mut out = Array2::<Real>::zeros((n, n));
+    let views = split_ao_rows(out.view_mut(), KFOCK_ROW_CHUNKS);
+    crate::parallel::map_dynamic(views, kfock_row_pass_workers(n), |chunk, mut rows| {
+        let span = crate::parallel::chunk_range(n, KFOCK_ROW_CHUNKS, chunk);
+        let rows = rows.as_slice_mut().expect("row chunk of a standard matrix");
+        for row in span.clone() {
+            let target = &mut rows[(row - span.start) * n..][..n];
+            for col in 0..n {
+                target[col] = (source[row * n + col] + source[col * n + row]) * scale;
+            }
+        }
+    });
+    out
+}
+
+/// Fixed AO row chunks of the exchange-gradient element passes. Every element
+/// is written by one chunk, so the passes give the same bits for any
+/// `TB_THREADS`.
+const KFOCK_ROW_CHUNKS: usize = 128;
+/// Matrix elements (a few ns each) per worker of an element pass.
+const KFOCK_ELEMENTS_PER_WORKER: usize = 65_536;
+
+fn kfock_row_pass_workers(nao: usize) -> usize {
+    crate::parallel::thread_count(
+        nao.min(KFOCK_ROW_CHUNKS),
+        nao * nao,
+        KFOCK_ELEMENTS_PER_WORKER,
+    )
+}
+
+fn contiguous<'a>(matrix: &'a ndarray::CowArray<'_, Real, ndarray::Ix2>) -> &'a [Real] {
+    matrix.as_slice().expect("standard-layout matrix is contiguous")
+}
+
+/// Split the rows of `matrix` into the fixed chunks `chunk_range(n, chunks, c)`.
+fn split_ao_rows(mut matrix: ArrayViewMut2<'_, Real>, chunks: usize) -> Vec<ArrayViewMut2<'_, Real>> {
+    let n = matrix.nrows();
+    let mut views = Vec::with_capacity(chunks);
+    for chunk in 0..chunks {
+        let (head, tail) = matrix.split_at(ndarray::Axis(0), crate::parallel::chunk_range(n, chunks, chunk).len());
+        views.push(head);
+        matrix = tail;
+    }
+    views
+}
+
+/// The ascending exact-block indices inside `span`.
+fn rows_in_span<'a>(indices: &'a [usize], span: &std::ops::Range<usize>) -> &'a [usize] {
+    &indices[indices.partition_point(|&index| index < span.start)
+        ..indices.partition_point(|&index| index < span.end)]
+}
+
+/// AO overlap adjoint of the released handoff. `first_products[spin]` is the
+/// cluster-1 source plus `S*X` of that spin.
+fn kfock_overlap_handoff_adjoint(
     input: DenseFockInput<'_>,
     scale: Real,
-    prepared_density_evaluations: &[GxtbKfockGradientIntermediates],
+    spins: &[KfockSpinProducts<'_>],
+    first_products: &[ArrayView2<'_, Real>],
 ) -> Result<Array2<Real>> {
     let nao = input.basis.nao();
     if scale == 0.0 {
@@ -3238,42 +3468,29 @@ fn kfock_overlap_handoff_adjoint_for_compact_input(
                 input.nspin
             ))
         })?;
-        let density_evaluation = prepared_density_evaluations.get(spin).ok_or_else(|| {
+        let (products, first) = spins.get(spin).zip(first_products.get(spin)).ok_or_else(|| {
             Error::InvalidInput(format!(
                 "compact KFOCK gradient replay count {} is smaller than nspin {}",
-                prepared_density_evaluations.len(),
+                spins.len().min(first_products.len()),
                 input.nspin
             ))
         })?;
-        let mut first_dsymm_destination =
-            density_evaluation.overlap_density_hadamard_source.clone();
-        first_dsymm_destination += &density_evaluation.exact_blocks.product(
-            input.overlap.view(),
-            density_evaluation.density_hadamard_source.view(),
-        )?;
-
         kfock_lower_overlap_handoff(
-            &density_evaluation.exact_blocks,
+            products.exact_blocks,
             density.view(),
-            density_evaluation.density_overlap.view(),
-            first_dsymm_destination.view(),
-            density_evaluation.onsite_fx_density_column.view(),
-            density_evaluation.onsite_fx_density_overlap_diagonal.view(),
+            products.density_overlap,
+            first.view(),
+            products.onsite_fx_density_column,
+            products.onsite_fx_density_overlap_diagonal,
             0.25 * spin_scale * scale,
         )
     };
-    if input.nspin == 2 {
-        let (res0, res1) = crate::parallel::join_pair(|| eval_channel(0), || eval_channel(1));
-        let mut adjoint = res0?;
-        adjoint += &res1?;
-        Ok(adjoint)
-    } else {
-        let mut adjoint = Array2::<Real>::zeros((nao, nao));
-        for spin in 0..input.nspin {
-            adjoint += &eval_channel(spin)?;
-        }
-        Ok(adjoint)
+    // Spins run in order; each channel's element passes use the full team.
+    let mut adjoint = eval_channel(0)?;
+    for spin in 1..input.nspin {
+        adjoint += &eval_channel(spin)?;
     }
+    Ok(adjoint)
 }
 
 fn kfock_overlap_handoff_adjoint_for_input(
@@ -3430,14 +3647,20 @@ fn mfx_gamma_derivative_pair_contraction(
     }
     let high_shell_start = basis.ish_at[iat];
     let low_shell_start = basis.ish_at[jat];
-    let mut radial = Array2::<Real>::zeros((basis.nsh_at[iat], basis.nsh_at[jat]));
+    const MAX_ATOM_SHELLS: usize = 8;
+    if basis.nsh_at[iat] > MAX_ATOM_SHELLS || basis.nsh_at[jat] > MAX_ATOM_SHELLS {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB direct gamma contraction supports up to {MAX_ATOM_SHELLS} shells per atom"
+        )));
+    }
+    let mut radial = [[0.0; MAX_ATOM_SHELLS]; MAX_ATOM_SHELLS];
     for local_high in 0..basis.nsh_at[iat] {
         let high_shell = high_shell_start + local_high;
         for local_low in 0..basis.nsh_at[jat] {
             let low_shell = low_shell_start + local_low;
             let effective_hardness =
                 parameters.effective_hardness(basis, high_shell, low_shell)?;
-            radial[[local_high, local_low]] =
+            radial[local_high][local_low] =
                 mfx_screened_gamma_radial_derivative_from_effective_hardness(
                     distance,
                     parameters.reference_distances[[iat, jat]],
@@ -3454,14 +3677,14 @@ fn mfx_gamma_derivative_pair_contraction(
         let local_low = basis.ao2sh[row] - low_shell_start;
         for col in high_range.0..high_range.1 {
             let local_high = basis.ao2sh[col] - high_shell_start;
-            contracted_radial += adjoint[[row, col]] * radial[[local_high, local_low]];
+            contracted_radial += adjoint[[row, col]] * radial[local_high][local_low];
         }
     }
     for row in high_range.0..high_range.1 {
         let local_high = basis.ao2sh[row] - high_shell_start;
         for col in low_range.0..low_range.1 {
             let local_low = basis.ao2sh[col] - low_shell_start;
-            contracted_radial += adjoint[[row, col]] * radial[[local_high, local_low]];
+            contracted_radial += adjoint[[row, col]] * radial[local_high][local_low];
         }
     }
     Ok(std::array::from_fn(|direction| {
@@ -3488,6 +3711,15 @@ fn kfock_explicit_source_adjoints_for_compact_input(
     scale: Real,
     prepared_density_evaluations: &[GxtbKfockGradientIntermediates],
 ) -> Result<GxtbKfockExplicitSourceAdjoints> {
+    let spins: Vec<_> = prepared_density_evaluations.iter().map(GxtbKfockGradientIntermediates::products).collect();
+    kfock_explicit_source_adjoints(input, scale, &spins)
+}
+
+fn kfock_explicit_source_adjoints(
+    input: DenseFockInput<'_>,
+    scale: Real,
+    prepared_density_evaluations: &[KfockSpinProducts<'_>],
+) -> Result<GxtbKfockExplicitSourceAdjoints> {
     let nao = input.basis.nao();
     let nat = input.structure.natoms;
     if prepared_density_evaluations.len() < input.nspin || input.density.len() < input.nspin {
@@ -3498,11 +3730,34 @@ fn kfock_explicit_source_adjoints_for_compact_input(
             input.density.len()
         )));
     }
+    let ao2at = input.basis.ao2at.get(..nao).ok_or_else(|| {
+        Error::InvalidInput("compact g-xTB explicit source adjoint basis has no AO atoms".into())
+    })?;
+    if ao2at.windows(2).any(|pair| pair[1] < pair[0]) || ao2at.iter().any(|&atom| atom >= nat) {
+        return Err(Error::InvalidInput(
+            "compact g-xTB explicit source adjoint needs AOs ordered by atom".into(),
+        ));
+    }
+    // Atom-aligned fixed AO row chunks: one chunk owns its gamma rows and the
+    // bond-order rows of its atoms, so each element keeps its serial order.
+    let mut atom_ao = vec![0usize; nat + 1];
+    for &atom in ao2at {
+        atom_ao[atom + 1] += 1;
+    }
+    for atom in 0..nat {
+        atom_ao[atom + 1] += atom_ao[atom];
+    }
+    let atom_work: Vec<usize> = (0..nat).map(|atom| (atom_ao[atom + 1] - atom_ao[atom]) * nao).collect();
+    let chunks = crate::parallel::balanced_ranges(&atom_work, KFOCK_ROW_CHUNKS);
+    let workers =
+        crate::parallel::thread_count(chunks.len(), nao * nao, KFOCK_ELEMENTS_PER_WORKER);
     let spin_scale = gxtb_get_kfock_spin_scale(input.nspin)?;
+    let loop_scale = -0.125 * spin_scale * scale;
+    let factor = 2.0 * loop_scale;
     let mut gamma = Array2::<Real>::zeros((nao, nao));
     let mut atom_bond_order_damping = Array2::<Real>::zeros((nat, nat));
 
-    let eval_adjoints = |spin: usize| -> Result<(Array2<Real>, Array2<Real>, Array2<Real>)> {
+    for spin in 0..input.nspin {
         let density = &input.density[spin];
         if density.dim() != (nao, nao) {
             return Err(Error::InvalidInput(format!(
@@ -3511,56 +3766,43 @@ fn kfock_explicit_source_adjoints_for_compact_input(
             )));
         }
         let density_evaluation = &prepared_density_evaluations[spin];
-        let loop_entry_adjoint = (density + &density.t()) * (-0.125 * spin_scale * scale);
-        let overlap_density_term_adjoint = density_evaluation
-            .exact_blocks
-            .product(loop_entry_adjoint.view(), input.overlap.t())?;
-        let left_product_source_adjoint = density_evaluation
-            .exact_blocks
-            .product(input.overlap.t(), loop_entry_adjoint.view())?;
-        let product_source_adjoint = density_evaluation
-            .exact_blocks
-            .product(left_product_source_adjoint.view(), input.overlap.t())?
-            * 0.5;
-        Ok((
-            loop_entry_adjoint,
-            overlap_density_term_adjoint,
-            product_source_adjoint,
-        ))
-    };
-
-    let accumulate = |spin: usize,
-                      loop_entry_adjoint: &Array2<Real>,
-                      overlap_density_term_adjoint: &Array2<Real>,
-                      product_source_adjoint: &Array2<Real>,
-                      gamma: &mut Array2<Real>,
-                      atom_bond_order_damping: &mut Array2<Real>|
-     -> Result<()> {
-        let density = &input.density[spin];
-        let density_evaluation = &prepared_density_evaluations[spin];
-        density_evaluation.exact_blocks.for_each_pair(|mu, nu| {
-            let overlap_density_term_weight = overlap_density_term_adjoint[[mu, nu]]
-                * density_evaluation.overlap_density()[[mu, nu]];
-            gamma[[mu, nu]] += loop_entry_adjoint[[mu, nu]]
-                * density_evaluation.half_overlap_density_overlap[[mu, nu]]
-                + overlap_density_term_weight
-                + product_source_adjoint[[mu, nu]] * density[[mu, nu]];
-            atom_bond_order_damping[[input.basis.ao2at[mu], input.basis.ao2at[nu]]] +=
-                -4.0 * overlap_density_term_weight;
-            Ok(())
-        })
-    };
-
-    if input.nspin == 2 {
-        let (res0, res1) = crate::parallel::join_pair(|| eval_adjoints(0), || eval_adjoints(1));
-        let (l0, o0, p0) = res0?;
-        let (l1, o1, p1) = res1?;
-        accumulate(0, &l0, &o0, &p0, &mut gamma, &mut atom_bond_order_damping)?;
-        accumulate(1, &l1, &o1, &p1, &mut gamma, &mut atom_bond_order_damping)?;
-    } else {
-        for spin in 0..input.nspin {
-            let (l, o, p) = eval_adjoints(spin)?;
-            accumulate(spin, &l, &o, &p, &mut gamma, &mut atom_bond_order_damping)?;
+        // L = (P + P^T) k. For symmetric P and S, L*S = 2k*(P*S) and
+        // 0.5*S*L*S = 2k*(0.5*S*P*S) are scaled copies of the forward products.
+        let d = density.as_standard_layout();
+        let ds = density_evaluation.density_overlap.as_standard_layout();
+        let sds = density_evaluation.half_overlap_density_overlap.as_standard_layout();
+        let (d, ds, sds) = (contiguous(&d), contiguous(&ds), contiguous(&sds));
+        for indices in &density_evaluation.exact_blocks.blocks {
+            let mut gamma_rest = gamma.view_mut();
+            let mut damping_rest = atom_bond_order_damping.view_mut();
+            let mut items = Vec::with_capacity(chunks.len());
+            for atoms in &chunks {
+                let rows = atom_ao[atoms.start]..atom_ao[atoms.end];
+                let (gamma_rows, rest) = gamma_rest.split_at(ndarray::Axis(0), rows.len());
+                gamma_rest = rest;
+                let (damping_rows, rest) = damping_rest.split_at(ndarray::Axis(0), atoms.len());
+                damping_rest = rest;
+                items.push((rows, atoms.start, gamma_rows, damping_rows));
+            }
+            crate::parallel::map_dynamic(items, workers, |_, (rows, atom0, mut gamma_rows, mut damping_rows)| {
+                let gamma_rows = gamma_rows.as_slice_mut().expect("row chunk of a standard matrix");
+                let damping_rows =
+                    damping_rows.as_slice_mut().expect("row chunk of a standard matrix");
+                for &mu in rows_in_span(indices, &rows) {
+                    let gamma_row = &mut gamma_rows[(mu - rows.start) * nao..][..nao];
+                    let damping_row = &mut damping_rows[(ao2at[mu] - atom0) * nat..][..nat];
+                    for &nu in indices {
+                        let (mn, nm) = (mu * nao + nu, nu * nao + mu);
+                        let overlap_density_term_adjoint = ds[mn] * factor;
+                        let product_source_adjoint = sds[mn] * factor;
+                        let overlap_density_term_weight = overlap_density_term_adjoint * ds[nm];
+                        gamma_row[nu] += (d[mn] + d[nm]) * loop_scale * sds[mn]
+                            + overlap_density_term_weight
+                            + product_source_adjoint * d[mn];
+                        damping_row[ao2at[nu]] += -4.0 * overlap_density_term_weight;
+                    }
+                }
+            });
         }
     }
 
@@ -3576,6 +3818,16 @@ fn kfock_explicit_adjoint_gradient_sigma_for_compact_input(
     prepared_density_evaluations: &[GxtbKfockGradientIntermediates],
     radii: Option<gxtb::GammaExchangeTruncation>,
 ) -> Result<(Array2<Real>, Array2<Real>)> {
+    let spins: Vec<_> = prepared_density_evaluations.iter().map(GxtbKfockGradientIntermediates::products).collect();
+    kfock_explicit_adjoint_gradient_sigma(input, scale, &spins, radii)
+}
+
+fn kfock_explicit_adjoint_gradient_sigma(
+    input: DenseFockInput<'_>,
+    scale: Real,
+    prepared_density_evaluations: &[KfockSpinProducts<'_>],
+    radii: Option<gxtb::GammaExchangeTruncation>,
+) -> Result<(Array2<Real>, Array2<Real>)> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
     let explicit_started = collect_timing.then(crate::time::Instant::now);
     if scale == 0.0 {
@@ -3589,11 +3841,7 @@ fn kfock_explicit_adjoint_gradient_sigma_for_compact_input(
             "g-xTB scalar-adjoint KFOCK gradients require finite or bulk geometry".into(),
         ));
     }
-    let explicit = kfock_explicit_source_adjoints_for_compact_input(
-        input,
-        scale,
-        prepared_density_evaluations,
-    )?;
+    let explicit = kfock_explicit_source_adjoints(input, scale, prepared_density_evaluations)?;
     if let Some(started) = explicit_started {
         eprintln!(
             "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=scalar.explicit_adjoints total_ms={:.3}",
@@ -3619,86 +3867,93 @@ fn kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
         return Ok((gradient, sigma));
     }
     let nat = input.structure.natoms;
-    let mut gradient = Array2::<Real>::zeros((nat, 3));
-    let mut sigma = Array2::<Real>::zeros((3, 3));
     let parameters = MolecularExchangeParameters::new(input)?;
-    let mut gamma_source_time = std::time::Duration::ZERO;
-    let mut bocorr_source_time = std::time::Duration::ZERO;
-    let mut contraction_time = std::time::Duration::ZERO;
-    for high in 1..nat {
-        for low in 0..high {
-            let vector = [
-                input.structure.positions[high][0] - input.structure.positions[low][0],
-                input.structure.positions[high][1] - input.structure.positions[low][1],
-                input.structure.positions[high][2] - input.structure.positions[low][2],
-            ];
-            let r2 = vector.iter().map(|value| value * value).sum::<Real>();
-            if r2 <= 1.0e-24 {
-                continue;
-            }
-            let distance = r2.sqrt();
-            let started = collect_timing.then(crate::time::Instant::now);
-            let gamma_derivatives = mfx_gamma_derivative_pair_contraction(
-                explicit.gamma.view(),
-                input.basis,
-                high,
-                low,
-                distance,
-                &vector,
-                &parameters,
-            )?;
-            if let Some(started) = started {
-                gamma_source_time += started.elapsed();
-            }
-            let started = collect_timing.then(crate::time::Instant::now);
-            let bocorr_derivatives = gxtb_bocorr_damping_derivative_pair_values_from_prepared(
-                nat,
-                high,
-                low,
-                distance,
-                &vector,
-                parameters.reference_distances.view(),
-                parameters.pair_strength.view(),
-                parameters.pair_radius.view(),
-            )?;
-            if let Some(started) = started {
-                bocorr_source_time += started.elapsed();
-            }
-
-            let started = collect_timing.then(crate::time::Instant::now);
-            for alpha in 0..3 {
-                let gamma_value = gamma_derivatives[alpha];
-                let bocorr_value = explicit.atom_bond_order_damping[[low, high]]
-                    * bocorr_derivatives[alpha]
-                    + explicit.atom_bond_order_damping[[high, low]] * bocorr_derivatives[alpha];
-                let value = gamma_value + bocorr_value;
-                gradient[[high, alpha]] += value;
-                gradient[[low, alpha]] -= value;
-                for beta in 0..3 {
-                    sigma[[alpha, beta]] += value * vector[beta];
+    let started = collect_timing.then(crate::time::Instant::now);
+    // Fixed chunks of `high` atoms, heaviest (largest `high`) first, each with
+    // private partials summed in chunk order: identical bits for every worker
+    // count.
+    let chunks = nat.min(KFOCK_PAIR_CHUNKS).max(1);
+    let workers = crate::parallel::thread_count(chunks, nat * nat / 2, KFOCK_PAIRS_PER_WORKER);
+    let parts = crate::parallel::map_chunks(chunks, workers, |chunk| -> Result<(Vec<[Real; 3]>, [Real; 9])> {
+        let mut gradient = vec![[0.0; 3]; nat];
+        let mut sigma = [0.0; 9];
+        for high in crate::parallel::chunk_range(nat, chunks, chunks - 1 - chunk) {
+            for low in 0..high {
+                let vector = [
+                    input.structure.positions[high][0] - input.structure.positions[low][0],
+                    input.structure.positions[high][1] - input.structure.positions[low][1],
+                    input.structure.positions[high][2] - input.structure.positions[low][2],
+                ];
+                let r2 = vector.iter().map(|value| value * value).sum::<Real>();
+                if r2 <= 1.0e-24 {
+                    continue;
+                }
+                let distance = r2.sqrt();
+                let gamma_derivatives = mfx_gamma_derivative_pair_contraction(
+                    explicit.gamma.view(),
+                    input.basis,
+                    high,
+                    low,
+                    distance,
+                    &vector,
+                    &parameters,
+                )?;
+                let bocorr_derivatives = gxtb_bocorr_damping_derivative_pair_values_from_prepared(
+                    nat,
+                    high,
+                    low,
+                    distance,
+                    &vector,
+                    parameters.reference_distances.view(),
+                    parameters.pair_strength.view(),
+                    parameters.pair_radius.view(),
+                )?;
+                for alpha in 0..3 {
+                    let gamma_value = gamma_derivatives[alpha];
+                    let bocorr_value = explicit.atom_bond_order_damping[[low, high]]
+                        * bocorr_derivatives[alpha]
+                        + explicit.atom_bond_order_damping[[high, low]] * bocorr_derivatives[alpha];
+                    let value = gamma_value + bocorr_value;
+                    gradient[high][alpha] += value;
+                    gradient[low][alpha] -= value;
+                    for beta in 0..3 {
+                        sigma[3 * alpha + beta] += value * vector[beta];
+                    }
                 }
             }
-            if let Some(started) = started {
-                contraction_time += started.elapsed();
+        }
+        Ok((gradient, sigma))
+    });
+    let mut gradient = Array2::<Real>::zeros((nat, 3));
+    let mut sigma = Array2::<Real>::zeros((3, 3));
+    for part in parts {
+        let (part_gradient, part_sigma) = part?;
+        for atom in 0..nat {
+            for alpha in 0..3 {
+                gradient[[atom, alpha]] += part_gradient[atom][alpha];
+            }
+        }
+        for alpha in 0..3 {
+            for beta in 0..3 {
+                sigma[[alpha, beta]] += part_sigma[3 * alpha + beta];
             }
         }
     }
 
-    if collect_timing {
-        for (name, duration) in [
-            ("scalar.gamma_sources", gamma_source_time),
-            ("scalar.bocorr_sources", bocorr_source_time),
-            ("scalar.contractions", contraction_time),
-        ] {
-            eprintln!(
-                "DBG_GXTB_EXCHANGE_DERIV_BUCKET name={name} total_ms={:.3}",
-                1.0e3 * duration.as_secs_f64()
-            );
-        }
+    if let Some(started) = started {
+        eprintln!(
+            "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=scalar.pairs workers={workers} total_ms={:.3}",
+            1.0e3 * started.elapsed().as_secs_f64()
+        );
     }
 
     Ok((gradient, sigma))
 }
+
+/// Fixed `high`-atom chunks of the explicit exchange pair derivative.
+const KFOCK_PAIR_CHUNKS: usize = 128;
+/// Atom pairs (one shell-pair radial block each) per worker.
+const KFOCK_PAIRS_PER_WORKER: usize = 2_000;
 
 fn kfock_hadamard_gradient_sigma_for_input_channel(
     kfock: &mut GxtbKfockDenseFock,
@@ -4293,6 +4548,62 @@ fn gxtb_exchange_cgto_for_shell(basis: &BasisSet, atom: usize, shell: usize) -> 
         })
 }
 
+/// `F += K - 0.5 S (v_mu + v_nu)` in one row-contiguous pass, with the same
+/// per-element operation order as a separate add followed by the lowering.
+/// Fixed row chunks run on the `TB_THREADS` cohort; every element is
+/// independent, so the result does not depend on the worker count.
+fn add_exchange_and_shell_lowering(
+    fock: &mut Array2<Real>,
+    exchange: &Array2<Real>,
+    overlap: &Array2<Real>,
+    ao_response: &[Real],
+) {
+    const ROWS_PER_CHUNK: usize = 16;
+    const MIN_ELEMENTS_PER_WORKER: usize = 1 << 17;
+    let n = ao_response.len();
+    let square = (n, n);
+    let lower_row = |f: &mut [Real], k: &[Real], s: &[Real], row_response: Real| {
+        for (((f, k), s), v) in f.iter_mut().zip(k).zip(s).zip(ao_response) {
+            let sum = *f + *k;
+            *f = sum - 0.5 * *s * (row_response + *v);
+        }
+    };
+    if fock.dim() == square && exchange.dim() == square && overlap.dim() == square {
+        if let (Some(k), Some(s)) = (exchange.as_slice(), overlap.as_slice()) {
+            if let Some(f) = fock.as_slice_mut() {
+                if n == 0 {
+                    return;
+                }
+                let chunks: Vec<(usize, &mut [Real])> =
+                    f.chunks_mut(ROWS_PER_CHUNK * n).enumerate().collect();
+                let workers =
+                    crate::parallel::thread_count(chunks.len(), n * n, MIN_ELEMENTS_PER_WORKER);
+                crate::parallel::map_dynamic(chunks, workers, |_, (chunk, rows)| {
+                    let first = chunk * ROWS_PER_CHUNK;
+                    for (local, f_row) in rows.chunks_mut(n).enumerate() {
+                        let row = first + local;
+                        let offset = row * n;
+                        lower_row(
+                            f_row,
+                            &k[offset..offset + n],
+                            &s[offset..offset + n],
+                            ao_response[row],
+                        );
+                    }
+                });
+                return;
+            }
+        }
+    }
+    for row in 0..n {
+        let row_response = ao_response[row];
+        for col in 0..n {
+            let sum = fock[[row, col]] + exchange[[row, col]];
+            fock[[row, col]] = sum - 0.5 * overlap[[row, col]] * (row_response + ao_response[col]);
+        }
+    }
+}
+
 fn gxtb_mfx_energy_for_input(
     mfx: &MullikenFock,
     input: DenseFockInput<'_>,
@@ -4323,6 +4634,7 @@ impl DenseFockContribution for Fock {
         }
         self.next_fock_cache = None;
         self.exchange_generation_result = None;
+        self.gradient_products = None;
     }
 
     fn preserves_exact_scf_blocks(&self) -> bool {
@@ -4344,6 +4656,10 @@ impl DenseFockContribution for Fock {
         fock: &mut [Array2<Real>],
         generation: Option<DenseFockStateGeneration>,
     ) -> Result<()> {
+        // A Fock build of any other state ends the labelled one.
+        if self.gradient_products.as_ref().is_some_and(|products| generation != Some(products.key.generation)) {
+            self.gradient_products = None;
+        }
         if self.uses_combined_exchange_topology() {
             if let Some(local) = &self.local_response {
                 let densities = input.density.get(..input.nspin).ok_or_else(||
@@ -4366,13 +4682,12 @@ impl DenseFockContribution for Fock {
                     "g-xTB released KFOCK source needs charge-channel shell charges".to_string(),
                 )
             })?;
-            let cache_hit = self
+            // The labelled build consumes its energy's cache; a build of any
+            // other state leaves it pending for its own generation.
+            let cached = self
                 .next_fock_cache
-                .as_ref()
-                .is_some_and(|cache| cache.matches(generation, input));
-            if !cache_hit {
-                self.next_fock_cache = None;
-            }
+                .take_if(|cache| cache.matches(generation, input));
+            let cache_hit = cached.is_some();
             let kfock = self.kfock_mut().ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB released KFOCK source is missing its runtime state".to_string(),
@@ -4394,19 +4709,15 @@ impl DenseFockContribution for Fock {
             let mut scalar_response = Array1::<Real>::zeros(input.basis.nsh);
             let mut scalar_elapsed = std::time::Duration::default();
             let fock_started = crate::time::Instant::now();
-            if cache_hit {
-                let cache = self
-                    .next_fock_cache
-                    .as_ref()
-                    .expect("verified next_fock_cache hit");
+            // Spin deltas are applied together with the shell lowering below,
+            // after every spin has contributed to the shell response.
+            let mut fresh_deltas = Vec::new();
+            if let Some(cache) = &cached {
                 let scalar_started = crate::time::Instant::now();
                 for response in &cache.scalar_responses {
                     scalar_response += response;
                 }
                 scalar_elapsed = scalar_started.elapsed();
-                for spin in 0..input.nspin {
-                    fock[spin] += &cache.ao_caches[spin];
-                }
             } else if input.nspin == 2 {
                 let blocks0 =
                     kfock.exact_blocks_for_density(input.density[0].view(), input.overlap.view())?;
@@ -4441,14 +4752,11 @@ impl DenseFockContribution for Fock {
                 let (delta1, response1) = res1?;
                 scalar_response += &response0;
                 scalar_response += &response1;
-                fock[0] += &delta0;
-                fock[1] += &delta1;
+                fresh_deltas.push(delta0);
+                fresh_deltas.push(delta1);
             } else {
-                // A cache miss previously evaluated the scalar replay first and
-                // then called `production_cache_for_density`, which internally
-                // rebuilt the same P*S, S*P and 0.5*S*P*S products to compute
-                // and discard another scalar response.  The combined owner
-                // returns both objects from one product set.
+                // One product set returns both the AO cache and the shell
+                // response for each spin.
                 for spin in 0..input.nspin {
                     let blocks = kfock.exact_blocks_for_density(
                         input.density[spin].view(),
@@ -4464,20 +4772,34 @@ impl DenseFockContribution for Fock {
                             Some(&blocks),
                         )?;
                     scalar_response += &response;
-                    fock[spin] += &delta;
+                    fresh_deltas.push(delta);
                 }
             }
             let fock_elapsed = fock_started.elapsed();
             let shell_lowering_started = crate::time::Instant::now();
+            let ao_response: Vec<Real> = input
+                .basis
+                .ao2sh
+                .iter()
+                .take(input.basis.nao())
+                .map(|&shell| scalar_response[shell])
+                .collect();
             for spin in 0..input.nspin {
-                for mu in 0..input.basis.nao() {
-                    let sh_mu = input.basis.ao2sh[mu];
-                    for nu in 0..input.basis.nao() {
-                        let sh_nu = input.basis.ao2sh[nu];
-                        fock[spin][[mu, nu]] -= 0.5
-                            * input.overlap[[mu, nu]]
-                            * (scalar_response[sh_mu] + scalar_response[sh_nu]);
-                    }
+                let delta = match &cached {
+                    Some(cache) => &cache.ao_caches[spin],
+                    None => &fresh_deltas[spin],
+                };
+                add_exchange_and_shell_lowering(
+                    &mut fock[spin],
+                    delta,
+                    input.overlap,
+                    &ao_response,
+                );
+            }
+            if let Some(kfock) = self.kfock_mut() {
+                let used = cached.into_iter().flat_map(|cache| cache.ao_caches);
+                for delta in fresh_deltas.into_iter().chain(used) {
+                    kfock.matrix_pool.recycle(delta);
                 }
             }
             let shell_lowering_elapsed = shell_lowering_started.elapsed();
@@ -4547,7 +4869,9 @@ impl DenseFockContribution for Fock {
                 Error::InvalidInput("local-response spin count exceeds density channels".into()))?)?,
             None => 0.0,
         };
-        self.next_fock_cache = None;
+        // A new energy state replaces the products and cache of the previous
+        // one; their matrices become this build's workspace.
+        self.recycle_previous_state();
         if let Some(external) = self
             .exchange_generation_result
             .take()
@@ -4576,68 +4900,46 @@ impl DenseFockContribution for Fock {
             })?;
             kfock.refresh_live_shell_charge_source_from_input(input, true)?;
             kfock.validate_input(input, None)?;
+            let blocks = (0..input.nspin)
+                .map(|spin| {
+                    kfock.exact_blocks_for_density(input.density[spin].view(), input.overlap.view())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let kfock_ref: &GxtbKfockDenseFock = &*kfock;
+            let evaluate = |spin: usize| -> Result<(Array2<Real>, Array1<Real>, Real, Option<KfockGradientProducts>)> {
+                let (cache, scalar_response, products) = kfock_ref.production_cache_with_gradient_products(
+                    input.structure,
+                    input.basis,
+                    input.overlap.view(),
+                    input.density[spin].view(),
+                    input.nspin,
+                    &blocks[spin],
+                )?;
+                let e = mfx_energy_from_fock(cache.view(), input.density[spin].view())?;
+                Ok((cache, scalar_response, e, products))
+            };
+            let results = if input.nspin == 2 {
+                let (res0, res1) = crate::parallel::join_pair(|| evaluate(0), || evaluate(1));
+                vec![res0?, res1?]
+            } else {
+                (0..input.nspin).map(evaluate).collect::<Result<Vec<_>>>()?
+            };
             let mut energy = 0.0;
             let mut ao_caches = Vec::with_capacity(input.nspin);
             let mut scalar_responses = Vec::with_capacity(input.nspin);
-            if input.nspin == 2 {
-                let blocks0 =
-                    kfock.exact_blocks_for_density(input.density[0].view(), input.overlap.view())?;
-                let blocks1 =
-                    kfock.exact_blocks_for_density(input.density[1].view(), input.overlap.view())?;
-                let kfock_ref: &GxtbKfockDenseFock = &*kfock;
-                let (res0, res1) = crate::parallel::join_pair(
-                    || -> Result<(Array2<Real>, Array1<Real>, Real)> {
-                        let (cache, scalar_response) = kfock_ref
-                            .production_cache_and_scalar_response_with_nspin_and_exact_blocks(
-                                input.structure,
-                                input.basis,
-                                input.overlap.view(),
-                                input.density[0].view(),
-                                input.nspin,
-                                Some(&blocks0),
-                            )?;
-                        let e = mfx_energy_from_fock(cache.view(), input.density[0].view())?;
-                        Ok((cache, scalar_response, e))
-                    },
-                    || -> Result<(Array2<Real>, Array1<Real>, Real)> {
-                        let (cache, scalar_response) = kfock_ref
-                            .production_cache_and_scalar_response_with_nspin_and_exact_blocks(
-                                input.structure,
-                                input.basis,
-                                input.overlap.view(),
-                                input.density[1].view(),
-                                input.nspin,
-                                Some(&blocks1),
-                            )?;
-                        let e = mfx_energy_from_fock(cache.view(), input.density[1].view())?;
-                        Ok((cache, scalar_response, e))
-                    },
-                );
-                let (cache0, resp0, e0) = res0?;
-                let (cache1, resp1, e1) = res1?;
-                energy += e0;
-                energy += e1;
-                ao_caches.push(cache0);
-                ao_caches.push(cache1);
-                scalar_responses.push(resp0);
-                scalar_responses.push(resp1);
-            } else {
-                for spin in 0..input.nspin {
-                    let blocks = kfock
-                        .exact_blocks_for_density(input.density[spin].view(), input.overlap.view())?;
-                    let (cache, scalar_response) = kfock
-                        .production_cache_and_scalar_response_with_nspin_and_exact_blocks(
-                            input.structure,
-                            input.basis,
-                            input.overlap.view(),
-                            input.density[spin].view(),
-                            input.nspin,
-                            Some(&blocks),
-                        )?;
-                    energy += mfx_energy_from_fock(cache.view(), input.density[spin].view())?;
-                    ao_caches.push(cache);
-                    scalar_responses.push(scalar_response);
-                }
+            let mut spins = Vec::with_capacity(input.nspin);
+            for ((cache, scalar_response, e, products), blocks) in results.into_iter().zip(blocks) {
+                energy += e;
+                ao_caches.push(cache);
+                scalar_responses.push(scalar_response);
+                spins.extend(products.map(|products| (blocks, products)));
+            }
+            // Only a driver-labelled state is known to stay unchanged.
+            if let (Some(generation), true) = (generation, spins.len() == input.nspin) {
+                self.gradient_products = Some(Arc::new(GxtbRetainedGradientProducts {
+                    key: GxtbGradientProductKey::new(input, generation),
+                    spins,
+                }));
             }
             if let Some(generation) = generation {
                 self.next_fock_cache = Some(GxtbNextFockCache {
@@ -4679,34 +4981,13 @@ impl DenseFockContribution for Fock {
         Ok(total)
     }
 
-    fn accept_external_generation(
-        &mut self,
-        generation: DenseFockStateGeneration,
-        energy: Real,
-        shell_potential_handoff: Array1<Real>,
-    ) -> Result<bool> {
-        if !self.uses_combined_exchange_topology()
-            || !energy.is_finite()
-            || !shell_potential_handoff
-                .iter()
-                .all(|value| value.is_finite())
-        {
-            return Ok(false);
-        }
-        self.next_fock_cache = None;
-        self.exchange_generation_result = Some(GxtbExchangeGenerationResult {
-            generation,
-            energy,
-            shell_potential_handoff,
-        });
-        Ok(true)
-    }
-
     fn clear_transient_cache(&mut self) {
         self.next_fock_cache = None;
         self.exchange_generation_result = None;
         if let Some(kfock) = self.kfock_mut() {
             kfock.begin_overlap_run();
+            // SCF entry and exit: release the Fock-build workspace.
+            kfock.matrix_pool.clear();
         }
     }
 }

@@ -3,7 +3,7 @@
 //! Reference: tblite/src/tblite/integral/overlap.f90 (kinetic part)
 
 #[cfg(test)]
-use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
+use ::integral::tblite::recurrence::{form_product, horizontal_shift, overlap_1d};
 pub use ::integral::tblite::kinetic::{
     kinetic_3d, kinetic_cgto, overlap_3d, transform0, KineticIntegrals, LMAP, LX, MAXL, MAXL2,
     MLAO, MSAO, SMAP, SQRT_PI, SQRT_PI3,

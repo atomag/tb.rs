@@ -73,15 +73,9 @@ fn run() -> Result<()> {
             started.elapsed().as_secs_f64() * 1.0e3)
     } else {
         let execution = if policy == "cpu" {
-            gxtb::scf::ExecutionPolicy {
-                one_electron: gxtb::scf::OneElectronPolicy::CpuF64,
-                scf: gxtb::scf::IterationPolicy::CpuF64,
-            }
+            gxtb::scf::ExecutionPolicy::cpu_reference()
         } else {
-            gxtb::scf::ExecutionPolicy {
-                one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-                scf: gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
-            }
+            gxtb::scf::ExecutionPolicy::resident_webgpu_required()
         };
         let mut calculation = Gxtb::default().with_execution(execution).prepare(structure.clone())?;
         let energy = calculation.energy(&ScfOptions {

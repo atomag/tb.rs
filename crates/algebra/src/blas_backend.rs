@@ -1,19 +1,17 @@
 #[allow(unused_imports)]
 use crate::Madd;
-#[cfg(test)]
-mod gemm_lower_parallel;
-pub(crate) mod gemm_parallel;
 #[cfg_attr(not(all(target_arch = "wasm32", target_feature = "relaxed-simd")), allow(dead_code))]
 pub(crate) mod packed_gemm;
 
 use crate::{Error, Real, Result};
+#[cfg(any(feature = "system-openblas", all(target_os = "macos", not(feature = "portable-math"))))]
 use ndarray::linalg::general_mat_mul;
 use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 use num_complex::Complex64;
 #[cfg(any(
     test,
     not(target_os = "macos"),
-    feature = "force-portable-math",
+    feature = "portable-math",
     feature = "system-openblas"
 ))]
 use std::simd::cmp::SimdPartialOrd;
@@ -21,24 +19,17 @@ use std::simd::num::SimdFloat;
 #[cfg(any(
     test,
     not(target_os = "macos"),
-    feature = "force-portable-math",
+    feature = "portable-math",
     feature = "system-openblas"
 ))]
 use std::simd::num::SimdInt;
 use std::simd::Simd;
-#[cfg(any(
-    test,
-    not(target_os = "macos"),
-    feature = "force-portable-math",
-    feature = "system-openblas"
-))]
-use std::simd::StdFloat;
 
 type F64x4 = Simd<Real, 4>;
 #[cfg(any(
     test,
     not(target_os = "macos"),
-    feature = "force-portable-math",
+    feature = "portable-math",
     feature = "system-openblas"
 ))]
 type F32x8 = Simd<f32, 8>;
@@ -49,7 +40,7 @@ const ONE: Real = 1.0;
 
 // Exactly one dense backend is selected at compile time, in this order:
 // `system-openblas` explicitly requests host OpenBLAS; otherwise macOS uses
-// Accelerate; every other target uses faer. `force-portable-math` replaces the
+// Accelerate; every other target uses faer. `portable-math` replaces the
 // macOS default with faer for local parity testing and is mutually exclusive
 // with `system-openblas`. Selected OpenBLAS/faer builds never fall back to a
 // different GEMM implementation at runtime.
@@ -57,21 +48,21 @@ const ONE: Real = 1.0;
 pub(crate) const ACTIVE_DENSE_BACKEND: &str = "openblas";
 #[cfg(all(
     target_os = "macos",
-    not(feature = "force-portable-math"),
+    not(feature = "portable-math"),
     not(feature = "system-openblas")
 ))]
 pub(crate) const ACTIVE_DENSE_BACKEND: &str = "accelerate";
 #[cfg(all(
     not(feature = "system-openblas"),
-    any(not(target_os = "macos"), feature = "force-portable-math")
+    any(not(target_os = "macos"), feature = "portable-math")
 ))]
 pub(crate) const ACTIVE_DENSE_BACKEND: &str = "faer";
 
 // Whether a caller holding a tall row-major GEMM should hand the whole batch to
 // one backend call instead of splitting the rows across its own rayon tasks.
 //
-// faer parallelizes internally through `faer::get_global_parallelism()`, which
-// resolves to the global rayon pool. A caller that row-splits and then calls
+// faer parallelizes internally on the global rayon pool (`faer_par` grants
+// `TB_THREADS` workers to large products). A caller that row-splits and then calls
 // SGEMM from inside rayon workers nests rayon inside rayon: each inner GEMM
 // finds no spare workers and runs effectively single-threaded. The SKALA model
 // measurement behind this constant (plan D8, mango/EPYC 2026-08-20) put
@@ -95,13 +86,13 @@ pub(crate) const ACTIVE_DENSE_BACKEND: &str = "faer";
 pub(crate) const DENSE_BACKEND_PREFERS_WHOLE_BATCH_SGEMM: bool = false;
 #[cfg(all(
     target_os = "macos",
-    not(feature = "force-portable-math"),
+    not(feature = "portable-math"),
     not(feature = "system-openblas")
 ))]
 pub(crate) const DENSE_BACKEND_PREFERS_WHOLE_BATCH_SGEMM: bool = false;
 #[cfg(all(
     not(feature = "system-openblas"),
-    any(not(target_os = "macos"), feature = "force-portable-math")
+    any(not(target_os = "macos"), feature = "portable-math")
 ))]
 pub(crate) const DENSE_BACKEND_PREFERS_WHOLE_BATCH_SGEMM: bool = true;
 
@@ -126,13 +117,13 @@ pub(crate) const DENSE_BACKEND_PREFERS_WHOLE_BATCH_SGEMM: bool = true;
 pub(crate) const DENSE_BACKEND_PREFERS_SPLIT_COMPLEX_GEMM: bool = false;
 #[cfg(all(
     target_os = "macos",
-    not(feature = "force-portable-math"),
+    not(feature = "portable-math"),
     not(feature = "system-openblas")
 ))]
 pub(crate) const DENSE_BACKEND_PREFERS_SPLIT_COMPLEX_GEMM: bool = true;
 #[cfg(all(
     not(feature = "system-openblas"),
-    any(not(target_os = "macos"), feature = "force-portable-math")
+    any(not(target_os = "macos"), feature = "portable-math")
 ))]
 pub(crate) const DENSE_BACKEND_PREFERS_SPLIT_COMPLEX_GEMM: bool = false;
 
@@ -158,31 +149,31 @@ pub(crate) const DENSE_BACKEND_PREFERS_SPLIT_COMPLEX_GEMM: bool = false;
 pub(crate) const DENSE_BACKEND_PREFERS_FUSED_SILU: bool = false;
 #[cfg(all(
     target_os = "macos",
-    not(feature = "force-portable-math"),
+    not(feature = "portable-math"),
     not(feature = "system-openblas")
 ))]
 pub(crate) const DENSE_BACKEND_PREFERS_FUSED_SILU: bool = true;
 #[cfg(all(
     not(feature = "system-openblas"),
-    any(not(target_os = "macos"), feature = "force-portable-math")
+    any(not(target_os = "macos"), feature = "portable-math")
 ))]
 pub(crate) const DENSE_BACKEND_PREFERS_FUSED_SILU: bool = false;
 
 // Exponential selection follows the same portable-test override: the default
 // macOS build keeps vForce, while every non-Apple, system-OpenBLAS, or
-// `force-portable-math` build uses the in-tree SIMD polynomial. Exceptional
+// `portable-math` build uses the in-tree SIMD polynomial. Exceptional
 // lanes use scalar `exp` explicitly to preserve IEEE overflow, subnormal, and
 // non-finite behavior; this is part of the portable algorithm, not a hidden
 // backend fallback.
 #[cfg(all(
     target_os = "macos",
-    not(feature = "force-portable-math"),
+    not(feature = "portable-math"),
     not(feature = "system-openblas")
 ))]
 pub(crate) const ACTIVE_EXP_BACKEND: &str = "accelerate-vforce";
 #[cfg(any(
     not(target_os = "macos"),
-    feature = "force-portable-math",
+    feature = "portable-math",
     feature = "system-openblas"
 ))]
 pub(crate) const ACTIVE_EXP_BACKEND: &str = "portable-simd";
@@ -191,7 +182,7 @@ pub(crate) const ACTIVE_EXP_BACKEND: &str = "portable-simd";
     feature = "system-openblas",
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
@@ -200,7 +191,7 @@ const CBLAS_ROW_MAJOR: i32 = 101;
     feature = "system-openblas",
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
@@ -209,7 +200,7 @@ const CBLAS_NO_TRANS: i32 = 111;
     feature = "system-openblas",
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
@@ -218,7 +209,7 @@ const CBLAS_TRANS: i32 = 112;
     feature = "system-openblas",
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
@@ -227,15 +218,24 @@ const CBLAS_CONJ_TRANS: i32 = 113;
     feature = "system-openblas",
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
 const CBLAS_LOWER: i32 = 122;
+#[cfg(any(
+    feature = "system-openblas",
+    all(
+        target_os = "macos",
+        not(feature = "portable-math"),
+        not(feature = "system-openblas")
+    )
+))]
+const CBLAS_COL_MAJOR: i32 = 102;
 
 #[cfg(all(
     target_os = "macos",
-    not(feature = "force-portable-math"),
+    not(feature = "portable-math"),
     not(feature = "system-openblas")
 ))]
 #[link(name = "Accelerate", kind = "framework")]
@@ -248,14 +248,14 @@ unsafe extern "C" {
     feature = "system-openblas",
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
 #[cfg_attr(
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     ),
     link(name = "Accelerate", kind = "framework")
@@ -325,6 +325,78 @@ unsafe extern "C" {
         c: *mut f64,
         ldc: i32,
     );
+
+    fn cblas_dsyr2k(
+        layout: i32,
+        uplo: i32,
+        trans: i32,
+        n: i32,
+        k: i32,
+        alpha: f64,
+        a: *const f64,
+        lda: i32,
+        b: *const f64,
+        ldb: i32,
+        beta: f64,
+        c: *mut f64,
+        ldc: i32,
+    );
+}
+
+/// `C ← C + alpha (A Bᵀ + B Aᵀ)` on the lower triangle of the column-major
+/// `n x n` matrix `C` (leading dimension `ldc`), with column-major `n x k`
+/// factors `A` and `B`, on the vendor BLAS (`dsyr2k`).
+///
+/// # Safety
+/// `a` and `b` point to `lda * k` and `ldb * k` readable values with
+/// `lda, ldb >= n`; `c` to `ldc * n` writable values with `ldc >= n`, and `c`
+/// does not overlap `a` or `b`.
+#[cfg(any(
+    feature = "system-openblas",
+    all(
+        target_os = "macos",
+        not(feature = "portable-math"),
+        not(feature = "system-openblas")
+    )
+))]
+pub(crate) unsafe fn dsyr2k_lower_col_major(
+    n: usize,
+    k: usize,
+    alpha: Real,
+    a: *const Real,
+    lda: usize,
+    b: *const Real,
+    ldb: usize,
+    c: *mut Real,
+    ldc: usize,
+) -> Result<()> {
+    let n = cblas_dimension(n, "DSYR2K n")?;
+    let k = cblas_dimension(k, "DSYR2K k")?;
+    let lda = cblas_dimension(lda, "DSYR2K lda")?;
+    let ldb = cblas_dimension(ldb, "DSYR2K ldb")?;
+    let ldc = cblas_dimension(ldc, "DSYR2K ldc")?;
+    #[cfg(feature = "system-openblas")]
+    let _openblas_guard = crate::system_openblas::call_guard();
+    // SAFETY: the caller guarantees the extents and non-overlap; CBLAS keeps
+    // no pointer.
+    unsafe {
+        cblas_dsyr2k(
+            CBLAS_COL_MAJOR,
+            CBLAS_LOWER,
+            CBLAS_NO_TRANS,
+            n,
+            k,
+            alpha,
+            a,
+            lda,
+            b,
+            ldb,
+            1.0,
+            c,
+            ldc,
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn exp_f32_slice(input: &[f32], output: &mut [f32]) -> Result<()> {
@@ -341,7 +413,7 @@ pub(crate) fn exp_f32_slice(input: &[f32], output: &mut [f32]) -> Result<()> {
 
     #[cfg(all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     ))]
     {
@@ -354,7 +426,7 @@ pub(crate) fn exp_f32_slice(input: &[f32], output: &mut [f32]) -> Result<()> {
 
     #[cfg(any(
         not(target_os = "macos"),
-        feature = "force-portable-math",
+        feature = "portable-math",
         feature = "system-openblas"
     ))]
     {
@@ -377,7 +449,7 @@ pub(crate) fn exp_f64_slice(input: &[f64], output: &mut [f64]) -> Result<()> {
 
     #[cfg(all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     ))]
     {
@@ -390,7 +462,7 @@ pub(crate) fn exp_f64_slice(input: &[f64], output: &mut [f64]) -> Result<()> {
 
     #[cfg(any(
         not(target_os = "macos"),
-        feature = "force-portable-math",
+        feature = "portable-math",
         feature = "system-openblas"
     ))]
     {
@@ -402,7 +474,7 @@ pub(crate) fn exp_f64_slice(input: &[f64], output: &mut [f64]) -> Result<()> {
 #[cfg(any(
     test,
     not(target_os = "macos"),
-    feature = "force-portable-math",
+    feature = "portable-math",
     feature = "system-openblas"
 ))]
 fn portable_simd_exp_f32(input: &[f32], output: &mut [f32]) {
@@ -444,7 +516,7 @@ fn portable_simd_exp_f32(input: &[f32], output: &mut [f32]) {
 #[cfg(any(
     test,
     not(target_os = "macos"),
-    feature = "force-portable-math",
+    feature = "portable-math",
     feature = "system-openblas"
 ))]
 fn portable_simd_exp_f32_normal(value: F32x8) -> F32x8 {
@@ -499,7 +571,7 @@ fn portable_simd_exp_f32_normal(value: F32x8) -> F32x8 {
 #[cfg(any(
     test,
     not(target_os = "macos"),
-    feature = "force-portable-math",
+    feature = "portable-math",
     feature = "system-openblas"
 ))]
 fn portable_simd_exp_f64(input: &[f64], output: &mut [f64]) {
@@ -515,7 +587,7 @@ fn portable_simd_exp_f64(input: &[f64], output: &mut [f64]) {
 #[cfg(any(
     test,
     not(target_os = "macos"),
-    feature = "force-portable-math",
+    feature = "portable-math",
     feature = "system-openblas"
 ))]
 fn portable_simd_exp_f64_body(input: &[f64], output: &mut [f64]) {
@@ -551,7 +623,7 @@ fn portable_simd_exp_f64_body(input: &[f64], output: &mut [f64]) {
 #[cfg(any(
     test,
     not(target_os = "macos"),
-    feature = "force-portable-math",
+    feature = "portable-math",
     feature = "system-openblas"
 ))]
 fn portable_simd_exp_f64_normal(value: F64x4) -> F64x4 {
@@ -629,7 +701,7 @@ pub(crate) fn dgemm(
         feature = "system-openblas",
         all(
             target_os = "macos",
-            not(feature = "force-portable-math"),
+            not(feature = "portable-math"),
             not(feature = "system-openblas")
         )
     ))]
@@ -674,14 +746,14 @@ pub(crate) fn dgemm(
         }
     }
 
-    #[cfg(any(feature = "system-openblas", all(target_os = "macos", not(feature = "force-portable-math"))))]
+    #[cfg(any(feature = "system-openblas", all(target_os = "macos", not(feature = "portable-math"))))]
     {
         cblas_packed_dgemm(alpha, a, b, beta, c)
     }
 
     #[cfg(all(
         not(feature = "system-openblas"),
-        any(not(target_os = "macos"), feature = "force-portable-math")
+        any(not(target_os = "macos"), feature = "portable-math")
     ))]
     {
         faer_dgemm(alpha, a, b, beta, c);
@@ -736,7 +808,7 @@ pub(crate) fn weighted_gram_lower(
         feature = "system-openblas",
         all(
             target_os = "macos",
-            not(feature = "force-portable-math"),
+            not(feature = "portable-math"),
             not(feature = "system-openblas")
         )
     ))]
@@ -778,12 +850,18 @@ pub(crate) fn weighted_gram_lower(
         }
         debug_assert_eq!(positive_column, positive);
         debug_assert_eq!(negative_column, positive + negative);
-        for row in 0..order {
-            for packed_column in 0..positive + negative {
-                scratch[[row, packed_column]] =
-                    a[[row, packed_columns[packed_column]]] * packed_scales[packed_column];
+        let packed_columns = &packed_columns[..positive + negative];
+        let packed_scales = &packed_scales[..positive + negative];
+        fill_row_chunks(scratch.view_mut(), packed_columns.len(), |first, mut rows| {
+            for (local, mut target) in rows.outer_iter_mut().enumerate() {
+                let source = a.row(first + local);
+                for ((value, &column), &scale) in
+                    target.iter_mut().zip(packed_columns).zip(packed_scales)
+                {
+                    *value = source[column] * scale;
+                }
             }
-        }
+        });
         if positive + negative == 0 {
             if !accumulate {
                 for row in 0..order {
@@ -846,17 +924,50 @@ pub(crate) fn weighted_gram_lower(
 
     #[cfg(all(
         not(feature = "system-openblas"),
-        any(not(target_os = "macos"), feature = "force-portable-math")
+        any(not(target_os = "macos"), feature = "portable-math")
     ))]
     {
-        for row in 0..order {
-            for column in 0..columns {
-                scratch[[row, column]] = a[[row, column]] * weights[column];
+        fill_row_chunks(scratch.view_mut(), columns, |first, mut rows| {
+            for (local, mut target) in rows.outer_iter_mut().enumerate() {
+                let source = a.row(first + local);
+                for ((value, &entry), &weight) in target.iter_mut().zip(&source).zip(weights) {
+                    *value = entry * weight;
+                }
             }
-        }
+        });
         faer_dgemm_lower(a, scratch.t(), c, accumulate, 1.0);
         Ok(())
     }
+}
+
+/// Run `fill(first_row, rows)` over contiguous row blocks of `target` on the
+/// `TB_THREADS` cohort. Each element is written independently, so the result
+/// does not depend on the worker count.
+fn fill_row_chunks<F>(mut target: ArrayViewMut2<'_, Real>, work_per_row: usize, fill: F)
+where
+    F: Fn(usize, ArrayViewMut2<'_, Real>) + Sync,
+{
+    let order = target.nrows();
+    let workers =
+        crate::parallel::thread_count(order, order.saturating_mul(work_per_row), 1 << 15);
+    if workers <= 1 {
+        fill(0, target);
+        return;
+    }
+    let rows = order.div_ceil(workers);
+    let blocks: Vec<std::sync::Mutex<Option<(usize, ArrayViewMut2<'_, Real>)>>> = target
+        .axis_chunks_iter_mut(ndarray::Axis(0), rows)
+        .enumerate()
+        .map(|(block, view)| std::sync::Mutex::new(Some((block * rows, view))))
+        .collect();
+    crate::parallel::parallel_for(blocks.len(), |block| {
+        let (first, view) = blocks[block]
+            .lock()
+            .expect("row block mutex poisoned")
+            .take()
+            .expect("row block claimed once");
+        fill(first, view);
+    });
 }
 
 pub(crate) fn signed_gram_lower_add(
@@ -877,7 +988,7 @@ pub(crate) fn signed_gram_lower_add(
         feature = "system-openblas",
         all(
             target_os = "macos",
-            not(feature = "force-portable-math"),
+            not(feature = "portable-math"),
             not(feature = "system-openblas")
         )
     ))]
@@ -923,7 +1034,7 @@ pub(crate) fn signed_gram_lower_add(
     }
     #[cfg(all(
         not(feature = "system-openblas"),
-        any(not(target_os = "macos"), feature = "force-portable-math")
+        any(not(target_os = "macos"), feature = "portable-math")
     ))]
     for (start, end, sign) in [(0, positive, 1.0), (positive, packed.ncols(), -1.0)] {
         if start == end {
@@ -971,7 +1082,7 @@ pub(crate) fn zgemm(
         feature = "system-openblas",
         all(
             target_os = "macos",
-            not(feature = "force-portable-math"),
+            not(feature = "portable-math"),
             not(feature = "system-openblas")
         )
     ))]
@@ -1018,7 +1129,7 @@ pub(crate) fn zgemm(
         feature = "system-openblas",
         all(
             target_os = "macos",
-            not(feature = "force-portable-math"),
+            not(feature = "portable-math"),
             not(feature = "system-openblas")
         )
     ))]
@@ -1032,7 +1143,7 @@ pub(crate) fn zgemm(
         feature = "system-openblas",
         all(
             target_os = "macos",
-            not(feature = "force-portable-math"),
+            not(feature = "portable-math"),
             not(feature = "system-openblas")
         )
     )))]
@@ -1068,7 +1179,7 @@ pub(crate) fn zgemm_conj_trans_a(
         feature = "system-openblas",
         all(
             target_os = "macos",
-            not(feature = "force-portable-math"),
+            not(feature = "portable-math"),
             not(feature = "system-openblas")
         )
     ))]
@@ -1126,7 +1237,7 @@ pub(crate) fn zgemm_conj_trans_a(
     feature = "system-openblas",
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
@@ -1181,7 +1292,7 @@ fn cblas_packed_zgemm(
     Ok(())
 }
 
-#[cfg(any(feature = "system-openblas", all(target_os = "macos", not(feature = "force-portable-math"))))]
+#[cfg(any(feature = "system-openblas", all(target_os = "macos", not(feature = "portable-math"))))]
 fn cblas_packed_dgemm(
     alpha: Real,
     a: ArrayView2<'_, Real>,
@@ -1236,7 +1347,7 @@ fn cblas_packed_dgemm(
     feature = "system-openblas",
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
@@ -1253,7 +1364,7 @@ fn cblas_operand<T>(view: ArrayView2<'_, T>) -> Option<(i32, usize)> {
     }
 }
 
-#[cfg(any(target_os = "macos", feature = "system-openblas"))]
+#[cfg(any(feature = "system-openblas", all(target_os = "macos", not(feature = "portable-math"))))]
 fn cblas_dimension(value: usize, name: &str) -> Result<i32> {
     i32::try_from(value).map_err(|_| Error::InvalidInput(format!("{name} exceeds CBLAS i32 range")))
 }
@@ -1291,7 +1402,7 @@ pub(crate) fn sgemm(
         feature = "system-openblas",
         all(
             target_os = "macos",
-            not(feature = "force-portable-math"),
+            not(feature = "portable-math"),
             not(feature = "system-openblas")
         )
     ))]
@@ -1337,7 +1448,7 @@ pub(crate) fn sgemm(
 
     #[cfg(all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     ))]
     {
@@ -1350,7 +1461,7 @@ pub(crate) fn sgemm(
 
     #[cfg(all(
         not(feature = "system-openblas"),
-        any(not(target_os = "macos"), feature = "force-portable-math")
+        any(not(target_os = "macos"), feature = "portable-math")
     ))]
     {
         faer_sgemm(alpha, a, b, beta, c);
@@ -1408,38 +1519,6 @@ fn openblas_packed_sgemm(
     Ok(())
 }
 
-pub(crate) fn dgemm_portable(
-    alpha: Real,
-    a: ArrayView2<'_, Real>,
-    b: ArrayView2<'_, Real>,
-    beta: Real,
-    mut c: ArrayViewMut2<'_, Real>,
-) -> Result<()> {
-    let m = a.nrows();
-    let k = a.ncols();
-    let n = b.ncols();
-    if b.nrows() != k || c.nrows() != m || c.ncols() != n {
-        return Err(Error::InvalidInput(
-            "DGEMM backend: matrix dimensions are inconsistent".to_string(),
-        ));
-    }
-
-    if m == 0 || n == 0 || ((alpha == ZERO || k == 0) && beta == ONE) {
-        return Ok(());
-    }
-
-    if alpha == ZERO || k == 0 {
-        scale_matrix(c.view_mut(), beta);
-        return Ok(());
-    }
-
-    match gemm_parallel::plan(m, n, k) {
-        Some(plan) => gemm_parallel::execute(&plan, alpha, a, b, beta, c),
-        None => general_mat_mul(alpha, &a, &b, beta, &mut c),
-    }
-    Ok(())
-}
-
 pub(crate) fn dgemm_lower(
     a: ArrayView2<'_, Real>,
     b: ArrayView2<'_, Real>,
@@ -1453,15 +1532,59 @@ pub(crate) fn dgemm_lower(
         ));
     }
 
-    #[cfg(any(feature = "system-openblas", all(target_os = "macos", not(feature = "force-portable-math"))))]
+    #[cfg(any(feature = "system-openblas", all(target_os = "macos", not(feature = "portable-math"))))]
     { dgemm(1.0, a, b, 0.0, c) }
-    #[cfg(all(not(feature = "system-openblas"), any(not(target_os = "macos"), feature = "force-portable-math")))]
+    #[cfg(all(not(feature = "system-openblas"), any(not(target_os = "macos"), feature = "portable-math")))]
     { faer_dgemm_lower(a, b, c, false, 1.0); Ok(()) }
+}
+
+/// Smallest `m * n * k` that faer may spread across `TB_THREADS` workers.
+///
+/// faer's default (`get_global_parallelism()`, i.e. every rayon worker, from
+/// `m * n * k >= 32768`) ignores `TB_THREADS` and wakes the whole machine for
+/// tiny products. On mango (EPYC, 64 rayon threads, `gemm_shapes` example,
+/// 2026-12-07) that ran 300x300x16 at 0.6 GFLOP/s against 37 GFLOP/s serial,
+/// and 330^3 at 8 against 40. With 16 workers 330^3 still loses (34 vs 45)
+/// while 792^3 wins 4.8x (204 vs 42).
+#[cfg(all(
+    not(feature = "system-openblas"),
+    any(not(target_os = "macos"), feature = "portable-math")
+))]
+const FAER_PARALLEL_MIN_WORK: usize = 64_000_000;
+
+/// Work each additional faer worker must be given (`m * n * k` units).
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(feature = "system-openblas"),
+    any(not(target_os = "macos"), feature = "portable-math")
+))]
+const FAER_WORK_PER_WORKER: usize = 16_000_000;
+
+/// faer parallelism for one `m x n x k` product: serial unless `TB_THREADS`
+/// requests workers, the caller is not already inside a parallel region, and
+/// the product is large enough to pay for them.
+#[cfg(all(
+    not(feature = "system-openblas"),
+    any(not(target_os = "macos"), feature = "portable-math")
+))]
+fn faer_par(m: usize, n: usize, k: usize) -> faer::Par {
+    let work = m.saturating_mul(n).saturating_mul(k);
+    if work < FAER_PARALLEL_MIN_WORK {
+        return faer::Par::Seq;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let threads = crate::parallel::thread_count(usize::MAX, work, FAER_WORK_PER_WORKER);
+        if threads > 1 {
+            return faer::Par::rayon(threads);
+        }
+    }
+    faer::Par::Seq
 }
 
 #[cfg(all(
     not(feature = "system-openblas"),
-    any(not(target_os = "macos"), feature = "force-portable-math")
+    any(not(target_os = "macos"), feature = "portable-math")
 ))]
 fn faer_dgemm(
     alpha: Real,
@@ -1515,14 +1638,14 @@ fn faer_dgemm(
                 b_col_stride,
             ),
             alpha,
-            faer::get_global_parallelism(),
+            faer_par(c.nrows(), c.ncols(), a.ncols()),
         );
     }
 }
 
 #[cfg(all(
     not(feature = "system-openblas"),
-    any(not(target_os = "macos"), feature = "force-portable-math")
+    any(not(target_os = "macos"), feature = "portable-math")
 ))]
 fn faer_dgemm_lower(
     a: ArrayView2<'_, Real>,
@@ -1574,7 +1697,7 @@ fn faer_dgemm_lower(
             ),
             faer::linalg::matmul::triangular::BlockStructure::Rectangular,
             alpha,
-            faer::get_global_parallelism(),
+            faer_par(c.nrows(), c.ncols(), a.ncols()),
         );
     }
 }
@@ -1585,7 +1708,7 @@ fn faer_dgemm_lower(
     feature = "system-openblas",
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 )))]
@@ -1644,14 +1767,14 @@ fn faer_zgemm(
                 b_col_stride,
             ),
             alpha,
-            faer::get_global_parallelism(),
+            faer_par(c.nrows(), c.ncols(), a.ncols()),
         );
     }
 }
 
 #[cfg(all(
     not(feature = "system-openblas"),
-    any(not(target_os = "macos"), feature = "force-portable-math")
+    any(not(target_os = "macos"), feature = "portable-math")
 ))]
 fn faer_sgemm(
     alpha: f32,
@@ -1691,7 +1814,7 @@ fn faer_sgemm(
 
 #[cfg(all(
     not(feature = "system-openblas"),
-    any(not(target_os = "macos"), feature = "force-portable-math")
+    any(not(target_os = "macos"), feature = "portable-math")
 ))]
 fn faer_sgemm_raw(
     alpha: f32,
@@ -1746,19 +1869,12 @@ fn faer_sgemm_raw(
                 b_col_stride,
             ),
             alpha,
-            faer::get_global_parallelism(),
+            faer_par(c.nrows(), c.ncols(), a.ncols()),
         );
     }
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_os = "macos",
-        not(feature = "force-portable-math"),
-        not(feature = "system-openblas")
-    )
-))]
+#[cfg(test)]
 fn portable_strided_dgemm(
     alpha: Real,
     a: ArrayView2<'_, Real>,
@@ -1836,7 +1952,7 @@ fn portable_strided_dgemm(
     test,
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
@@ -1912,7 +2028,7 @@ fn portable_strided_sgemm(
     test,
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
@@ -1944,7 +2060,7 @@ fn injective_positive_stride_span(
     test,
     all(
         target_os = "macos",
-        not(feature = "force-portable-math"),
+        not(feature = "portable-math"),
         not(feature = "system-openblas")
     )
 ))]
@@ -2069,13 +2185,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "force-portable-math")]
-    #[test]
-    fn forced_portable_backend_is_faer() {
-        assert_eq!(ACTIVE_DENSE_BACKEND, "faer");
-    }
-
-    #[cfg(feature = "force-portable-math")]
+    #[cfg(feature = "portable-math")]
     #[test]
     fn faer_sgemm_is_invariant_to_streaming_row_partitions() {
         let rows = 1_288;
@@ -2120,7 +2230,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "force-portable-math")]
+    #[cfg(feature = "portable-math")]
     #[test]
     fn faer_sgemm_small_rows_are_invariant_to_streaming_partitions() {
         for (rows, inner, cols) in [(2, 16, 16), (6, 16, 16), (10, 16, 16), (14, 16, 16)] {

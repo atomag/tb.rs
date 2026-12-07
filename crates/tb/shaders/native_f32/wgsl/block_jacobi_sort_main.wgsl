@@ -76,7 +76,11 @@ fn block_jacobi_sort_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(loca
         let defect = add_ds(vec2<f32>(1.0, 0.0),
             -mul_scalar(mul_scalar(norms[0], inverse), inverse));
         normalization = two_sum(inverse, 0.5 * inverse * (defect.x + defect.y));
-        eigenvalues[destination] = value;
+        // Matrix and vectors share the accumulated block rotations, which are
+        // orthogonal only to f32 rounding, so the diagonal is v^T A v for the
+        // unnormalized v. Its Rayleigh quotient divides by v^T v; the raw
+        // diagonal drifts by about sweeps * n * eps on dense cold solves.
+        eigenvalues[destination] = value / (norms[0].x + norms[0].y);
     }
     workgroupBarrier();
     for (var row = lane; row < params.n; row += 128u) {

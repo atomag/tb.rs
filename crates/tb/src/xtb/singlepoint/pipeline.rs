@@ -71,7 +71,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     }
 
     // 2. Evaluate pre-SCF classical terms (Fortran get_engrad stage).
-    prepare_singlepoint_runtime(
+    prepare_singlepoint_runtime_overlapped(
         runtime,
         mol,
         xtb_calc,
@@ -79,6 +79,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         accuracy.integral_cutoff,
         &accuracy.gxtb_execution,
         &accuracy.gxtb_adapter,
+        true,
     )?;
     if let Some(started) = stage_started.replace(Instant::now()) {
         eprintln!(
@@ -87,6 +88,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         );
     }
     if debug_exit_after_stage("runtime") {
+        runtime.join_host_integrals()?;
         return Ok((debug_stage_result(), None));
     }
     let device_total =
@@ -94,6 +96,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     let host_classical_energy = if device_total {
         None
     } else {
+        runtime.join_host_integrals()?;
         Some(prepare_classical_prescf(
             mol,
             xtb_calc,
@@ -108,6 +111,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         );
     }
     if debug_exit_after_stage("classical") {
+        runtime.join_host_integrals()?;
         return Ok((debug_stage_result(), None));
     }
 
@@ -116,7 +120,11 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         .then(|| SpinPolarization::new(mol, &calc.basis));
     let spin_polarization = calc.spin_polarization.as_ref().or(seed_spin.as_ref());
     let scf_result =
-        run_scf_with_temperature_annealing(mol, calc, wfn, &accuracy, runtime, spin_polarization)?;
+        run_scf_with_temperature_annealing(mol, calc, wfn, &accuracy, runtime, spin_polarization);
+    // Join on every path: the decode thread must not outlive its SCF run.
+    let host_integrals = runtime.join_host_integrals();
+    let scf_result = scf_result?;
+    host_integrals?;
     if let Some(started) = stage_started.replace(Instant::now()) {
         eprintln!(
             "DBG_SINGLEPOINT_BUCKET name=scf total_ms={:.3}",

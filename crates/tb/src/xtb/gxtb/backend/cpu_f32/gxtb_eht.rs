@@ -24,6 +24,7 @@ pub(crate) struct GxtbEhtPairF32 {
 }
 
 /// EHT shell-pair scalar and its explicit radial/internal-CN sensitivities.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GxtbEhtPairOutputF32 {
     /// `H_AB / S_AB^sc` for this shell pair.
@@ -77,6 +78,7 @@ pub(crate) fn validate_gxtb_eht_shell_pair_inputs_f32(
     Ok(())
 }
 
+#[cfg(test)]
 #[inline]
 fn shell_polynomial_f32(shell: GxtbEhtShellF32, distance: f32, radius_sum: f32) -> (f32, f32) {
     let scaled_distance = (distance / radius_sum).max(0.0);
@@ -106,6 +108,7 @@ fn shell_polynomial_f32(shell: GxtbEhtShellF32, distance: f32, radius_sum: f32) 
 /// diatomic-frame scaled overlap. This is the exact scalar owner used by the
 /// production H0 traversal, including the recovered square-root, linear, and
 /// quadratic shell-polynomial slots and the half-weighted CN derivatives.
+#[cfg(test)]
 pub(crate) fn gxtb_eht_shell_pair_factors_f32(
     shells: &[GxtbEhtShellF32],
     pairs: &[GxtbEhtPairF32],

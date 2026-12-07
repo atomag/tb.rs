@@ -705,7 +705,7 @@ impl Links {
             let qb = jet(a, &dq[sj])?.remove(0);
             let size = a.shell.n_cart() * b.shell.n_cart();
             let scale = if i == j { 1.0 } else { 2.0 };
-            for (k, panel) in panels.iter().enumerate() {
+            for k in 0..panels.len() {
                 let block = k * size..(k + 1) * size;
                 let mut parts = [[0.; 4]; 6];
                 for u in 0..a.rows.len() {

@@ -138,15 +138,44 @@ pub(crate) fn columnwise_electronic_trace_ao_energies(
         //     end do
         //     energies(iao) += eiao
         //   end do
-        for iao in 0..nao {
-            let mut eiao = 0.0;
-            for jao in 0..nao {
-                eiao += h0[[jao, iao]] * channel[[jao, iao]];
-            }
-            eao[iao] += eiao;
+        let column_sums = columnwise_product_sums(h0, channel, nao);
+        for (energy, eiao) in eao.iter_mut().zip(column_sums) {
+            *energy += eiao;
         }
     }
     Ok(eao)
+}
+
+/// `sum_jao a(jao, iao) * b(jao, iao)` for every column, each summed over
+/// ascending `jao` exactly as the column loop. Row-major storage is read in
+/// cache-line column blocks; blocks are independent, so the bits do not
+/// depend on the worker count.
+fn columnwise_product_sums(a: &Array2<f64>, b: &Array2<f64>, nao: usize) -> Vec<f64> {
+    const BLOCK: usize = 64;
+    let (Some(a), Some(b)) = (a.as_slice(), b.as_slice()) else {
+        return (0..nao)
+            .map(|iao| (0..nao).fold(0.0, |sum, jao| sum + a[[jao, iao]] * b[[jao, iao]]))
+            .collect();
+    };
+    let blocks = nao.div_ceil(BLOCK);
+    let workers = crate::parallel::thread_count(blocks, nao * nao, 1 << 14);
+    crate::parallel::map_chunks(blocks, workers, |block| {
+        let start = block * BLOCK;
+        let width = BLOCK.min(nao - start);
+        let mut sums = [0.0; BLOCK];
+        for jao in 0..nao {
+            let row = jao * nao + start;
+            for ((sum, x), y) in sums[..width]
+                .iter_mut()
+                .zip(&a[row..row + width])
+                .zip(&b[row..row + width])
+            {
+                *sum += x * y;
+            }
+        }
+        sums[..width].to_vec()
+    })
+    .concat()
 }
 
 pub(crate) fn reduce_ao_energies_to_atoms_ordered(

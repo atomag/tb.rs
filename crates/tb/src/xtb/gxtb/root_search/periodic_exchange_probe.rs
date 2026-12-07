@@ -23,7 +23,7 @@ fn restored_broken_search() -> GxtbCpuRootSearch {
     let energy=calc.energy(&options).unwrap();
     let cert=crate::xtb::gxtb::root_search::qualify::certify(
         &calc,&energy,&method,&options,8,&mut CpuRootWork::default()).unwrap();
-    let mut search=GxtbCpuRootSearch::new_coherent(method,sampling.supercell().clone(),options).unwrap();
+    let mut search=GxtbCpuRootSearch::new(method,sampling.supercell().clone(),options).unwrap();
     search.current=calc;search.primary_attempted=true;search.result=Some(energy);search.certificate=Some(cert);
     search
 }

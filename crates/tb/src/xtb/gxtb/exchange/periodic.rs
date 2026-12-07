@@ -310,10 +310,6 @@ pub fn mfx_lattice_sum(
 }
 
 /// Expand the periodic shell kernel to the existing AO table interface.
-pub(crate) fn ao_gamma(structure: &Structure, basis: &BasisSet) -> Result<Array2<f64>> {
-    ao_gamma_with_truncation(structure, basis, None)
-}
-
 pub(crate) fn ao_gamma_with_truncation(
     structure: &Structure,
     basis: &BasisSet,
@@ -774,7 +770,7 @@ mod tests {
             mulliken::Kernel::gxtb_2025_defaults(),
         )
         .unwrap();
-        let periodic = ao_gamma(&dilute, &b).unwrap();
+        let periodic = ao_gamma_with_truncation(&dilute, &b, None).unwrap();
         let error = (&periodic - &finite)
             .iter()
             .map(|v| v.abs())

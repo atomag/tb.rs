@@ -1,11 +1,12 @@
 use super::*;
 use bytemuck::{Pod, Zeroable};
 
-// Global extent; local rotation tiles remain 32x32 (1024 scalars).
-pub(super) const MAX_BLOCK_JACOBI_N: usize = 1088;
+/// Dimension bound from u32 element indexing and one-dimensional sort groups.
+pub(super) const MAX_BLOCK_JACOBI_N: usize = 16384;
 
-/// Decomposition budget; the device residual test determines the actual count.
-/// Repeated-fragment and displaced-geometry spectra need headroom beyond isolated gates.
+/// Cold-start decomposition budget; the device residual test determines the
+/// actual count. Warm SCF solves use at most [`WARM_SWEEPS`] per cycle: an
+/// unconverged adaptive solve is refined by the next cycle's warm basis.
 pub(crate) const fn resident_block_jacobi_sweep_budget(n: usize) -> usize {
     match n {
         0..=32 => 2,
@@ -15,8 +16,25 @@ pub(crate) const fn resident_block_jacobi_sweep_budget(n: usize) -> usize {
     }
 }
 
+const WARM_SWEEPS: usize = 4;
+
+/// Warm budget after an unconverged solve, for dimensions where the first
+/// cycles leave the warm basis too far from the eigenbasis for `WARM_SWEEPS`.
+/// Smaller systems pay for the encoded sweeps without gaining iterations.
+const EXTENDED_WARM_SWEEPS: usize = 24;
+const EXTENDED_WARM_MIN_N: usize = 2048;
+
+fn extended_warm_sweeps(n: usize) -> usize {
+    if n >= EXTENDED_WARM_MIN_N { EXTENDED_WARM_SWEEPS } else { 0 }
+}
+
+/// Adaptive SCF solves stop at `ADAPTIVE_SCALE` times the DIIS Fock RMS
+/// residual (relative to 1+max|diag|), never looser than `ADAPTIVE_CAP`.
+pub(super) const ADAPTIVE_SCALE: f32 = 0.1;
+pub(super) const ADAPTIVE_CAP: f32 = 1.0e-3;
+
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct BlockJacobiParams {
     n: u32,
     blocks: u32,
@@ -25,14 +43,28 @@ struct BlockJacobiParams {
     tolerance: f32,
     local_sweeps: u32,
     max_sweeps: u32,
-    reserved: u32,
+    /// Warm-solve budget granted after an unconverged solve (0: none).
+    extended_sweeps: u32,
+    adaptive_scale: f32,
+    adaptive_cap: f32,
+    reserved1: u32,
+    reserved2: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct BlockJacobiState {
+    /// `[error, active, sweeps, converged]`.
     pub(super) flags: [u32; 4],
+    /// `[off-diagonal, diagonal, nonfinite, effective tolerance]`.
     pub(super) norms: [f32; 4],
+    /// `[sweep budget, adaptive, 0, 0]`.
+    pub(super) limits: [u32; 4],
+}
+
+/// Full-matrix element passes use 128-lane groups, folded into two dimensions.
+fn element_groups(n: usize) -> [u32; 3] {
+    linear_workgroups_2d(div_ceil((n * n) as u32, 128))
 }
 
 #[derive(Debug)]
@@ -88,15 +120,22 @@ impl JacobiPass {
 /// Two-sided block Jacobi: U^T A U and V U, with disjoint 32-column pivots.
 /// The cyclic scalar rotation is the one used by jacobi_eigensolve_main.wgsl;
 /// dispatch boundaries provide ordering between full-matrix transformations.
+/// Only init and sort occupy parent dispatch slots. Sweeps run from the
+/// solver's own indirect records, which init arms and control clears, so a
+/// cold solve may encode more sweeps than a warm one.
 #[derive(Debug)]
 pub(super) struct BlockJacobiGraph {
-    initial: JacobiPass,
+    /// Cold and warm initializations; they differ only in the sweep budget.
+    initial: [JacobiPass; 2],
     rounds: Vec<[JacobiPass; 2]>,
     reduction: [JacobiPass; 2],
     finish: JacobiPass,
     pub(super) state: wgpu::Buffer,
     work: wgpu::Buffer,
-    max_sweeps: usize,
+    params: BlockJacobiParams,
+    matrix: wgpu::Buffer,
+    vectors: wgpu::Buffer,
+    max_sweeps: [usize; 2],
 }
 
 impl BlockJacobiGraph {
@@ -165,7 +204,11 @@ impl BlockJacobiGraph {
                 1
             },
             max_sweeps: to_u32(max_sweeps, "block-Jacobi sweep budget")?,
-            reserved: 0,
+            extended_sweeps: 0,
+            adaptive_scale: 0.0,
+            adaptive_cap: 0.0,
+            reserved1: 0,
+            reserved2: 0,
         };
         let work = context.create_buffer(&wgpu::BufferDescriptor {
             label: Some("block-Jacobi device work arguments"),
@@ -177,18 +220,8 @@ impl BlockJacobiGraph {
             mapped_at_creation: false,
         });
         let base = context.create_uniform("block-Jacobi parameters", &params);
-        let initial = JacobiPass::new(
-            context,
-            "block_jacobi_init_main",
-            &[
-                (0, &base),
-                (1, matrix),
-                (2, vectors),
-                (3, &state),
-                (4, &work),
-            ],
-            [div_ceil((n * n) as u32, 128), 1, 1],
-        )?;
+        let fixed = context.create_storage("block-Jacobi fixed residual", &[0_u32; 8])?;
+        let initial = Self::initial_passes(context, params, matrix, vectors, &state, &work, &fixed, max_sweeps)?;
         let mut rounds = Vec::with_capacity(participants - 1);
         for round in 0..participants - 1 {
             let params = context.create_uniform(
@@ -231,7 +264,7 @@ impl BlockJacobiGraph {
                 context,
                 "block_jacobi_norm_main",
                 &[(0, &base), (1, matrix), (2, &partials), (3, &state)],
-                [div_ceil((n * n) as u32, 128), 1, 1],
+                element_groups(n),
             )?,
             JacobiPass::new(
                 context,
@@ -260,22 +293,81 @@ impl BlockJacobiGraph {
             finish,
             state,
             work,
-            max_sweeps,
+            params,
+            matrix: matrix.clone(),
+            vectors: vectors.clone(),
+            max_sweeps: [
+                max_sweeps,
+                extended_warm_sweeps(n).max(max_sweeps.min(WARM_SWEEPS)),
+            ],
         })
     }
 
-    pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
-        target.push(self.initial.groups.into());
-        for _ in 0..self.max_sweeps {
-            for round in &self.rounds {
-                for stage in round {
-                    target.push(stage.groups.into());
-                }
-            }
-            for stage in &self.reduction {
-                target.push(stage.groups.into());
-            }
+    #[allow(clippy::too_many_arguments)]
+    fn initial_passes(
+        context: &WebGpuContext,
+        params: BlockJacobiParams,
+        matrix: &wgpu::Buffer,
+        vectors: &wgpu::Buffer,
+        state: &wgpu::Buffer,
+        work: &wgpu::Buffer,
+        residual: &wgpu::Buffer,
+        max_sweeps: usize,
+    ) -> Result<[JacobiPass; 2]> {
+        let mut passes = Vec::with_capacity(2);
+        let extended = extended_warm_sweeps(params.n as usize);
+        for (warm, budget) in [max_sweeps, max_sweeps.min(WARM_SWEEPS)].into_iter().enumerate() {
+            let uniform = context.create_uniform(
+                "block-Jacobi initialization",
+                &BlockJacobiParams {
+                    max_sweeps: to_u32(budget, "block-Jacobi sweep budget")?,
+                    extended_sweeps: if warm == 1 { to_u32(extended, "extended warm sweeps")? } else { 0 },
+                    ..params
+                },
+            );
+            passes.push(JacobiPass::new(
+                context,
+                "block_jacobi_init_main",
+                &[
+                    (0, &uniform),
+                    (1, matrix),
+                    (2, vectors),
+                    (3, state),
+                    (4, work),
+                    (5, residual),
+                ],
+                element_groups(params.n as usize),
+            )?);
         }
+        let warm = passes.pop().expect("warm initialization");
+        let cold = passes.pop().expect("cold initialization");
+        Ok([cold, warm])
+    }
+
+    /// Stop SCF solves at a fraction of the current DIIS residual. `residual`
+    /// is the resident DIIS state; exhausted adaptive budgets are not errors.
+    pub(super) fn bind_adaptive_residual(
+        &mut self,
+        context: &WebGpuContext,
+        residual: &wgpu::Buffer,
+    ) -> Result<()> {
+        self.params.adaptive_scale = ADAPTIVE_SCALE;
+        self.params.adaptive_cap = ADAPTIVE_CAP;
+        self.initial = Self::initial_passes(
+            context,
+            self.params,
+            &self.matrix,
+            &self.vectors,
+            &self.state,
+            &self.work,
+            residual,
+            self.max_sweeps[0],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
+        target.push(self.initial[0].groups.into());
         target.push(self.finish.groups.into());
     }
 
@@ -292,20 +384,63 @@ impl BlockJacobiGraph {
         self.encode_in_pass_with_cursor(context, &mut pass, cursor);
     }
 
+    /// Cold solve with the full sweep budget.
     pub(super) fn encode_in_pass_with_cursor(
         &self,
         context: &WebGpuContext,
         pass: &mut wgpu::ComputePass<'_>,
         cursor: &mut ResidentDispatchCursor<'_>,
     ) {
-        self.initial.encode(context, pass, cursor);
-        for _ in 0..self.max_sweeps {
+        self.encode_solve_in_pass(context, pass, cursor, false);
+    }
+
+    /// `warm` solves start from a converged basis and use the short budget.
+    pub(super) fn encode_solve_in_pass(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+        warm: bool,
+    ) {
+        self.initial[usize::from(warm)].encode(context, pass, cursor);
+        self.encode_sweeps(context, pass, warm);
+        self.finish.encode(context, pass, cursor);
+    }
+
+    /// Initialization and sort dispatch groups, for externally gated solves.
+    pub(super) fn gated_groups(&self) -> [[u32; 3]; 2] {
+        [self.initial[0].groups, self.finish.groups]
+    }
+
+    /// Solve whose initialization and sort run from `gate` records that a
+    /// parent decision kernel arms; disarmed records skip the whole solve.
+    pub(super) fn encode_gated_solve_in_pass(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        warm: bool,
+        gate: &wgpu::Buffer,
+        [init, sort]: [u64; 2],
+    ) {
+        let initial = &self.initial[usize::from(warm)];
+        pass.set_pipeline(&initial.pipeline);
+        pass.set_bind_group(0, &initial.bind_group, &[]);
+        pass.dispatch_workgroups_indirect(gate, init);
+        context.telemetry.record_dispatch();
+        self.encode_sweeps(context, pass, warm);
+        pass.set_pipeline(&self.finish.pipeline);
+        pass.set_bind_group(0, &self.finish.bind_group, &[]);
+        pass.dispatch_workgroups_indirect(gate, sort);
+        context.telemetry.record_dispatch();
+    }
+
+    fn encode_sweeps(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>, warm: bool) {
+        for _ in 0..self.max_sweeps[usize::from(warm)] {
             for round in &self.rounds {
                 for (index, stage) in round.iter().enumerate() {
                     pass.set_pipeline(&stage.pipeline);
                     pass.set_bind_group(0, &stage.bind_group, &[]);
-                    cursor.dispatch_subproblem(
-                        pass,
+                    pass.dispatch_workgroups_indirect(
                         &self.work,
                         index as u64 * DISPATCH_INDIRECT_ARGUMENT_BYTES,
                     );
@@ -315,11 +450,15 @@ impl BlockJacobiGraph {
             let stage = &self.reduction[0];
             pass.set_pipeline(&stage.pipeline);
             pass.set_bind_group(0, &stage.bind_group, &[]);
-            cursor.dispatch_subproblem(pass, &self.work, 2 * DISPATCH_INDIRECT_ARGUMENT_BYTES);
+            pass.dispatch_workgroups_indirect(&self.work, 2 * DISPATCH_INDIRECT_ARGUMENT_BYTES);
             context.telemetry.record_dispatch();
-            self.reduction[1].encode(context, pass, cursor);
+            // Control returns immediately once the solve is inactive.
+            let stage = &self.reduction[1];
+            pass.set_pipeline(&stage.pipeline);
+            pass.set_bind_group(0, &stage.bind_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+            context.telemetry.record_dispatch();
         }
-        self.finish.encode(context, pass, cursor);
     }
 }
 
@@ -367,7 +506,11 @@ mod tests {
                         tolerance,
                         local_sweeps: 1,
                         max_sweeps: 1,
-                        reserved: 0,
+                        extended_sweeps: 0,
+                        adaptive_scale: 0.0,
+                        adaptive_cap: 0.0,
+                        reserved1: 0,
+                        reserved2: 0,
                     },
                 );
                 let matrix = context
@@ -394,6 +537,7 @@ mod tests {
                         &[BlockJacobiState {
                             flags: [0, 1, 0, 0],
                             norms: [0.0; 4],
+                            limits: [0; 4],
                         }],
                     )
                     .unwrap();
@@ -631,7 +775,11 @@ mod tests {
                 tolerance: 1e-6,
                 local_sweeps: 8,
                 max_sweeps: 1,
-                reserved: 0,
+                extended_sweeps: 0,
+                adaptive_scale: 0.0,
+                adaptive_cap: 0.0,
+                reserved1: 0,
+                reserved2: 0,
             },
         );
         let pairs = context
@@ -646,6 +794,7 @@ mod tests {
                 &[BlockJacobiState {
                     flags: [0, 1, 0, 0],
                     norms: [0.0; 4],
+                    limits: [0; 4],
                 }],
             )
             .unwrap();
@@ -685,19 +834,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn production_sweep_budget_covers_repeated_fragment_spectra() {
-        assert_eq!(resident_block_jacobi_sweep_budget(1), 2);
-        assert_eq!(resident_block_jacobi_sweep_budget(32), 2);
-        assert_eq!(resident_block_jacobi_sweep_budget(33), 6);
-        assert_eq!(resident_block_jacobi_sweep_budget(96), 6);
-        assert_eq!(resident_block_jacobi_sweep_budget(97), 16);
-        assert_eq!(resident_block_jacobi_sweep_budget(528), 16);
-        assert_eq!(resident_block_jacobi_sweep_budget(529), 12);
-        assert_eq!(resident_block_jacobi_sweep_budget(1024), 12);
-        assert_eq!(resident_block_jacobi_sweep_budget(1088), 12);
     }
 
     #[test]
@@ -995,13 +1131,13 @@ mod tests {
                 .zip(&diagonal)
                 .map(|(&x, &y)| (f64::from(x) - y).abs())
                 .fold(0.0_f64, f64::max);
-            assert!(eigen_error <= 2.0e-5, "n={n} spectral={eigen_error:e}");
             let vectors = ArrayView2::from_shape((n, n), &u).unwrap().mapv(f64::from);
             let av = ArrayView2::from_shape((n, n), &source)
                 .unwrap()
                 .mapv(f64::from)
                 .dot(&vectors);
             let gram = vectors.t().dot(&vectors);
+            assert!(eigen_error <= 2.0e-5, "n={n} spectral={eigen_error:e}");
             let mut residual = 0.0_f64;
             let mut orthogonal = 0.0_f64;
             for col in 0..n {

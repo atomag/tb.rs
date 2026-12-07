@@ -1001,6 +1001,9 @@ pub fn overlap_grad_and_right_coefficient_derivative_weighted_contract_cgto(
 
     let mut gradient_adjoint = [0.0; 3];
     let mut coefficient_adjoint = 0.0;
+    // Every primitive pair rewrites each entry it reads.
+    let mut v1d_table = [[[0.0; MAXL + 1]; MAXL + 1]; 3];
+    let mut g1d_table = [[[0.0; MAXL + 1]; MAXL + 1]; 3];
     for ip in 0..cgto_i.nprim {
         for jp in 0..cgto_j.nprim {
             let eab = cgto_i.exponents[ip] + cgto_j.exponents[jp];
@@ -1031,6 +1034,19 @@ pub fn overlap_grad_and_right_coefficient_derivative_weighted_contract_cgto(
             let gradient_cc = cgto_i.coefficients[ip] * cgto_j.coefficients[jp] * pre;
             let coefficient_cc = derivative_cgto_i.coefficients[ip] * cgto_j.coefficients[jp] * pre;
 
+            // The 1D factors depend only on (axis, l_j, l_i); tabulate them
+            // once per primitive pair instead of once per Cartesian pair.
+            for k in 0..3 {
+                for lj in 0..=cgto_j.angular {
+                    for li in 0..=cgto_i.angular {
+                        let (v, g) =
+                            overlap_grad_1d(rpj[k], rpi[k], cgto_i.exponents[ip], lj, li, &s1d);
+                        v1d_table[k][lj][li] = v;
+                        g1d_table[k][lj][li] = g;
+                    }
+                }
+            }
+
             for mli in 0..cart_cols {
                 let li = [
                     LX[0][mli + LMAP[cgto_i.angular]],
@@ -1049,14 +1065,22 @@ pub fn overlap_grad_and_right_coefficient_derivative_weighted_contract_cgto(
                         LX[1][mlj + LMAP[cgto_j.angular]],
                         LX[2][mlj + LMAP[cgto_j.angular]],
                     ];
-                    let (value, gradient) = overlap_grad_3d_with_convention::<false>(
-                        &rpj,
-                        &rpi,
-                        cgto_i.exponents[ip],
-                        &lj,
-                        &li,
-                        &s1d,
-                    );
+                    let v1d = [
+                        v1d_table[0][lj[0]][li[0]],
+                        v1d_table[1][lj[1]][li[1]],
+                        v1d_table[2][lj[2]][li[2]],
+                    ];
+                    let g1d = [
+                        g1d_table[0][lj[0]][li[0]],
+                        g1d_table[1][lj[1]][li[1]],
+                        g1d_table[2][lj[2]][li[2]],
+                    ];
+                    let value = v1d[0] * v1d[1] * v1d[2];
+                    let gradient = [
+                        g1d[0] * v1d[1] * v1d[2],
+                        v1d[0] * g1d[1] * v1d[2],
+                        v1d[0] * v1d[1] * g1d[2],
+                    ];
                     coefficient_adjoint += coefficient_cc * coefficient_weight * value;
                     for direction in 0..3 {
                         gradient_adjoint[direction] +=
@@ -1068,6 +1092,45 @@ pub fn overlap_grad_and_right_coefficient_derivative_weighted_contract_cgto(
     }
 
     Ok((gradient_adjoint, coefficient_adjoint))
+}
+
+/// One Cartesian axis of [`overlap_grad_3d_with_convention::<false>`]: the 1D
+/// overlap factor and its center-`i` derivative, with the same operation order.
+#[inline(always)]
+fn overlap_grad_1d(
+    rpj: Real,
+    rpi: Real,
+    ai: Real,
+    lj: usize,
+    li: usize,
+    s1d: &[Real],
+) -> (Real, Real) {
+    let mut vv = [0.0; MAXL2 + 1];
+    let mut gg = [0.0; MAXL2 + 1];
+    let mut vi = [0.0; MAXL + 1];
+    let mut vj = [0.0; MAXL + 1];
+    let mut gi = [0.0; MAXL + 1];
+
+    vi[li] = 1.0;
+    vj[lj] = 1.0;
+    gi[li + 1] = 2.0 * ai;
+    if li > 0 {
+        gi[li - 1] = -(li as Real);
+    }
+
+    horizontal_shift(rpi, li.saturating_sub(1), &mut gi);
+    horizontal_shift(rpi, li + 1, &mut gi);
+    horizontal_shift(rpi, li, &mut vi);
+    horizontal_shift(rpj, lj, &mut vj);
+    form_product(&vi, &vj, li, lj, &mut vv);
+    form_product(&gi, &vj, li + 1, lj, &mut gg);
+    let mut v1d = 0.0;
+    let mut g1d = 0.0;
+    for l in 0..=li + lj + 1 {
+        v1d += s1d[l] * vv[l];
+        g1d += s1d[l] * gg[l];
+    }
+    (v1d, g1d)
 }
 
 /// Compute left- and right-contraction coefficient derivatives in one
@@ -1396,6 +1459,8 @@ pub fn overlap_cgto_cartesian(
 ) -> Array2<Real> {
     // Cartesian overlap storage
     let mut s3d = Array2::zeros((MLAO[cgto_j.angular], MLAO[cgto_i.angular]));
+    // Every primitive pair rewrites each entry it reads.
+    let mut v1d_table = [[[0.0; MAXL + 1]; MAXL + 1]; 3];
 
     for ip in 0..cgto_i.nprim {
         for jp in 0..cgto_j.nprim {
@@ -1422,6 +1487,16 @@ pub fn overlap_cgto_cartesian(
             }
             let cc = cgto_i.coefficients[ip] * cgto_j.coefficients[jp] * pre;
 
+            // The 1D factors of `overlap_3d` depend only on (axis, l_j, l_i);
+            // tabulate them once per primitive pair.
+            for (k, table) in v1d_table.iter_mut().enumerate() {
+                for (lj, row) in table.iter_mut().enumerate().take(cgto_j.angular + 1) {
+                    for (li, value) in row.iter_mut().enumerate().take(cgto_i.angular + 1) {
+                        *value = overlap_1d_factor(rpj[k], rpi[k], lj, li, &s1d);
+                    }
+                }
+            }
+
             for mli in 0..MLAO[cgto_i.angular] {
                 for mlj in 0..MLAO[cgto_j.angular] {
                     let lj = [
@@ -1434,15 +1509,9 @@ pub fn overlap_cgto_cartesian(
                         LX[1][mli + LMAP[cgto_i.angular]],
                         LX[2][mli + LMAP[cgto_i.angular]],
                     ];
-                    let val = overlap_3d(
-                        &rpj,
-                        &rpi,
-                        cgto_j.exponents[jp],
-                        cgto_i.exponents[ip],
-                        &lj,
-                        &li,
-                        &s1d,
-                    );
+                    let val = v1d_table[0][lj[0]][li[0]]
+                        * v1d_table[1][lj[1]][li[1]]
+                        * v1d_table[2][lj[2]][li[2]];
                     s3d[[mlj, mli]] += cc * val;
                 }
             }
@@ -1450,6 +1519,24 @@ pub fn overlap_cgto_cartesian(
     }
 
     s3d
+}
+
+/// One Cartesian axis of [`overlap_3d`], with the same operation order.
+#[inline(always)]
+fn overlap_1d_factor(rpj: Real, rpi: Real, lj: usize, li: usize, s1d: &[Real]) -> Real {
+    let mut vv = [0.0; MAXL2 + 1];
+    let mut vi = [0.0; MAXL + 1];
+    let mut vj = [0.0; MAXL + 1];
+    vi[li] = 1.0;
+    vj[lj] = 1.0;
+    horizontal_shift(rpi, li, &mut vi);
+    horizontal_shift(rpj, lj, &mut vj);
+    form_product(&vi, &vj, li, lj, &mut vv);
+    let mut v1d = 0.0;
+    for l in 0..=li + lj {
+        v1d += s1d[l] * vv[l];
+    }
+    v1d
 }
 
 #[inline]

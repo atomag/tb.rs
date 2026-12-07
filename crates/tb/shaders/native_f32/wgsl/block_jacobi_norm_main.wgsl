@@ -12,10 +12,15 @@ struct State { flags: vec4<u32>, norms: vec4<f32> };
 @group(0) @binding(3) var<storage, read> state: State;
 var<workgroup> values: array<vec4<f32>, 128>;
 @compute @workgroup_size(128, 1, 1)
-fn block_jacobi_norm_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+fn block_jacobi_norm_main(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(local_invocation_id) local: vec3<u32>,
+) {
     if state.flags.y == 0u { return; }
     let lane = local.x;
-    let index = group.x * 128u + lane;
+    let linear = group.y * groups.x + group.x;
+    let index = linear * 128u + lane;
     var value = vec4<f32>(0.0);
     if index < params.n * params.n {
         let row = index / params.n;
@@ -44,5 +49,5 @@ fn block_jacobi_norm_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(loca
         if lane < stride { values[lane] = max(values[lane], values[lane + stride]); }
         workgroupBarrier();
     }
-    if lane == 0u { partials[group.x] = values[0]; }
+    if lane == 0u && linear < arrayLength(&partials) { partials[linear] = values[0]; }
 }

@@ -1,10 +1,11 @@
 #[cfg(all(test, feature = "fixtures"))]
 use mctc::env::Real;
-pub use ::integral::tblite::recurrence::{form_product, form_product_gxtb_ordered, horizontal_shift, overlap_1d};
+pub use ::integral::tblite::recurrence::form_product_gxtb_ordered;
 
 #[cfg(all(test, feature = "fixtures"))]
 mod tests {
     use super::*;
+    use ::integral::tblite::recurrence::form_product;
 
     #[test]
     fn released_gxtb_f_derivative_form_product_matches_x86_boundary() {

@@ -271,7 +271,7 @@ impl D4Dispersion {
             |cutoff| mctc::lattice::get_lattice_points_cutoff(&periodic, lattice.view(), cutoff);
         let species = model.element_indices(structure);
         let cn_images = images(self.cutoff.cn)?;
-        let (cn, dcndr, _) = self.coordination_numbers_with_derivatives(structure, &cn_images)?;
+        let (cn, dcndr, _) = self.coordination_numbers_for_request(structure, &cn_images, true)?;
         let cn_jacobian = Array2::from_shape_fn((n, dof), |(i, x)| dcndr[[x % 3, x / 3, i]]);
         let c6 = if hessian_requested {
             rev_factor::c6_cn_curvature::<true>(model, &species, &cn)?

@@ -51,10 +51,15 @@ pub(super) struct ResidentFockDiisGraph {
     _raw_history: wgpu::Buffer,
     _error_history: wgpu::Buffer,
     _gram_history: wgpu::Buffer,
-    pipeline: wgpu::ComputePipeline,
-    bind_group: wgpu::BindGroup,
-    mix: Option<resident_dispatch::ResidentDispatch>,
+    /// Residual, history and Gram-row partials over element groups, the
+    /// single-group reduction and solve, then the element-parallel mix.
+    stages: [resident_dispatch::ResidentDispatch; 3],
 }
+
+/// Elements reduced by one residual group (`ELEMENTS_PER_GROUP` in WGSL).
+const DIIS_ELEMENTS_PER_GROUP: usize = 2048;
+/// Compensated partial sums per group (`PARTIAL_SLOTS` in WGSL).
+const DIIS_PARTIAL_SLOTS: usize = 8;
 
 impl ResidentFockDiisGraph {
     pub(super) fn new(
@@ -100,9 +105,10 @@ impl ResidentFockDiisGraph {
         settings: FockDiisSettings,
     ) -> Result<Self> {
         let max_vectors = settings.max_vectors.max(1);
-        if vector_len == 0 || max_vectors > 7 {
+        // Cycle one has no residual; its history slot would never be written.
+        if vector_len == 0 || max_vectors > 7 || settings.first_history_cycle < 2 {
             return Err(Error::InvalidInput(
-                "resident full-Fock DIIS requires a nonempty vector and at most seven history vectors"
+                "resident full-Fock DIIS requires a nonempty vector, at most seven history vectors and history from cycle two"
                     .to_string(),
             ));
         }
@@ -178,63 +184,32 @@ impl ResidentFockDiisGraph {
             "resident full-Fock DIIS Gram history",
             max_vectors * max_vectors + max_vectors,
         )?;
-        let pipeline = context.pipeline(find_kernel("resident_fock_diis_main")?);
-        let layout = pipeline.get_bind_group_layout(0);
-        let bind_group = context
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("resident full-Fock DIIS"),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: state.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: current_fock.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: previous_mixed_fock.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: latest_error.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: raw_history.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: error_history.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: coefficients.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: gram_history.as_entire_binding(),
-                    },
-                ],
-            });
-        let mix = if vector_len > 256 {
-            Some(resident_dispatch::resident_dispatch(
+        let groups = vector_len.div_ceil(DIIS_ELEMENTS_PER_GROUP);
+        let partials = context.create_output::<[f32; 2]>(
+            "resident full-Fock DIIS partials",
+            groups * DIIS_PARTIAL_SLOTS,
+        )?;
+        let stages = [
+            resident_dispatch::resident_dispatch(
+                context, "resident DIIS residual and Gram partials", "resident_fock_diis_error_main",
+                &[(0, &params_buffer), (1, &state), (2, &current_fock), (3, &previous_mixed_fock),
+                  (4, &latest_error), (5, &raw_history), (6, &error_history), (9, &partials)],
+                linear_workgroups_2d(to_u32(groups, "resident DIIS groups")?),
+            )?,
+            resident_dispatch::resident_dispatch(
+                context, "resident DIIS solve", "resident_fock_diis_main",
+                &[(0, &params_buffer), (1, &state), (7, &coefficients), (8, &gram_history),
+                  (9, &partials)],
+                [1, 1, 1],
+            )?,
+            resident_dispatch::resident_dispatch(
                 context, "resident AO Fock mixing", "resident_fock_diis_mix_main",
                 &[(0, &params_buffer), (1, &state), (2, &current_fock),
                   (3, &previous_mixed_fock), (4, &latest_error), (5, &raw_history),
                   (8, &gram_history)],
                 linear_workgroups_2d(div_ceil(params.vector_len, 256)),
-            )?)
-        } else {
-            None
-        };
+            )?,
+        ];
         Ok(Self {
             settings,
             vector_len,
@@ -248,9 +223,7 @@ impl ResidentFockDiisGraph {
             _raw_history: raw_history,
             _error_history: error_history,
             _gram_history: gram_history,
-            pipeline,
-            bind_group,
-            mix,
+            stages,
         })
     }
 
@@ -306,10 +279,7 @@ impl ResidentFockDiisGraph {
     }
 
     pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
-        target.push([1, 1, 1].into());
-        if let Some(mix) = &self.mix {
-            target.push(mix.workgroups.into());
-        }
+        target.extend(self.stages.iter().map(|stage| ResidentDispatchIndirectArgs::from(stage.workgroups)));
     }
 
     pub(super) fn encode_in_pass_with_cursor(
@@ -318,14 +288,10 @@ impl ResidentFockDiisGraph {
         pass: &mut wgpu::ComputePass<'_>,
         cursor: &mut ResidentDispatchCursor<'_>,
     ) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        cursor.dispatch(pass, [1, 1, 1]);
-        context.telemetry.record_dispatch();
-        if let Some(mix) = &self.mix {
-            pass.set_pipeline(&mix.pipeline);
-            pass.set_bind_group(0, &mix.bind_group, &[]);
-            cursor.dispatch(pass, mix.workgroups);
+        for stage in &self.stages {
+            pass.set_pipeline(&stage.pipeline);
+            pass.set_bind_group(0, &stage.bind_group, &[]);
+            cursor.dispatch(pass, stage.workgroups);
             context.telemetry.record_dispatch();
         }
     }

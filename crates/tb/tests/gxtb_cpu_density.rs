@@ -13,6 +13,7 @@ fn input() -> Structure {
 }
 fn method() -> Gxtb {
     Gxtb::default()
+        .with_gamma_exchange_truncation(2.0, 3.0).unwrap()
         .with_dispersion_cutoff(
             tb::disp::d4::RealspaceCutoff {
                 cn: 30.0,
@@ -31,7 +32,8 @@ fn cpu_density_complete_energy_and_source_refresh() {
     let metric = DMatrix::from_fn(n, n, |i, j| s[[i, j]]);
     let inv = metric.try_inverse().unwrap();
     let inverse = Array2::from_shape_fn((n, n), |(i, j)| inv[(i, j)]);
-    let model = Model::from_gxtb_tables(calc.structure()).unwrap();
+    let mut model = Model::from_gxtb_tables(calc.structure()).unwrap();
+    model.set_gamma_exchange_truncation(Some(tb::xtb::gxtb::GammaExchangeTruncation::new(2.0, 3.0).unwrap()));
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(
             calc.structure(),
@@ -182,6 +184,7 @@ fn cpu_density_balanced_spin_is_identical_and_invalid_input_is_rejected() {
         .evaluate_cpu_density(&[bad], &options, CpuDensityRequest::Energy)
         .is_err());
     let no_d4 = Gxtb::default()
+        .with_gamma_exchange_truncation(2.0, 3.0).unwrap()
         .without_dispersion()
         .prepare(input())
         .unwrap();

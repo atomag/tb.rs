@@ -1,3 +1,4 @@
+
 // This file is part of tb.rs.
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
@@ -9,10 +10,6 @@
 //! - g-xTB SI Eq. 117 for the error-function damping.
 //! - Released `get_multipole_matrix/get_potential` ownership for the full
 //!   five-channel Eq. 116 Fock source, including internal-CN dipole scaling.
-
-#[cfg(feature = "webgpu")]
-#[path = "resident_response.rs"]
-mod resident_response;
 
 #[path = "curvature.rs"]
 mod curvature;
@@ -41,7 +38,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use tb_gxtb_scalar::pair;
-use pair::{aes_pair_rank_energy, dot3, quadrupole_trace_product, quadrupole_vector_contract, AesMoment};
+use pair::{aes_pair_rank_energy, dot3, quadrupole_vector_contract, AesMoment};
 
 const GXTB_AES_K3: Real = 0.340_591_019_1;
 const GXTB_AES_K5: Real = 0.169_131_061_4;
@@ -511,41 +508,56 @@ impl Electrostatics {
 
         let translations =
             aes_lattice_translations(structure, GXTB_AES_PERIODIC_TRANSLATION_CUTOFF)?;
-        for iat in 0..nat {
-            for jat in iat..nat {
-                for itrans in 0..translations.nrows() {
-                    if iat == jat && is_zero_translation(translations.view(), itrans) {
-                        continue;
+        let (reference_distances, damping, response) =
+            (&self.reference_distances, self.damping, &self.dipole_response_scale);
+        let partials = map_aes_pair_chunks(nat, translations.nrows(), |atoms| {
+            let mut terms = EnergyTerms::default();
+            for iat in atoms {
+                for jat in iat..nat {
+                    for itrans in 0..translations.nrows() {
+                        if iat == jat && is_zero_translation(translations.view(), itrans) {
+                            continue;
+                        }
+                        let pair = aes_pair_geometry(
+                            reference_distances,
+                            damping,
+                            structure,
+                            iat,
+                            jat,
+                            [
+                                translations[[itrans, 0]],
+                                translations[[itrans, 1]],
+                                translations[[itrans, 2]],
+                            ],
+                        )?;
+                        let pair_terms = aes_pair_energy_terms(
+                            pair,
+                            charges[iat],
+                            charges[jat],
+                            dipole_at(dipoles, iat),
+                            dipole_at(dipoles, jat),
+                            quadrupole_at(quadrupoles, iat),
+                            quadrupole_at(quadrupoles, jat),
+                            response[iat],
+                            response[jat],
+                        );
+                        let weight = if iat == jat { 0.5 } else { 1.0 };
+                        terms.charge_dipole += weight * pair_terms.charge_dipole;
+                        terms.dipole_dipole += weight * pair_terms.dipole_dipole;
+                        terms.charge_quadrupole += weight * pair_terms.charge_quadrupole;
+                        terms.dipole_quadrupole += weight * pair_terms.dipole_quadrupole;
+                        terms.quadrupole_quadrupole += weight * pair_terms.quadrupole_quadrupole;
                     }
-                    let pair = self.pair_geometry_with_translation(
-                        structure,
-                        iat,
-                        jat,
-                        [
-                            translations[[itrans, 0]],
-                            translations[[itrans, 1]],
-                            translations[[itrans, 2]],
-                        ],
-                    )?;
-                    let pair_terms = aes_pair_energy_terms(
-                        pair,
-                        charges[iat],
-                        charges[jat],
-                        dipole_at(dipoles, iat),
-                        dipole_at(dipoles, jat),
-                        quadrupole_at(quadrupoles, iat),
-                        quadrupole_at(quadrupoles, jat),
-                        self.dipole_response_scale[iat],
-                        self.dipole_response_scale[jat],
-                    );
-                    let weight = if iat == jat { 0.5 } else { 1.0 };
-                    terms.charge_dipole += weight * pair_terms.charge_dipole;
-                    terms.dipole_dipole += weight * pair_terms.dipole_dipole;
-                    terms.charge_quadrupole += weight * pair_terms.charge_quadrupole;
-                    terms.dipole_quadrupole += weight * pair_terms.dipole_quadrupole;
-                    terms.quadrupole_quadrupole += weight * pair_terms.quadrupole_quadrupole;
                 }
             }
+            Ok(terms)
+        })?;
+        for part in partials {
+            terms.charge_dipole += part.charge_dipole;
+            terms.dipole_dipole += part.dipole_dipole;
+            terms.charge_quadrupole += part.charge_quadrupole;
+            terms.dipole_quadrupole += part.dipole_quadrupole;
+            terms.quadrupole_quadrupole += part.quadrupole_quadrupole;
         }
 
         Ok(terms)
@@ -1019,70 +1031,98 @@ impl Electrostatics {
             return Ok(ranks);
         }
 
-        for iat in 0..nat {
-            let qi = charges[iat];
-            let mui = dipole_at(dipoles, iat);
-            let theta_i = quadrupole_at(quadrupoles, iat);
-            let si = self.dipole_response_scale[iat];
-            for jat in (iat + 1)..nat {
-                let pair = self.pair_geometry_with_translation(structure, iat, jat, [0.0; 3])?;
+        // Fixed chunks of the column atom `jat` (which has `jat` pairs), claimed
+        // dynamically and summed in chunk order: the result has the same bits
+        // for every TB_THREADS. A chunk ending at `end` touches atoms below it.
+        let column_work: Vec<usize> = (0..nat).collect();
+        let chunks = crate::parallel::balanced_ranges(&column_work, AES_GRADIENT_CHUNKS);
+        let workers = crate::parallel::thread_count(
+            chunks.len(),
+            nat * (nat - 1) / 2,
+            AES_GRADIENT_PAIRS_PER_WORKER,
+        );
+        let reference_distances = &self.reference_distances;
+        let damping = self.damping;
+        let scale = self.dipole_response_scale.as_slice();
+        let partials = crate::parallel::map_dynamic(chunks, workers, |_, range| {
+            let mut gradient: [Vec<[Real; 3]>; 5] =
+                std::array::from_fn(|_| vec![[0.0; 3]; range.end]);
+            let mut sigma = [[[0.0 as Real; 3]; 3]; 5];
+            let mut scale_adjoint: [Vec<Real>; 5] = std::array::from_fn(|_| vec![0.0; range.end]);
+            for jat in range {
                 let qj = charges[jat];
                 let muj = dipole_at(dipoles, jat);
                 let theta_j = quadrupole_at(quadrupoles, jat);
-                let sj = self.dipole_response_scale[jat];
+                let sj = scale[jat];
+                for iat in 0..jat {
+                    let pair =
+                        aes_pair_geometry(reference_distances, damping, structure, iat, jat, [0.0; 3])?;
+                    let qi = charges[iat];
+                    let mui = dipole_at(dipoles, iat);
+                    let theta_i = quadrupole_at(quadrupoles, iat);
+                    let si = scale[iat];
 
-                let rank_energies = aes_pair_rank_dual_energies(
-                    pair,
-                    qi,
-                    qj,
-                    mui,
-                    muj,
-                    theta_i,
-                    theta_j,
-                    si,
-                    sj,
-                    self.damping,
-                );
-                for (rank, energy) in rank_energies.iter().enumerate() {
-                    let vector_gradient = energy.derivative;
-                    let gradient = &mut ranks.gradient[rank];
-                    let sigma = &mut ranks.sigma[rank];
-                    for row in 0..3 {
-                        for col in 0..3 {
-                            sigma[[row, col]] += vector_gradient[row] * pair.vec[col];
+                    let rank_energies = aes_pair_rank_dual_energies(
+                        pair, qi, qj, mui, muj, theta_i, theta_j, si, sj, damping,
+                    );
+                    for (rank, energy) in rank_energies.iter().enumerate() {
+                        let vector_gradient = energy.derivative;
+                        for row in 0..3 {
+                            for col in 0..3 {
+                                sigma[rank][row][col] += vector_gradient[row] * pair.vec[col];
+                            }
+                        }
+                        for axis in 0..3 {
+                            gradient[rank][iat][axis] -= vector_gradient[axis];
+                            gradient[rank][jat][axis] += vector_gradient[axis];
                         }
                     }
+
+                    // Response-scale adjoint of the same pair, split by rank.  Only
+                    // the three dipole-carrying ranks can respond; the charge- and
+                    // quadrupole-quadrupole ranks carry no scale factor at all.
+                    let r = pair.distance;
+                    let r3 = r * pair.r2;
+                    let r5 = r3 * pair.r2;
+                    let r7 = r5 * pair.r2;
+                    let r_mui = dot3(pair.vec, mui);
+                    let r_muj = dot3(pair.vec, muj);
+                    let ti_rr = quadrupole_scalar(theta_i, pair.vec);
+                    let tj_rr = quadrupole_scalar(theta_j, pair.vec);
+                    let ti_r = quadrupole_vector_contract(theta_i, pair.vec);
+                    let tj_r = quadrupole_vector_contract(theta_j, pair.vec);
+                    let ti_muj = dot3(ti_r, muj);
+                    let tj_mui = dot3(tj_r, mui);
+                    let dq_i = 5.0 * ti_rr * r_muj - 2.0 * ti_muj * pair.r2;
+                    let dq_j = 5.0 * r_mui * tj_rr - 2.0 * tj_mui * pair.r2;
+                    let dipole_dipole_shape = pair.r2 * dot3(mui, muj) - 3.0 * r_mui * r_muj;
+
+                    scale_adjoint[0][iat] += pair.damping.f3 * qj * r_mui / r3;
+                    scale_adjoint[0][jat] += -pair.damping.f3 * qi * r_muj / r3;
+                    scale_adjoint[1][iat] += pair.damping.f5 * sj * dipole_dipole_shape / r5;
+                    scale_adjoint[1][jat] += pair.damping.f5 * si * dipole_dipole_shape / r5;
+                    scale_adjoint[3][iat] += pair.damping.f7 * dq_j / r7;
+                    scale_adjoint[3][jat] += -(pair.damping.f7 * dq_i / r7);
+                }
+            }
+            Ok::<_, Error>((gradient, sigma, scale_adjoint))
+        });
+        for partial in partials {
+            let (gradient, sigma, scale_adjoint) = partial?;
+            for rank in 0..5 {
+                for (atom, row) in gradient[rank].iter().enumerate() {
                     for axis in 0..3 {
-                        gradient[[iat, axis]] -= vector_gradient[axis];
-                        gradient[[jat, axis]] += vector_gradient[axis];
+                        ranks.gradient[rank][[atom, axis]] += row[axis];
                     }
                 }
-
-                // Response-scale adjoint of the same pair, split by rank.  Only
-                // the three dipole-carrying ranks can respond; the charge- and
-                // quadrupole-quadrupole ranks carry no scale factor at all.
-                let r = pair.distance;
-                let r3 = r * pair.r2;
-                let r5 = r3 * pair.r2;
-                let r7 = r5 * pair.r2;
-                let r_mui = dot3(pair.vec, mui);
-                let r_muj = dot3(pair.vec, muj);
-                let ti_rr = quadrupole_scalar(theta_i, pair.vec);
-                let tj_rr = quadrupole_scalar(theta_j, pair.vec);
-                let ti_r = quadrupole_vector_contract(theta_i, pair.vec);
-                let tj_r = quadrupole_vector_contract(theta_j, pair.vec);
-                let ti_muj = dot3(ti_r, muj);
-                let tj_mui = dot3(tj_r, mui);
-                let dq_i = 5.0 * ti_rr * r_muj - 2.0 * ti_muj * pair.r2;
-                let dq_j = 5.0 * r_mui * tj_rr - 2.0 * tj_mui * pair.r2;
-                let dipole_dipole_shape = pair.r2 * dot3(mui, muj) - 3.0 * r_mui * r_muj;
-
-                ranks.scale_adjoint[0][iat] += pair.damping.f3 * qj * r_mui / r3;
-                ranks.scale_adjoint[0][jat] += -pair.damping.f3 * qi * r_muj / r3;
-                ranks.scale_adjoint[1][iat] += pair.damping.f5 * sj * dipole_dipole_shape / r5;
-                ranks.scale_adjoint[1][jat] += pair.damping.f5 * si * dipole_dipole_shape / r5;
-                ranks.scale_adjoint[3][iat] += pair.damping.f7 * dq_j / r7;
-                ranks.scale_adjoint[3][jat] += -(pair.damping.f7 * dq_i / r7);
+                for row in 0..3 {
+                    for col in 0..3 {
+                        ranks.sigma[rank][[row, col]] += sigma[rank][row][col];
+                    }
+                }
+                for (atom, value) in scale_adjoint[rank].iter().enumerate() {
+                    ranks.scale_adjoint[rank][atom] += value;
+                }
             }
         }
 
@@ -1348,65 +1388,153 @@ impl Electrostatics {
                 weights,
             );
         }
+        let total = self.molecular_pair_potential(
+            structure,
+            charges,
+            dipoles,
+            quadrupoles,
+            nat,
+            setvsdq_source,
+            weights,
+        )?;
+        add_channel(&total, potential, ispin);
+        Ok(())
+    }
+
+    /// Molecular AES potential and its moments, formed once per density so
+    /// that the energy and the next Fock build share one pair pass.
+    ///
+    /// Every SI Eq. 116 term is bilinear in the moments and the Fock
+    /// potential is its moment gradient, so with equal Fock and energy
+    /// weights Euler's theorem gives `E = 1/2 M.V`. Returns `None` for
+    /// periodic cells or differing weights; callers then use [`Self::energy`].
+    pub(crate) fn moment_potential(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+    ) -> Result<Option<MomentPotential>> {
+        validate_finite_structure(structure)?;
+        if structure.periodic != PeriodicBoundary::None || self.fock_weights != self.energy_weights {
+            return Ok(None);
+        }
+        let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
+        let potential = self.molecular_pair_potential(
+            structure,
+            charges,
+            dipoles,
+            quadrupoles,
+            nat,
+            false,
+            self.fock_weights,
+        )?;
+        Ok(Some(MomentPotential {
+            charges: charges.to_vec(),
+            dipoles: dipoles.clone(),
+            quadrupoles: quadrupoles.clone(),
+            potential,
+        }))
+    }
+
+    /// Single-channel pair-sum potential over fixed pair chunks, reduced in
+    /// chunk order.
+    #[allow(clippy::too_many_arguments)]
+    fn molecular_pair_potential(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+        nat: usize,
+        setvsdq_source: bool,
+        weights: TermWeights,
+    ) -> Result<ScfPotentialScratch> {
         let translations =
             aes_lattice_translations(structure, GXTB_AES_PERIODIC_TRANSLATION_CUTOFF)?;
-        for iat in 0..nat {
-            for jat in iat..nat {
-                for itrans in 0..translations.nrows() {
-                    if iat == jat && is_zero_translation(translations.view(), itrans) {
-                        continue;
-                    }
-                    let translation = [
-                        translations[[itrans, 0]],
-                        translations[[itrans, 1]],
-                        translations[[itrans, 2]],
-                    ];
-                    let pair =
-                        self.pair_geometry_with_translation(structure, iat, jat, translation)?;
-                    let fock_weights = if iat == jat {
-                        scale_aes_weights(weights, 0.5)
-                    } else {
-                        weights
-                    };
-                    if setvsdq_source {
-                        accumulate_pair_setvsdq_potential(
-                            pair,
-                            position_at(structure, iat),
-                            translated_position_at(structure, jat, translation),
-                            charges[iat],
-                            charges[jat],
-                            dipole_at(dipoles, iat),
-                            dipole_at(dipoles, jat),
-                            quadrupole_at(quadrupoles, iat),
-                            quadrupole_at(quadrupoles, jat),
-                            potential,
-                            fock_weights,
-                            ispin,
+        let (reference_distances, damping, response) =
+            (&self.reference_distances, self.damping, &self.dipole_response_scale);
+        let partials = map_aes_pair_chunks(nat, translations.nrows(), |atoms| {
+            let first = atoms.start;
+            let mut part = single_channel_potential(nat);
+            for iat in atoms {
+                for jat in iat..nat {
+                    for itrans in 0..translations.nrows() {
+                        if iat == jat && is_zero_translation(translations.view(), itrans) {
+                            continue;
+                        }
+                        let translation = [
+                            translations[[itrans, 0]],
+                            translations[[itrans, 1]],
+                            translations[[itrans, 2]],
+                        ];
+                        let pair = aes_pair_geometry(
+                            reference_distances,
+                            damping,
+                            structure,
                             iat,
                             jat,
-                        );
-                    } else {
-                        accumulate_pair_moment_derivative_potential(
-                            pair,
-                            charges[iat],
-                            charges[jat],
-                            dipole_at(dipoles, iat),
-                            dipole_at(dipoles, jat),
-                            quadrupole_at(quadrupoles, iat),
-                            quadrupole_at(quadrupoles, jat),
-                            potential,
-                            fock_weights,
-                            self.dipole_response_scale[iat],
-                            self.dipole_response_scale[jat],
-                            ispin,
-                            iat,
-                            jat,
-                        );
+                            translation,
+                        )?;
+                        let fock_weights = if iat == jat {
+                            scale_aes_weights(weights, 0.5)
+                        } else {
+                            weights
+                        };
+                        if setvsdq_source {
+                            accumulate_pair_setvsdq_potential(
+                                pair,
+                                position_at(structure, iat),
+                                translated_position_at(structure, jat, translation),
+                                charges[iat],
+                                charges[jat],
+                                dipole_at(dipoles, iat),
+                                dipole_at(dipoles, jat),
+                                quadrupole_at(quadrupoles, iat),
+                                quadrupole_at(quadrupoles, jat),
+                                &mut part,
+                                fock_weights,
+                                0,
+                                iat,
+                                jat,
+                            );
+                        } else {
+                            accumulate_pair_moment_derivative_potential(
+                                pair,
+                                charges[iat],
+                                charges[jat],
+                                dipole_at(dipoles, iat),
+                                dipole_at(dipoles, jat),
+                                quadrupole_at(quadrupoles, iat),
+                                quadrupole_at(quadrupoles, jat),
+                                &mut part,
+                                fock_weights,
+                                response[iat],
+                                response[jat],
+                                0,
+                                iat,
+                                jat,
+                            );
+                        }
                     }
                 }
             }
+            Ok((first, part))
+        })?;
+        // A chunk starting at atom `first` only touches atoms `first..nat`.
+        let mut total = single_channel_potential(nat);
+        for (first, part) in partials {
+            for atom in first..nat {
+                total.vat[[atom, 0]] += part.vat[[atom, 0]];
+                for axis in 0..3 {
+                    total.vdp[[axis, atom, 0]] += part.vdp[[axis, atom, 0]];
+                }
+                for component in 0..6 {
+                    total.vqp[[component, atom, 0]] += part.vqp[[component, atom, 0]];
+                }
+            }
         }
-        Ok(())
+        Ok(total)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1505,30 +1633,150 @@ impl Electrostatics {
         jat: usize,
         translation: [Real; 3],
     ) -> Result<AesPair> {
-        let ri = structure.positions[iat];
-        let rj = structure.positions[jat];
-        let vec = [
-            rj.x + translation[0] - ri.x,
-            rj.y + translation[1] - ri.y,
-            rj.z + translation[2] - ri.z,
-        ];
-        let r2 = dot3(vec, vec);
-        if r2 <= 1.0e-24 {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB AES atom pair ({iat}, {jat}) has zero distance"
-            )));
-        }
-        let distance = r2.sqrt();
-        let reference_distance = self.reference_distances[[iat, jat]];
-        let damping = self.damping.damping_values(distance, reference_distance);
-        Ok(AesPair {
-            vec,
-            distance,
-            reference_distance,
-            r2,
-            damping,
-        })
+        aes_pair_geometry(
+            &self.reference_distances,
+            self.damping,
+            structure,
+            iat,
+            jat,
+            translation,
+        )
     }
+}
+
+/// Molecular AES potential (single channel) of one set of moments.
+#[derive(Debug, Clone)]
+pub(crate) struct MomentPotential {
+    charges: Vec<Real>,
+    dipoles: Array2<Real>,
+    quadrupoles: Array2<Real>,
+    potential: ScfPotentialScratch,
+}
+
+impl MomentPotential {
+    /// Whether these are exactly the moments the potential was formed from.
+    pub(crate) fn matches(
+        &self,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+    ) -> bool {
+        self.charges == charges && self.dipoles == *dipoles && self.quadrupoles == *quadrupoles
+    }
+
+    /// `E = 1/2 (q.V_q + mu.V_mu + Theta.V_Theta)`, quadrupoles in Fortran order.
+    pub(crate) fn energy(&self) -> Real {
+        let v = &self.potential;
+        let mut energy = 0.0;
+        for (atom, &charge) in self.charges.iter().enumerate() {
+            energy += charge * v.vat[[atom, 0]];
+            for axis in 0..3 {
+                energy += self.dipoles[[axis, atom]] * v.vdp[[axis, atom, 0]];
+            }
+            for (component, &mapped) in FORTRAN_TO_INTERNAL_QPAT_INDEX.iter().enumerate() {
+                energy += self.quadrupoles[[component, atom]] * v.vqp[[mapped, atom, 0]];
+            }
+        }
+        0.5 * energy
+    }
+
+    pub(crate) fn add_into(&self, potential: &mut ScfPotentialScratch, ispin: usize) {
+        add_channel(&self.potential, potential, ispin);
+    }
+}
+
+fn single_channel_potential(nat: usize) -> ScfPotentialScratch {
+    ScfPotentialScratch {
+        nspin: 1,
+        nat,
+        nsh: 0,
+        nao: 0,
+        vat: Array2::zeros((nat, 1)),
+        vsh: Array2::zeros((0, 1)),
+        vdp: ndarray::Array3::zeros((3, nat, 1)),
+        vqp: ndarray::Array3::zeros((6, nat, 1)),
+    }
+}
+
+/// Add a single-channel atom potential into channel `ispin`.
+fn add_channel(source: &ScfPotentialScratch, potential: &mut ScfPotentialScratch, ispin: usize) {
+    if ispin >= potential.nspin {
+        return;
+    }
+    for atom in 0..source.nat.min(potential.nat) {
+        potential.vat[[atom, ispin]] += source.vat[[atom, 0]];
+        for axis in 0..3 {
+            potential.vdp[[axis, atom, ispin]] += source.vdp[[axis, atom, 0]];
+        }
+        for component in 0..6 {
+            potential.vqp[[component, atom, ispin]] += source.vqp[[component, atom, 0]];
+        }
+    }
+}
+
+/// Run `f` over fixed chunks of the AES atom triangle `iat <= jat`.
+///
+/// Chunk bounds balance pair counts and depend only on `nat`, so callers that
+/// reduce the per-chunk results in order get the same bits for every
+/// `TB_THREADS`.
+fn map_aes_pair_chunks<R, F>(nat: usize, ntranslations: usize, f: F) -> Result<Vec<R>>
+where
+    R: Send,
+    F: Fn(std::ops::Range<usize>) -> Result<R> + Sync,
+{
+    const CHUNKS: usize = 32;
+    let chunks = CHUNKS.min(nat.max(1));
+    let total = nat * (nat + 1) / 2;
+    let mut starts = Vec::with_capacity(chunks + 1);
+    starts.push(0);
+    let (mut atom, mut done) = (0, 0);
+    for chunk in 1..chunks {
+        while atom < nat && done < chunk * total / chunks {
+            done += nat - atom;
+            atom += 1;
+        }
+        starts.push(atom);
+    }
+    starts.push(nat);
+    // About 80 ns per pair: 512 pairs per worker outweigh the cohort dispatch.
+    let workers = crate::parallel::thread_count(chunks, total * ntranslations, 1 << 9);
+    crate::parallel::map_chunks(chunks, workers, |chunk| f(starts[chunk]..starts[chunk + 1]))
+        .into_iter()
+        .collect()
+}
+
+/// Damped geometry of the AES atom pair `(iat, jat + translation)`.
+fn aes_pair_geometry(
+    reference_distances: &Array2<Real>,
+    damping: DampingParameters,
+    structure: &Structure,
+    iat: usize,
+    jat: usize,
+    translation: [Real; 3],
+) -> Result<AesPair> {
+    let ri = structure.positions[iat];
+    let rj = structure.positions[jat];
+    let vec = [
+        rj.x + translation[0] - ri.x,
+        rj.y + translation[1] - ri.y,
+        rj.z + translation[2] - ri.z,
+    ];
+    let r2 = dot3(vec, vec);
+    if r2 <= 1.0e-24 {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB AES atom pair ({iat}, {jat}) has zero distance"
+        )));
+    }
+    let distance = r2.sqrt();
+    let reference_distance = reference_distances[[iat, jat]];
+    let damping = damping.damping_values(distance, reference_distance);
+    Ok(AesPair {
+        vec,
+        distance,
+        reference_distance,
+        r2,
+        damping,
+    })
 }
 
 /// Materialize the binary-observed `R0_AB` matrix used by SI Eq. 117 damping.
@@ -1655,6 +1903,11 @@ pub fn gxtb_aes_dipole_scale_table_value(atomic_number: usize) -> Result<Real> {
         )))
     }
 }
+
+/// Fixed column-atom chunks of the finite AES rank gradient sweep.
+const AES_GRADIENT_CHUNKS: usize = 128;
+/// Atom pairs (about 0.2 us each) per finite AES rank gradient worker.
+const AES_GRADIENT_PAIRS_PER_WORKER: usize = 2_000;
 
 /// Explicit derivative of the five AES rank owners from one finite traversal.
 ///
@@ -3645,5 +3898,65 @@ mod tests {
             &quadrupoles,
             &potential,
         );
+    }
+
+    #[test]
+    fn moment_potential_energy_is_half_moment_dot_potential() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Nitrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.7, 0.4, -0.2),
+                Point3::new(-1.3, 1.9, 0.6),
+            ],
+        )
+        .unwrap();
+        let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
+            Array2::from_shape_vec((3, 3), vec![0.0, 1.1, 1.4, 1.1, 0.0, 1.2, 1.4, 1.2, 0.0])
+                .unwrap(),
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::production_defaults(),
+            vec![1.3, 0.8, 1.1],
+        )
+        .unwrap();
+        let charges = [0.31, -0.27, 0.12];
+        let dipoles = array![[0.18, -0.11, 0.04], [-0.07, 0.16, -0.09], [0.05, 0.09, 0.13]];
+        let quadrupoles = array![
+            [0.21, -0.14, 0.06],
+            [0.03, 0.08, -0.02],
+            [-0.11, 0.19, 0.04],
+            [0.07, -0.05, 0.11],
+            [-0.04, 0.06, -0.08],
+            [-0.10, -0.05, -0.10],
+        ];
+        let shared = model
+            .moment_potential(&structure, &charges, &dipoles, &quadrupoles)
+            .unwrap()
+            .expect("molecular AES with equal weights shares its potential");
+        let pair_sum = model.energy(&structure, &charges, &dipoles, &quadrupoles).unwrap();
+        assert_close(shared.energy(), pair_sum, 1.0e-14);
+        assert!(shared.matches(&charges, &dipoles, &quadrupoles));
+
+        let mut direct = ScfPotentialScratch {
+            nspin: 1,
+            nat: 3,
+            nsh: 0,
+            nao: 0,
+            vat: Array2::zeros((3, 1)),
+            vsh: Array2::zeros((0, 1)),
+            vdp: Array3::zeros((3, 3, 1)),
+            vqp: Array3::zeros((6, 3, 1)),
+        };
+        model
+            .accumulate_potential_into(&structure, &charges, &dipoles, &quadrupoles, &mut direct, 0)
+            .unwrap();
+        let mut reused = direct.clone();
+        reused.vat.fill(0.0);
+        reused.vdp.fill(0.0);
+        reused.vqp.fill(0.0);
+        shared.add_into(&mut reused, 0);
+        assert_eq!(reused.vat, direct.vat);
+        assert_eq!(reused.vdp, direct.vdp);
+        assert_eq!(reused.vqp, direct.vqp);
     }
 }

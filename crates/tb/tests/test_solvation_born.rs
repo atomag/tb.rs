@@ -1,5 +1,6 @@
 //! Mirror of `ref/tblite/test/unit/test_solvation_born.f90`.
 
+#[path = "common/mod.rs"]
 mod common;
 
 use mctc::env::Real;

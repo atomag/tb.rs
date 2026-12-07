@@ -29,10 +29,8 @@ pub struct MultipoleIntegrals {
 /// reusing the primitive recurrences across all operator components.
 #[derive(Debug, Clone)]
 pub struct MultipoleCgtoWorkspace {
-    nao_i: usize,
-    nao_j: usize,
-    cart_rows: usize,
-    cart_cols: usize,
+    /// Angular momenta `(l_i, l_j)` the blocks below are shaped for.
+    shape: Option<(usize, usize)>,
     /// Overlap block in spherical AO basis [nao_j, nao_i]
     pub overlap: Array2<Real>,
     /// Dipole blocks in spherical AO basis [3][nao_j, nao_i]
@@ -42,47 +40,73 @@ pub struct MultipoleCgtoWorkspace {
     overlap_cart: Array2<Real>,
     dipole_cart: [Array2<Real>; 3],
     quadrupole_cart: [Array2<Real>; 6],
+    /// Blocks of the other shell-pair shapes, indexed by `l_i * (MAXL + 1) + l_j`.
+    /// Shell pairs alternate shapes, and reallocating the twenty blocks on
+    /// every change cost a fifth of the g-xTB multipole setup.
+    parked: Vec<Option<MultipoleBlocks>>,
+    /// Per primitive pair, the 1D moments `[m0, m1, m2]` indexed
+    /// `[axis][l_j][l_i]`. Each pair rewrites every entry it reads.
+    moments_1d: [[[[Real; 3]; MAXL + 1]; MAXL + 1]; 3],
+}
+
+#[derive(Debug, Clone)]
+struct MultipoleBlocks {
+    overlap: Array2<Real>,
+    dipole: DipoleIntegrals,
+    quadrupole: QuadrupoleIntegrals,
+    overlap_cart: Array2<Real>,
+    dipole_cart: [Array2<Real>; 3],
+    quadrupole_cart: [Array2<Real>; 6],
 }
 
 impl Default for MultipoleCgtoWorkspace {
     fn default() -> Self {
         Self {
-            nao_i: 0,
-            nao_j: 0,
-            cart_rows: 0,
-            cart_cols: 0,
+            shape: None,
             overlap: Array2::zeros((0, 0)),
             dipole: zeros_array2::<3>(0, 0),
             quadrupole: zeros_array2::<6>(0, 0),
             overlap_cart: Array2::zeros((0, 0)),
             dipole_cart: zeros_array2::<3>(0, 0),
             quadrupole_cart: zeros_array2::<6>(0, 0),
+            parked: Vec::new(),
+            moments_1d: [[[[0.0; 3]; MAXL + 1]; MAXL + 1]; 3],
         }
     }
 }
 
 impl MultipoleCgtoWorkspace {
-    fn ensure_dims(&mut self, nao_i: usize, nao_j: usize, cart_rows: usize, cart_cols: usize) {
-        let same_dims = self.nao_i == nao_i
-            && self.nao_j == nao_j
-            && self.cart_rows == cart_rows
-            && self.cart_cols == cart_cols;
-        if same_dims {
+    fn ensure_shape(&mut self, li: usize, lj: usize) {
+        if self.shape == Some((li, lj)) {
             return;
         }
-
-        self.nao_i = nao_i;
-        self.nao_j = nao_j;
-        self.cart_rows = cart_rows;
-        self.cart_cols = cart_cols;
-
-        self.overlap = Array2::zeros((nao_j, nao_i));
-        self.dipole = zeros_array2::<3>(nao_j, nao_i);
-        self.quadrupole = zeros_array2::<6>(nao_j, nao_i);
-
-        self.overlap_cart = Array2::zeros((cart_rows, cart_cols));
-        self.dipole_cart = zeros_array2::<3>(cart_rows, cart_cols);
-        self.quadrupole_cart = zeros_array2::<6>(cart_rows, cart_cols);
+        if self.parked.is_empty() {
+            self.parked.resize_with((MAXL + 1) * (MAXL + 1), || None);
+        }
+        let incoming = self.parked[li * (MAXL + 1) + lj].take().unwrap_or_else(|| {
+            let (nao_i, nao_j) = (MSAO[li], MSAO[lj]);
+            let (cart_rows, cart_cols) = (MLAO[lj], MLAO[li]);
+            MultipoleBlocks {
+                overlap: Array2::zeros((nao_j, nao_i)),
+                dipole: zeros_array2::<3>(nao_j, nao_i),
+                quadrupole: zeros_array2::<6>(nao_j, nao_i),
+                overlap_cart: Array2::zeros((cart_rows, cart_cols)),
+                dipole_cart: zeros_array2::<3>(cart_rows, cart_cols),
+                quadrupole_cart: zeros_array2::<6>(cart_rows, cart_cols),
+            }
+        });
+        let outgoing = MultipoleBlocks {
+            overlap: std::mem::replace(&mut self.overlap, incoming.overlap),
+            dipole: std::mem::replace(&mut self.dipole, incoming.dipole),
+            quadrupole: std::mem::replace(&mut self.quadrupole, incoming.quadrupole),
+            overlap_cart: std::mem::replace(&mut self.overlap_cart, incoming.overlap_cart),
+            dipole_cart: std::mem::replace(&mut self.dipole_cart, incoming.dipole_cart),
+            quadrupole_cart: std::mem::replace(&mut self.quadrupole_cart, incoming.quadrupole_cart),
+        };
+        if let Some((old_i, old_j)) = self.shape {
+            self.parked[old_i * (MAXL + 1) + old_j] = Some(outgoing);
+        }
+        self.shape = Some((li, lj));
     }
 
     fn reset(&mut self) {
@@ -116,11 +140,9 @@ pub fn multipole_cgto_into(
     intcut: Real,
     workspace: &mut MultipoleCgtoWorkspace,
 ) {
-    let nao_i = MSAO[cgto_i.angular];
-    let nao_j = MSAO[cgto_j.angular];
     let cart_rows = MLAO[cgto_j.angular];
     let cart_cols = MLAO[cgto_i.angular];
-    workspace.ensure_dims(nao_i, nao_j, cart_rows, cart_cols);
+    workspace.ensure_shape(cgto_i.angular, cgto_j.angular);
     workspace.reset();
 
     let max_lsum = cgto_i.angular + cgto_j.angular;
@@ -167,32 +189,46 @@ pub fn multipole_cgto_into(
             }
             let cc = ci * cj * pre;
 
-            for (mli, li) in li_cart.iter().enumerate().take(cart_cols) {
-                for (mlj, lj) in lj_cart.iter().enumerate().take(cart_rows) {
-                    let mut m0 = [0.0; 3];
-                    let mut m1 = [0.0; 3];
-                    let mut m2 = [0.0; 3];
-
-                    for k in 0..3 {
+            // The 1D moments depend only on (axis, l_j, l_i), not on the
+            // Cartesian component: evaluate each once per primitive pair. Every
+            // entry is the same arithmetic the per-component loop did.
+            for (k, axis) in workspace.moments_1d.iter_mut().enumerate() {
+                for (lj, row) in axis.iter_mut().enumerate().take(cgto_j.angular + 1) {
+                    for (li, entry) in row.iter_mut().enumerate().take(cgto_i.angular + 1) {
                         let mut vv = [0.0; MAXL2 + 1];
                         let mut vi = [0.0; MAXL + 1];
                         let mut vj = [0.0; MAXL + 1];
-                        vi[li[k]] = 1.0;
-                        vj[lj[k]] = 1.0;
+                        vi[li] = 1.0;
+                        vj[lj] = 1.0;
 
-                        horizontal_shift(rpi[k], li[k], &mut vi);
-                        horizontal_shift(rpj[k], lj[k], &mut vj);
-                        form_product(&vi, &vj, li[k], lj[k], &mut vv);
+                        horizontal_shift(rpi[k], li, &mut vi);
+                        horizontal_shift(rpj[k], lj, &mut vj);
+                        form_product(&vi, &vj, li, lj, &mut vv);
 
                         // `windows(3)` hands the (l, l+1, l+2) triple of `s1d` to
                         // the body as one fixed-length slice, so the three shifted
                         // reads need no separate bounds check.
-                        for (&coeff, s) in vv[..=li[k] + lj[k]].iter().zip(s1d.windows(3)) {
-                            m0[k] += s[0] * coeff;
-                            m1[k] += s[1] * coeff;
-                            m2[k] += s[2] * coeff;
+                        let mut moments = [0.0; 3];
+                        for (&coeff, s) in vv[..=li + lj].iter().zip(s1d.windows(3)) {
+                            moments[0] += s[0] * coeff;
+                            moments[1] += s[1] * coeff;
+                            moments[2] += s[2] * coeff;
                         }
+                        *entry = moments;
                     }
+                }
+            }
+
+            for (mli, li) in li_cart.iter().enumerate().take(cart_cols) {
+                for (mlj, lj) in lj_cart.iter().enumerate().take(cart_rows) {
+                    let t = [
+                        workspace.moments_1d[0][lj[0]][li[0]],
+                        workspace.moments_1d[1][lj[1]][li[1]],
+                        workspace.moments_1d[2][lj[2]][li[2]],
+                    ];
+                    let m0 = [t[0][0], t[1][0], t[2][0]];
+                    let m1 = [t[0][1], t[1][1], t[2][1]];
+                    let m2 = [t[0][2], t[1][2], t[2][2]];
 
                     let overlap = m0[0] * m0[1] * m0[2];
                     let mx1 = m1[0] * m0[1] * m0[2];

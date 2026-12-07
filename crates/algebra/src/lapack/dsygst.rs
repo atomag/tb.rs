@@ -1251,6 +1251,7 @@ fn dsygst_itype2_3_lower_blocked_checked(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn dsygst_itype1_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
     let n = a.nrows();
@@ -1277,6 +1278,7 @@ pub(crate) fn dsygst_itype1_lower_in_place_with_scratch(
     dsygst_itype1_lower_blocked_checked(a, b, scratch)
 }
 
+#[cfg(test)]
 pub(crate) fn dsygst_itype2_3_upper_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
     let n = a.nrows();
@@ -1304,6 +1306,7 @@ pub(crate) fn dsygst_itype2_3_upper_in_place_with_scratch(
     dsygst_itype2_3_upper_blocked_checked(a, b, scratch)
 }
 
+#[cfg(test)]
 pub(crate) fn dsygst_itype2_3_lower_in_place(a: &mut Array2<Real>, b: &Array2<Real>) -> Result<()> {
     validate_inputs(a, b, "dsygst")?;
     let n = a.nrows();

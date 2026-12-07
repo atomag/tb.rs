@@ -67,10 +67,7 @@ fn water() -> Structure {
 
 fn resident(structure: Structure) -> GxtbCalculation {
     Gxtb::default()
-        .with_execution(gxtb::scf::ExecutionPolicy {
-            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-            scf: gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
-        })
+        .with_execution(gxtb::scf::ExecutionPolicy::resident_webgpu_required())
         .prepare(structure)
         .expect("required resident field backend")
 }

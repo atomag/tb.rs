@@ -6,7 +6,7 @@
 //! ledger. No model coefficient, occupation or accepted SCF state is changed.
 
 use super::*;
-use crate::xtb::gxtb::scf::{IterationPolicy, OneElectronPolicy};
+use crate::xtb::gxtb::scf::IterationPolicy;
 use std::collections::BTreeMap;
 
 /// Products explicitly requested from the CPU fixed-density objective.
@@ -101,8 +101,7 @@ impl GxtbCalculation {
         use crate::xtb::gxtb::spin::Polarization;
         let structure = self.system.prepared_structure();
         let execution = self.method.execution();
-        if execution.one_electron.resolve_for_geometry(0, structure.periodic) != OneElectronPolicy::CpuF64
-            || execution.scf.resolve_for_geometry(0, structure.periodic) != IterationPolicy::CpuF64
+        if execution.scf != IterationPolicy::CpuF64
             || !self.system.interactions.supports_quadratic_charge() {
             return Err(Error::InvalidInput("scalar workspace requires native CPU g-xTB with supported quadratic charge interactions".into()));
         }
@@ -193,8 +192,7 @@ impl GxtbCalculation {
         ->Result<impl FnMut(&[Array2<Real>])->Result<Vec<Array2<Real>>> + 'a> {
         let structure=self.system.prepared_structure();
         let execution=self.method.execution();
-        if execution.one_electron.resolve_for_geometry(0,structure.periodic)!=OneElectronPolicy::CpuF64
-            || execution.scf.resolve_for_geometry(0,structure.periodic)!=IterationPolicy::CpuF64
+        if execution.scf!=IterationPolicy::CpuF64
             || !self.system.interactions.supports_quadratic_charge() || self.system.dispersion.scf_d4().is_none() {
             return Err(Error::InvalidInput("response Fock workspace requires native CPU g-xTB".into()));
         }
@@ -246,12 +244,7 @@ impl GxtbCalculation {
         self.require_gamma_state()?;
         let structure = self.system.prepared_structure();
         let execution = self.method.execution();
-        if execution
-            .one_electron
-            .resolve_for_geometry(0, structure.periodic)
-            != OneElectronPolicy::CpuF64
-            || execution.scf.resolve_for_geometry(0, structure.periodic) != IterationPolicy::CpuF64
-        {
+        if execution.scf != IterationPolicy::CpuF64 {
             return Err(Error::InvalidInput(
                 "fixed-density objective requires an explicit CPU-f64 calculation".into(),
             ));

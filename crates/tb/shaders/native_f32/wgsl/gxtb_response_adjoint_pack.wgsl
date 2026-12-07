@@ -34,16 +34,3 @@ fn gxtb_response_adjoint_pack_main(@builtin(global_invocation_id) gid:vec3<u32>,
     if !finite4(a.position)||!finite4(a.adjoint) {atomicOr(&status,4u);return;}
     atoms[i]=a;
 }
-@compute @workgroup_size(64,1,1)
-fn gxtb_response_anisotropy_pack_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>) {
-    let i=gid.x+gid.y*grid.x*64u;let n=params.counts.x;
-    if i>=n {return;}
-    if i>=arrayLength(&atoms) {atomicOr(&status,1u);return;}
-    var a:Atom;atoms[i]=a;let length=arrayLength(&rows);let base=params.bases.w;
-    if n>arrayLength(&positions)||base>length {atomicOr(&status,1u);return;}
-    if n>(length-base)/3u {atomicOr(&status,1u);return;}
-    a.position=positions[i].position;
-    for(var c=0u;c<3u;c+=1u) {let v=rows[base+3u*i+c];a.adjoint[c]=v.x+v.y;}
-    if !finite4(a.position)||!finite4(a.adjoint) {atomicOr(&status,4u);return;}
-    atoms[i]=a;
-}

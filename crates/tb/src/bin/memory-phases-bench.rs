@@ -6,8 +6,8 @@ use std::{io::{self, Write}, path::Path, time::Instant};
 use tb::xtb::gxtb;
 
 use tb::{
-    xtb::{Gfn2, Gxtb, XtbCalculation, XtbModel},
     ScfOptions,
+    xtb::{Gfn2, Gxtb, XtbCalculation, XtbModel},
 };
 
 fn main() {
@@ -19,9 +19,9 @@ fn main() {
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    if args.len() != 8 {
+    if !(8..=9).contains(&args.len()) {
         bail!(
-            "usage: {} METHOD INPUT CHARGE UNPAIRED energy|gradient fresh|warm REPS|serve",
+            "usage: {} METHOD INPUT CHARGE UNPAIRED energy|gradient fresh|warm REPS|serve [KT_HARTREE]",
             args[0]
         );
     }
@@ -49,14 +49,19 @@ fn run() -> Result<()> {
         "gxtb-cpu" => XtbModel::Gxtb(
             Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy::cpu_reference()),
         ),
-        "gxtb-gpu" => XtbModel::Gxtb(Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy {
-            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-            scf: gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
-        })),
+        "gxtb-gpu" => XtbModel::Gxtb(Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy::resident_webgpu_required())),
         _ => bail!("invalid method"),
     };
+    let electronic_temperature = args
+        .get(8)
+        .map(|value| value.parse::<f64>().context("electronic temperature"))
+        .transpose()?
+        .map(tb::xtb::ElectronicTemperature::explicit)
+        .transpose()?
+        .unwrap_or_default();
     let options = ScfOptions {
         max_iter: 400,
+        electronic_temperature,
         ..ScfOptions::default()
     };
     let mut calculation: Option<XtbCalculation> = None;
@@ -128,7 +133,7 @@ fn run() -> Result<()> {
         println!(
             "{}",
             serde_json::json!({"phase_probe":"e2e", "method":args[1], "operation":args[5],
-            "mode":args[6], "repetition":rep, "n":calc.basis().nao(), "nat":structure.natoms,
+            "mode":args[6], "kt_hartree":args.get(8), "repetition":rep, "n":calc.basis().nao(), "nat":structure.natoms,
             "wall_s":elapsed, "energy":energy.total, "iterations":energy.convergence.iterations,
             "converged":energy.convergence.converged, "gradient":gradient, "stress":stress,
             "gpu_telemetry":gpu_telemetry})

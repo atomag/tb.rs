@@ -8,8 +8,6 @@ mod tests {
     use crate::basis::r#type::Cgto;
     use crate::basis::BasisSet;
     use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput, DenseFockStateGeneration};
-    #[cfg(feature = "webgpu")]
-    use crate::scf::f32_native::{GxtbKfockDirectInputF32, GxtbKfockShellMetaF32, WebGpuContext};
     use crate::xtb::gxtb::environment::ChargeEquilibrationInput;
     use crate::xtb::gxtb::Model;
     use mctc::io::{Element, Structure};
@@ -912,6 +910,80 @@ mod tests {
     }
 
     #[test]
+    fn gradient_products_follow_the_labelled_energy_state() {
+        let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
+        let build = || {
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+                .expect("build production released exchange runtime")
+        };
+        let input = DenseFockInput {
+            structure: &structure,
+            basis: &basis,
+            overlap: &overlap,
+            density: &densities,
+            nspin: 1,
+            charge_shell_charges: Some(qsh.view()),
+        };
+        let generation = DenseFockStateGeneration::new(3);
+        let labelled = |runtime: &mut gxtb::exchange::Fock| {
+            runtime.energy_for_generation(input, Some(generation)).expect("labelled energy");
+        };
+
+        // Reuse after SCF: the same density storage, geometry and charges,
+        // also across the matching next-Fock handoff.
+        let mut runtime = build();
+        labelled(&mut runtime);
+        let mut fock = vec![Array2::zeros(overlap.raw_dim())];
+        runtime.add_fock_for_generation(input, &mut fock, Some(generation)).unwrap();
+        assert!(runtime.takes_retained_gradient_products_for_test(input));
+        assert!(!runtime.takes_retained_gradient_products_for_test(input), "one gradient consumes them");
+
+        // An unlabelled energy state retains nothing.
+        runtime.energy_for_generation(input, None).unwrap();
+        assert!(!runtime.takes_retained_gradient_products_for_test(input));
+
+        // A Fock build of another state ends the labelled one.
+        labelled(&mut runtime);
+        runtime.add_fock_for_generation(input, &mut fock, None).unwrap();
+        assert!(!runtime.takes_retained_gradient_products_for_test(input));
+
+        // A changed density (other storage with other values) is rebuilt.
+        labelled(&mut runtime);
+        let changed = vec![&densities[0] * 0.5];
+        assert!(!runtime.takes_retained_gradient_products_for_test(DenseFockInput { density: &changed, ..input }));
+
+        // A moved geometry (as after `replace_structure`) is rebuilt.
+        labelled(&mut runtime);
+        let mut moved = structure.clone();
+        moved.positions[0][0] += 1.0e-3;
+        assert!(!runtime.takes_retained_gradient_products_for_test(DenseFockInput { structure: &moved, ..input }));
+
+        // Changed shell charges are rebuilt.
+        labelled(&mut runtime);
+        let charges = &qsh + 1.0e-3;
+        assert!(!runtime.takes_retained_gradient_products_for_test(
+            DenseFockInput { charge_shell_charges: Some(charges.view()), ..input }
+        ));
+
+        // The reused products give the derivative of a fresh rebuild.
+        let derive = |runtime: &mut gxtb::exchange::Fock| {
+            runtime
+                .kfock_runtime_derivative_for_density_with_shell_charges(
+                    &structure, &basis, &overlap, &densities, 1, Some(qsh.view()),
+                )
+                .expect("exchange derivative")
+        };
+        let mut reused = build();
+        labelled(&mut reused);
+        let reused = derive(&mut reused);
+        let rebuilt = derive(&mut build());
+        assert_matrix_close("reused explicit gradient", &reused.explicit_mulliken_bocorr_gradient,
+            &rebuilt.explicit_mulliken_bocorr_gradient, 1.0e-13);
+        assert_matrix_close("reused overlap adjoint", &reused.overlap_handoff_adjoint,
+            &rebuilt.overlap_handoff_adjoint, 1.0e-13);
+    }
+
+    #[test]
     fn runtime_combined_gradient_avoids_coordinate_fock_replays() {
         let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
         let mut runtime =
@@ -1807,157 +1879,6 @@ mod tests {
             &expected[0],
             0.0,
         );
-    }
-
-    #[test]
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-    fn complete_direct_webgpu_kfock_matches_curated_water_owner() {
-        let context = match WebGpuContext::request_blocking() {
-            Ok(context) => context,
-            Err(error) => {
-                eprintln!("skipping curated water direct KFOCK parity: {error}");
-                return;
-            }
-        };
-        #[cfg(target_os = "macos")]
-        assert_eq!(context.adapter_info().backend, wgpu::Backend::Metal);
-        context.validate_all_pipelines_blocking().unwrap();
-
-        let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
-        let build = || {
-            let kfock = GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(
-                &structure,
-                &basis,
-                qsh.view(),
-            )
-            .unwrap();
-            gxtb::exchange::Fock::with_kfock_runtime(
-                gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(
-                    &structure, &basis,
-                )
-                .unwrap(),
-                gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(
-                    &structure, &basis,
-                )
-                .unwrap(),
-                kfock,
-                GxtbExchangeTermWeights::production_defaults(),
-            )
-            .unwrap()
-        };
-        let input = DenseFockInput {
-            structure: &structure,
-            basis: &basis,
-            overlap: &overlap,
-            density: &densities,
-            nspin: 1,
-            charge_shell_charges: Some(qsh.view()),
-        };
-
-        let mut cpu_owner = build();
-        let expected_energy = cpu_owner.energy_for_generation(input, None).unwrap();
-        let mut combined = vec![Array2::zeros((basis.nao(), basis.nao()))];
-        cpu_owner.add_fock(input, &mut combined).unwrap();
-        let expected_response = cpu_owner
-            .last_shell_potential_handoff()
-            .expect("CPU KFOCK shell-response handoff")
-            .to_owned();
-        let mut expected_cache = combined[0].clone();
-        for mu in 0..basis.nao() {
-            let shell_mu = basis.ao2sh[mu];
-            for nu in 0..basis.nao() {
-                let shell_nu = basis.ao2sh[nu];
-                expected_cache[[mu, nu]] += 0.5
-                    * overlap[[mu, nu]]
-                    * (expected_response[shell_mu] + expected_response[shell_nu]);
-            }
-        }
-
-        let mut coefficient_owner = build();
-        let mut prepared = Default::default();
-        coefficient_owner
-            .prepare_direct_webgpu_coefficients_f32_into(input, &mut prepared)
-            .expect("prepare curated water direct KFOCK coefficients");
-        let shell_meta = prepared
-            .shell_owner_local
-            .iter()
-            .zip(&prepared.shell_ao_range)
-            .map(|(&owner_local, &ao_range)| GxtbKfockShellMetaF32 {
-                owner_local,
-                ao_range,
-                angular_pad: [0, 0],
-                reserved: [0, 0],
-            })
-            .collect::<Vec<_>>();
-        let density_f32 = densities[0]
-            .iter()
-            .map(|&value| value as f32)
-            .collect::<Vec<_>>();
-        let overlap_f32 = overlap
-            .iter()
-            .map(|&value| value as f32)
-            .collect::<Vec<_>>();
-
-        context.reset_telemetry();
-        let actual = context
-            .gxtb_kfock_direct_f32(GxtbKfockDirectInputF32 {
-                density: &density_f32,
-                overlap: &overlap_f32,
-                invariant_scale: &prepared.invariant_scale,
-                local_correction_scale_fields: &prepared.local_correction_scale_fields,
-                onsite_lambda: &prepared.onsite_lambda,
-                shell_meta: &shell_meta,
-                charge_derivative: &prepared.charge_derivative,
-                rotational_derivative: &prepared.rotational_derivative,
-                atom_count: prepared.atom_count,
-                max_local_shells: prepared.max_local_shells,
-                nspin: 1,
-                n: prepared.n,
-            })
-            .expect("execute curated water direct WebGPU KFOCK");
-
-        let mut max_fock_error = 0.0_f64;
-        for (index, (&value, &expected)) in
-            actual.fock.iter().zip(expected_cache.iter()).enumerate()
-        {
-            let error = (f64::from(value) - expected).abs();
-            max_fock_error = max_fock_error.max(error);
-            assert!(
-                error <= 8.0e-5,
-                "curated water direct KFOCK AO {index}: {} versus {expected:.12e}, error={error:.3e}",
-                value
-            );
-        }
-        let mut max_response_error = 0.0_f64;
-        for (shell, (&value, &expected)) in actual
-            .scalar_response
-            .iter()
-            .zip(expected_response.iter())
-            .enumerate()
-        {
-            let error = (f64::from(value) - expected).abs();
-            max_response_error = max_response_error.max(error);
-            assert!(
-                error <= 8.0e-5,
-                "curated water direct KFOCK response {shell}: {} versus {expected:.12e}, error={error:.3e}",
-                value
-            );
-        }
-        let energy_error = (f64::from(actual.energy) - expected_energy).abs();
-        assert!(
-            energy_error <= 8.0e-5,
-            "curated water direct KFOCK energy: {} versus {expected_energy:.12e}, error={energy_error:.3e}",
-            actual.energy
-        );
-        eprintln!(
-            "OBSERVATION {{\"experiment_id\":\"P4a-real-water-kfock\",\"nao\":{},\"max_fock_error\":{max_fock_error:.12e},\"max_response_error\":{max_response_error:.12e},\"energy_error\":{energy_error:.12e}}}",
-            basis.nao()
-        );
-        let telemetry = context.telemetry_snapshot();
-        assert_eq!(telemetry.submissions, 1);
-        assert_eq!(telemetry.dispatches, 11);
-        assert_eq!(telemetry.hard_waits, 1);
-        assert_eq!(telemetry.readback_calls, 1);
     }
 
     #[test]

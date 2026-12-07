@@ -119,42 +119,6 @@ fn session_retains_and_invalidates_preparation() {
 
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 #[test]
-fn gpu_h0_keeps_the_integral_owner() {
-    let molecule = Structure::new(
-        vec![Element::H, Element::H],
-        vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
-    )
-    .unwrap();
-    let mut calculation = Gxtb::default()
-        .with_execution(gxtb::scf::ExecutionPolicy {
-            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-            ..gxtb::scf::ExecutionPolicy::default()
-        })
-        .prepare(molecule)
-        .unwrap();
-    let pointer = calculation.overlap().expect("prepared overlap").as_ptr();
-    let first = calculation.energy(&ScfOptions::default()).unwrap();
-    assert!(first.convergence.converged);
-    assert_eq!(
-        calculation.work.prepared_overlap().unwrap().as_ptr(),
-        pointer
-    );
-    calculation.reset_state();
-    let repeated = calculation.energy(&ScfOptions::default()).unwrap();
-    assert_eq!(first.total, repeated.total);
-    assert_eq!(
-        first.convergence.iterations,
-        repeated.convergence.iterations
-    );
-    assert_eq!(calculation.work.preparations(), 1);
-    assert_eq!(
-        calculation.work.prepared_overlap().unwrap().as_ptr(),
-        pointer
-    );
-}
-
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-#[test]
 fn gpu_telemetry_tracks_one_session_across_state_and_geometry_changes() {
     let molecule = Structure::new(
         vec![Element::O, Element::H, Element::H],
@@ -165,10 +129,8 @@ fn gpu_telemetry_tracks_one_session_across_state_and_geometry_changes() {
         ],
     )
     .unwrap();
-    let method = Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy {
-        one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-        scf: gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
-    });
+    let method =
+        Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy::resident_webgpu_required());
     let mut session = method.clone().prepare(molecule.clone()).unwrap();
     assert!(session.gpu_telemetry().is_none());
     let options = ScfOptions::default();

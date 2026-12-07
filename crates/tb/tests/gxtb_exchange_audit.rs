@@ -5089,30 +5089,6 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
         0.0,
         "cluster-1 BO damping matrix",
     );
-    assert_rank4_close(
-        replay
-            .onsite_ri_bo_sources
-            .local_correction_scales
-            .onsite_rotational_invariance_tensor
-            .view(),
-        gxtb_fock_onsite_ri_scaling_tensor_from_tables(&basis)
-            .expect("build table-backed onsite-RI tensor")
-            .view(),
-        0.0,
-        "onsite-RI tensor",
-    );
-    assert_rank4_close(
-        replay
-            .onsite_ri_bo_sources
-            .local_correction_scales
-            .onsite_fock_exchange_tensor
-            .view(),
-        gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis)
-            .expect("build table-backed onsite-FX tensor")
-            .view(),
-        0.0,
-        "onsite-FX tensor paired with onsite-RI replay",
-    );
 
     let scatter_indices = (0..basis.nao())
         .map(|slot| slot * (basis.nao() + 1))
@@ -9766,8 +9742,10 @@ fn kfock_hadamard_complete_sources_stay_distinct() {
     let shell_scale = Array2::<Real>::ones((basis.nsh, basis.nsh));
     let scale_fields =
         GxtbKfockLocalCorrectionScales::from_gxtb_tables(&structure, &basis).unwrap();
+    let onsite_fx = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
+    let onsite_ri = gxtb_fock_onsite_ri_scaling_tensor_from_tables(&basis).unwrap();
     let scales = scale_fields
-        .scale_inputs_with_prefactors(&basis, shell_scale.view())
+        .scale_inputs_with_prefactors(&basis, &onsite_fx, &onsite_ri, shell_scale.view())
         .unwrap();
 
     let density_overlap_source_matrix = Array2::<Real>::from_elem((nao, nao), 1.0);
@@ -14006,9 +13984,9 @@ fn onsite_ri_hadamard_add_updates_only_same_shell_blocks() {
     );
     assert_close(
         target[[4, 4]],
-        0.0,
-        0.0,
-        "onsite-RI skips scales below machine-epsilon threshold",
+        Real::EPSILON * 0.25 * 44.25,
+        1.0e-20,
+        "onsite-RI applies tiny nonzero scales; only exact zero is skipped",
     );
     assert_close(
         target[[5, 5]],
@@ -19845,33 +19823,15 @@ fn kfock_cluster1_scale_fields_from_tables_map_table_backed_candidate_slots() {
         fields.atom_bond_order_damping_matrix.dim(),
         expected_bocorr.dim()
     );
-    assert_eq!(fields.onsite_fock_exchange_tensor.dim(), expected_fx.dim());
-    assert_eq!(
-        fields.onsite_rotational_invariance_tensor.dim(),
-        expected_ri.dim()
-    );
     assert_close(
         fields.atom_bond_order_damping_matrix[[0, 1]],
         expected_bocorr[[0, 1]],
         0.0,
         "cluster1 atom BO table-backed candidate slot 0x350",
     );
-    assert_close(
-        fields.onsite_fock_exchange_tensor[[1, 0, 0, 0]],
-        expected_fx[[1, 0, 0, 0]],
-        0.0,
-        "cluster1 onsite-FX tensor slot 0x1a0",
-    );
-    assert_close(
-        fields.onsite_rotational_invariance_tensor[[0, 0, 2, 1]],
-        expected_ri[[0, 0, 2, 1]],
-        0.0,
-        "cluster1 onsite-RI tensor slot 0x290",
-    );
-
     let shell_scale = Array2::from_elem((basis.nsh, basis.nsh), 0.07);
     let inputs = fields
-        .scale_inputs_with_prefactors(&basis, shell_scale.view())
+        .scale_inputs_with_prefactors(&basis, &expected_fx, &expected_ri, shell_scale.view())
         .unwrap();
     assert_close(
         inputs.shell_scale[[0, 0]],
@@ -19906,7 +19866,7 @@ fn kfock_cluster1_scale_fields_from_tables_map_table_backed_candidate_slots() {
 
     let wrong_shell_scale = Array2::zeros((basis.nsh - 1, basis.nsh));
     let err = fields
-        .scale_inputs_with_prefactors(&basis, wrong_shell_scale.view())
+        .scale_inputs_with_prefactors(&basis, &expected_fx, &expected_ri, wrong_shell_scale.view())
         .expect_err("wrong shell-scale shape must be rejected before cluster assembly");
     assert!(
         err.to_string().contains("shell scale arg4 slot 0x140"),

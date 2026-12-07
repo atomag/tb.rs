@@ -19,7 +19,7 @@ mod spectral;
 mod thermal;
 pub use thermal::CpuRootThermalTrialReport;
 
-use super::scf::{IterationPolicy, OneElectronPolicy};
+use super::scf::IterationPolicy;
 use super::{Gxtb, GxtbCalculation};
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
@@ -185,7 +185,7 @@ pub struct CpuRootTrialReport {
 /// use tb::xtb::{Gxtb, ScfOptions};
 /// use tb::xtb::gxtb::GxtbCpuRootSearch;
 /// # fn run(structure: mctc::io::Structure) -> tb::error::Result<()> {
-/// let options = ScfOptions { energy_threshold: 1e-11, density_threshold: 1e-12,
+/// let options = ScfOptions { energy_tolerance: 1e-11, density_tolerance: 1e-12,
 ///     ..ScfOptions::default() };
 /// let mut search = GxtbCpuRootSearch::new(Gxtb::default(), structure, options)?;
 /// search.solve_primary()?;
@@ -601,8 +601,7 @@ impl GxtbCpuRootSearch {
 }
 
 fn validate_controls(method: &Gxtb, options: &ScfOptions) -> Result<()> {
-    if method.execution().one_electron != OneElectronPolicy::CpuF64
-        || method.execution().scf != IterationPolicy::CpuF64
+    if method.execution().scf != IterationPolicy::CpuF64
         || !matches!(
             options.electronic_temperature,
             ElectronicTemperature::MethodDefault | ElectronicTemperature::Explicit(0.0)

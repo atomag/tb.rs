@@ -164,7 +164,7 @@ fn terminal_frame_kernels_cover_odd_tiles_and_match_f64() {
         context.encode_dispatch(&mut encoder, find_kernel("spectral_terminal_frame_materialize_main").unwrap(),
             &[(0,&params),(1,&xb),(2,&qb),(3,&product)], groups);
         context.encode_dispatch(&mut encoder, find_kernel("spectral_terminal_frame_copy_main").unwrap(),
-            &[(0,&params),(1,&qb),(3,&copied)], [div_ceil((n*n) as u32,64),1,1]);
+            &[(0,&params),(1,&qb),(3,&copied)], linear_workgroups_2d(div_ceil((n*n) as u32,64)));
         let values = context.begin_readback_many(encoder,
             &[(&metric,n*n*4),(&product,n*n*4),(&copied,n*n*4)], "frame odd-tile oracle",
         ).unwrap().wait_decode(|b| {
@@ -182,6 +182,75 @@ fn terminal_frame_kernels_cover_odd_tiles_and_match_f64() {
         }
         assert_eq!(values[2].as_slice(),q.as_slice().unwrap(),"full copy write coverage n={n}");
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn flat_dispatches_beyond_one_dimension_cover_every_element() {
+    // n^2 / 64 = 68908 > 65535 workgroups: a flat 1D dispatch would be invalid.
+    let n = 2100_usize;
+    let flat = div_ceil((n * n) as u32, 64);
+    assert!(flat > PORTABLE_MAX_COMPUTE_WORKGROUPS_PER_DIMENSION);
+    assert!(check_workgroup_dimensions("flat", [flat, 1, 1]).is_err());
+    let groups = linear_workgroups_2d(flat);
+    assert!(check_workgroup_dimensions("tiled", groups).is_ok());
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let source: Vec<f32> = (0..n * n).map(|i| (i % 4093) as f32 + 1.0).collect();
+    let input = context.create_storage("flat dispatch input", &source).unwrap();
+    let output = context
+        .create_mutable_readback_storage("flat dispatch output", &vec![0.0_f32; n * n])
+        .unwrap();
+    let params = context.create_uniform("flat dispatch params", &MatrixParamsGpu {
+        n: n as u32, m: n as u32, inner: 1, cols: 0, diagonal_floor: 0.0,
+        reserved0: 0.0, reserved1: 0.0, reserved2: 0.0,
+    });
+    let mut encoder = context.device.create_command_encoder(&Default::default());
+    context.encode_dispatch(
+        &mut encoder,
+        find_kernel("spectral_terminal_frame_copy_main").unwrap(),
+        &[(0, &params), (1, &input), (3, &output)],
+        groups,
+    );
+    let copied = context
+        .begin_readback_many(encoder, &[(&output, n * n * 4)], "flat dispatch copy")
+        .unwrap()
+        .wait_decode(|b| pod_vec_from_bytes::<f32>(b[0], n * n, "flat dispatch copy"))
+        .unwrap();
+    assert!(copied == source, "every element of a 2D-tiled flat dispatch is copied");
+    // Indirect dispatches are not rejected by the host check: probe what the
+    // device does with an over-limit X count.
+    let indirect = context.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("flat dispatch indirect"),
+        size: 12,
+        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    context.write_buffer(&indirect, 0, bytemuck::cast_slice(&[flat, 1_u32, 1]));
+    context.write_buffer(&output, 0, bytemuck::cast_slice(&vec![0.0_f32; n * n]));
+    let pipeline = context.pipeline(find_kernel("spectral_terminal_frame_copy_main").unwrap());
+    let bind_group = context.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("flat dispatch indirect"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: input.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: output.as_entire_binding() },
+        ],
+    });
+    let mut encoder = context.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups_indirect(&indirect, 0);
+    }
+    let indirect_copy = context
+        .begin_readback_many(encoder, &[(&output, n * n * 4)], "flat dispatch indirect copy")
+        .unwrap()
+        .wait_decode(|b| pod_vec_from_bytes::<f32>(b[0], n * n, "flat dispatch indirect copy"))
+        .unwrap();
+    let copied_elements = indirect_copy.iter().zip(&source).filter(|(a, b)| a == b).count();
+    eprintln!("INDIRECT_OVER_LIMIT groups={flat} copied={copied_elements} of {}", n * n);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -428,8 +497,7 @@ fn precision_spectral_policy_and_standalone_metric_ownership() {
     assert!(!ScfSpectralResident::precision_aware_dimension(528));
     assert!(ScfSpectralResident::precision_aware_dimension(529));
     assert!(ScfSpectralResident::precision_aware_dimension(1024));
-    assert!(ScfSpectralResident::precision_aware_dimension(1088));
-    assert!(!ScfSpectralResident::precision_aware_dimension(1089));
+    assert!(ScfSpectralResident::precision_aware_dimension(2772));
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     let n = 17;
     let mut f = vec![0.0_f32; n * n];
@@ -589,7 +657,10 @@ fn precision_spectral_clustered_warm_recurrence_refreshes_metric() {
                     (graph.coefficients(0).unwrap(), n * n * 4),
                     (graph.eigenvalues(0).unwrap(), n * 4),
                     (graph.density(0).unwrap(), n * n * 4),
-                    (graph.decomposition_state(0).unwrap(), 32),
+                    (
+                        graph.decomposition_state(0).unwrap(),
+                        size_of::<super::block_jacobi::BlockJacobiState>(),
+                    ),
                 ],
                 "warm oracle state",
             )
@@ -1008,7 +1079,7 @@ fn terminal_secant_scaling_has_bounded_positive_curvature_and_reset() {
             &mut encoder,
             find_kernel("spectral_terminal_secant_scale_main").unwrap(),
             &[(0, &params), (2, &directions), (4, &state)],
-            [div_ceil((n * n) as u32, 64), 1, 1],
+            linear_workgroups_2d(div_ceil((n * n) as u32, 64)),
         );
         let (scale, d) = context
             .begin_readback_many(
@@ -1886,6 +1957,8 @@ fn round_robin_schedule(n: usize) -> Result<(usize, usize, Vec<[u32; 2]>, Vec<[u
 
 #[path = "canonical.rs"]
 mod canonical;
+#[path = "ov_update.rs"]
+mod ov_update;
 
 pub(super) struct ScfSpectralChannelResident {
     fock: wgpu::Buffer,
@@ -1908,7 +1981,10 @@ pub(super) struct ScfSpectralResident {
     max_sweeps: usize,
     tolerance: f32,
     matrix_params: wgpu::Buffer,
-    occupied_metric_params: wgpu::Buffer,
+    /// SCF metric graph: occupied-first block correction (`reserved1`) and
+    /// symmetric products with an uncompensated small-defect correction
+    /// (`reserved2`), see spectral_metric_repair.wgsl.
+    scf_metric_params: wgpu::Buffer,
     occupation_params: wgpu::Buffer,
     orthogonalizer: wgpu::Buffer,
     alpha_occupation: wgpu::Buffer,
@@ -1918,6 +1994,8 @@ pub(super) struct ScfSpectralResident {
     channels: Vec<ScfSpectralChannelResident>,
     metric_repair: Option<MetricRepairGraph>,
     canonical: Option<canonical::CanonicalizationGraph>,
+    /// Occupied-subspace Riccati update replacing warm full solves.
+    occupied_update: Option<ov_update::OccupiedUpdateGraph>,
     pub(super) terminal_scratch: Option<super::gxtb_resident_scf::TerminalRefinementGraph>,
 }
 
@@ -2077,10 +2155,11 @@ impl ScfSpectralResident {
             tolerance,
             matrix_params: context
                 .create_uniform("resident spectral matrix params", &matrix_params),
-            occupied_metric_params: context.create_uniform(
-                "resident spectral occupied metric params",
+            scf_metric_params: context.create_uniform(
+                "resident spectral SCF metric params",
                 &MatrixParamsGpu {
                     reserved1: 1.0,
+                    reserved2: 1.0,
                     ..matrix_params
                 },
             ),
@@ -2098,6 +2177,7 @@ impl ScfSpectralResident {
             channels,
             metric_repair: None,
             canonical: None,
+            occupied_update: None,
             terminal_scratch: None,
         })
     }
@@ -2105,7 +2185,7 @@ impl ScfSpectralResident {
     // Large-system acceptance is separate from the stricter small-system gate.
     // Keep the established small-matrix route until its numerical gate closes.
     pub(super) const fn precision_aware_dimension(n: usize) -> bool {
-        n > 528 && n <= MAX_BLOCK_JACOBI_N
+        n > 528
     }
 
     pub(super) fn precision_reconditioned(&self) -> bool {
@@ -2205,7 +2285,7 @@ impl ScfSpectralResident {
         context.encode_dispatch_in_pass_with_cursor(
             pass, find_kernel("spectral_terminal_frame_copy_main")?,
             &[(0, &self.matrix_params), (1, &channel.basis), (3, frame)],
-            [div_ceil((self.n * self.n) as u32, 64), 1, 1], cursor,
+            linear_workgroups_2d(div_ceil((self.n * self.n) as u32, 64)), cursor,
         );
         // A second fixed physical pass handles asymmetric AO representability:
         // the first polar pass can lose one of a paired off-diagonal updates.
@@ -2216,7 +2296,7 @@ impl ScfSpectralResident {
         context.encode_dispatch_in_pass_with_cursor(
             pass, find_kernel("spectral_terminal_frame_copy_main")?,
             &[(0, &self.matrix_params), (1, &channel.basis), (3, &channel.coefficients)],
-            [div_ceil((self.n * self.n) as u32, 64), 1, 1], cursor,
+            linear_workgroups_2d(div_ceil((self.n * self.n) as u32, 64)), cursor,
         );
         context.encode_dispatch_in_pass_with_cursor(
             pass, find_kernel("spectral_metric_correct_main")?,
@@ -2226,7 +2306,7 @@ impl ScfSpectralResident {
         context.encode_dispatch_in_pass_with_cursor(
             pass, find_kernel("spectral_terminal_frame_copy_main")?,
             &[(0, &self.matrix_params), (1, &channel.basis), (3, frame)],
-            [div_ceil((self.n * self.n) as u32, 64), 1, 1], cursor,
+            linear_workgroups_2d(div_ceil((self.n * self.n) as u32, 64)), cursor,
         );
         Ok(())
     }
@@ -2317,7 +2397,7 @@ impl ScfSpectralResident {
                 (2, &channel.sorted_vectors),
                 (4, secant),
             ],
-            [div_ceil(n * n, 64), 1, 1],
+            linear_workgroups_2d(div_ceil(n * n, 64)),
             cursor,
         );
         if let Some(frame) = frame {
@@ -2751,6 +2831,47 @@ impl ScfSpectralResident {
         Ok(())
     }
 
+    /// Couple every channel's Jacobi stopping test to the resident DIIS residual.
+    pub(super) fn bind_adaptive_residual(
+        &mut self,
+        context: &WebGpuContext,
+        diis_state: &wgpu::Buffer,
+    ) -> Result<()> {
+        for channel in &mut self.channels {
+            channel.jacobi.bind_adaptive_residual(context, diis_state)?;
+        }
+        Ok(())
+    }
+
+    /// Prepare the occupied-subspace update for eligible SCF frames; call
+    /// after metric repair and before the dispatch template is assembled.
+    pub(super) fn prepare_occupied_update(&mut self, context: &WebGpuContext) -> Result<()> {
+        if !ov_update::OccupiedUpdateGraph::eligible(self) {
+            self.occupied_update = None;
+        } else if !self.occupied_update.as_ref().is_some_and(|graph| graph.matches(self)) {
+            self.occupied_update = Some(ov_update::OccupiedUpdateGraph::new(context, self)?);
+        }
+        Ok(())
+    }
+
+    /// Bind the occupied-subspace update to this SCF's DIIS state,
+    /// controller and `[energy, density]` thresholds (no-op when the frame
+    /// is not eligible).
+    pub(super) fn bind_occupied_update(
+        &mut self,
+        context: &WebGpuContext,
+        diis_state: &wgpu::Buffer,
+        control: &wgpu::Buffer,
+        thresholds: [f32; 2],
+    ) -> Result<()> {
+        if let Some(mut graph) = self.occupied_update.take() {
+            let bound = graph.bind(context, self, diis_state, control, thresholds);
+            self.occupied_update = Some(graph);
+            bound?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn rebind_device_buffers(
         &mut self,
@@ -2791,6 +2912,11 @@ impl ScfSpectralResident {
         for channel in &self.channels {
             target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
             target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
+            if self.occupied_update.is_some() {
+                // The update graph gates its solve, repair and density itself.
+                ov_update::OccupiedUpdateGraph::append_dispatches(target);
+                continue;
+            }
             channel.jacobi.append_dispatches(target);
             target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
             if self.metric_repair.is_some() {
@@ -2866,7 +2992,7 @@ impl ScfSpectralResident {
                     context,
                     &mut pass,
                     cursor,
-                    &self.matrix_params,
+                    &self.scf_metric_params,
                     basis,
                     &channel.fock,
                     &channel.projected,
@@ -2897,9 +3023,13 @@ impl ScfSpectralResident {
                     cursor,
                 );
             }
+            if let Some(update) = &self.occupied_update {
+                update.encode(context, pass, cursor, &channel.jacobi, warm_start)?;
+                continue;
+            }
             channel
                 .jacobi
-                .encode_in_pass_with_cursor(context, &mut pass, cursor);
+                .encode_solve_in_pass(context, &mut pass, cursor, warm_start);
             if self.metric_repair.is_some() {
                 context.encode_dispatch_in_pass_with_cursor(
                     &mut pass,
@@ -2937,7 +3067,7 @@ impl ScfSpectralResident {
                     context,
                     &mut pass,
                     cursor,
-                    &self.occupied_metric_params,
+                    &self.scf_metric_params,
                     &channel.coefficients,
                     &channel.basis,
                 )?;

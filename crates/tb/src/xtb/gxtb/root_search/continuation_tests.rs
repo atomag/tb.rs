@@ -74,7 +74,7 @@ fn lic12_entrypoint_geometry_probe() {
         }
         let positions=structure.positions.iter().map(|p|[p.x,p.y,p.z]).collect::<Vec<_>>();
         let cell=(0..3).map(|i|(0..3).map(|j|structure.lattice.as_ref().unwrap().vectors[(j,i)]).collect::<Vec<_>>()).collect::<Vec<_>>();
-        let mut search=GxtbCpuRootSearch::new_coherent(Gxtb::default(),structure,controls()).unwrap();
+        let mut search=GxtbCpuRootSearch::new(Gxtb::default(),structure,controls()).unwrap();
         let tick=std::time::Instant::now();
         let recovery=search.qualify_reference_with_recovery(250).unwrap();
         let time=tick.elapsed().as_secs_f64();
@@ -151,7 +151,7 @@ fn lic12_reference_recovery() {
     options.scf_progress = Some(ScfProgressCallback::new(|r| {
         println!("LIC12_RECOVERY_SCF,{},{:.17e},{:.17e},{:.17e},{:?}",r.iteration,r.energy,r.delta_e,r.density_rmsd,r.status);
     }));
-    let mut search = GxtbCpuRootSearch::new_coherent(periodic_method(), original.clone(), options).unwrap();
+    let mut search = GxtbCpuRootSearch::new(periodic_method(), original.clone(), options).unwrap();
     let recovery = search.qualify_reference_with_recovery(250).unwrap().unwrap();
     println!("LIC12_NEWTON {recovery:?}");
     assert_eq!(search.options.max_iter,250);
@@ -190,7 +190,7 @@ fn lic12_reference_recovery() {
 #[test]
 fn continuation_lic12_derivatives() {
     let original = fixture("lic12");
-    let mut search = GxtbCpuRootSearch::new_coherent(periodic_method(), original.clone(), controls()).unwrap();
+    let mut search = GxtbCpuRootSearch::new(periodic_method(), original.clone(), controls()).unwrap();
     assert!(search.reference().is_err());
     search.qualify_reference_with_recovery(250).unwrap();
     let derivative = search.qualified_gradient().unwrap();
@@ -218,7 +218,7 @@ fn continuation_lic12_derivatives() {
 #[test]
 fn zero_recovery_preserves_state() {
     let mut options=controls(); options.max_iter=1;
-    let mut search=GxtbCpuRootSearch::new_coherent(periodic_method(),fixture("lic12"),options).unwrap();
+    let mut search=GxtbCpuRootSearch::new(periodic_method(),fixture("lic12"),options).unwrap();
     let error=search.qualify_reference_with_recovery(0).unwrap_err().to_string();
     assert!(error.contains("finite root SCF failed to converge after 1 iterations"));
     assert_eq!(search.primary_history().len(),1);
@@ -242,7 +242,7 @@ fn coherent_terminal_density() {
     let primitive=fixture("graphite");
     let sampled=crate::xtb::gxtb::GxtbPeriodicSampling::new(&primitive,[2,2,1],0,4*primitive.natoms).unwrap();
     let method=Gxtb::default().with_gamma_exchange_truncation(3.0,4.0).unwrap();
-    let mut search=GxtbCpuRootSearch::new_coherent(method,sampled.supercell().clone(),controls()).unwrap();
+    let mut search=GxtbCpuRootSearch::new(method,sampled.supercell().clone(),controls()).unwrap();
     search.qualify_with_polish(250).unwrap();
     let primary_translation_policy = search.options.execution.translation_blocks;
     search.qualified_gradient_with_polish(250).unwrap();
@@ -250,7 +250,6 @@ fn coherent_terminal_density() {
     let state=search.current.state().unwrap().unwrap();
     let mut reconstructed=state.clone(); reconstructed.update_density();
     assert!(density_distance(state,&reconstructed)<1e-13);
-    assert!(!search.options.execution.range_i_enabled);
     let certificate=search.certificate().unwrap().clone();
     assert_eq!(certificate.energy_threshold,1e-11);
     assert_eq!(certificate.fock_threshold,1e-12);
@@ -262,7 +261,7 @@ fn coherent_terminal_density() {
 
 #[test]
 fn stationary_derivative_preserves_root() {
-    let mut search = GxtbCpuRootSearch::new_coherent(periodic_method(), fixture("liBcc"), controls()).unwrap();
+    let mut search = GxtbCpuRootSearch::new(periodic_method(), fixture("liBcc"), controls()).unwrap();
     search.qualify_current().unwrap();
     search.certificate.as_mut().unwrap().real_stability = CpuRealStabilityStatus::NegativeModeConfirmed;
     let state = search.current.state().unwrap().unwrap().clone();
@@ -288,7 +287,7 @@ fn stationary_cartesian_gradient() {
         vec![Point3::new(0.1,0.2,0.3),Point3::new(1.5,0.1,0.9),Point3::new(-0.4,1.6,-0.1)]).unwrap();
     for unrestricted in [false,true] {
         let method=if unrestricted {Gxtb::default().with_spin_polarization()}else{Gxtb::default()};
-        let mut search=GxtbCpuRootSearch::new_coherent(method,structure.clone(),controls()).unwrap();
+        let mut search=GxtbCpuRootSearch::new(method,structure.clone(),controls()).unwrap();
         search.qualify_with_polish(250).unwrap();
         let gradient=search.qualified_gradient().unwrap();
         let energy_ref = search.result().unwrap().clone();
@@ -305,7 +304,7 @@ fn stationary_periodic_strain() {
     let structure=fixture("liBcc");
     let method=periodic_method().with_dispersion_cutoff(crate::disp::d4::RealspaceCutoff {
         cn:30.0,disp2:50.0,disp3:25.0 },[5.0,5.0]).unwrap();
-    let mut search=GxtbCpuRootSearch::new_coherent(method,structure.clone(),controls()).unwrap();
+    let mut search=GxtbCpuRootSearch::new(method,structure.clone(),controls()).unwrap();
     search.qualify_with_polish(250).unwrap();
     let gradient=search.qualified_gradient().unwrap();
     let energy_ref = search.result().unwrap().clone();

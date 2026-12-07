@@ -304,27 +304,16 @@ impl Gxtb {
             radii.validate_cell(structure)?;
         }
         if self.eeqbc_fragment.is_some() || self.local_response.is_some() {
-            let one = self.execution.one_electron.resolve_for_geometry(0, structure.periodic);
-            let scf = self.execution.scf.resolve_for_geometry(0, structure.periodic);
-            if one != gxtb::scf::OneElectronPolicy::CpuF64
-                || scf != gxtb::scf::IterationPolicy::CpuF64
-            {
+            if self.execution.scf != gxtb::scf::IterationPolicy::CpuF64 {
                 return Err(crate::error::Error::InvalidInput(
                     "selected EEQBC-Fragment/local-response model requires CPU f64; GPU response is unavailable".into(),
                 ));
             }
         }
         if structure.periodic == mctc::io::PeriodicBoundary::Bulk {
-            let one = self.execution.one_electron.resolve_for_geometry(0, structure.periodic);
-            let scf = self.execution.scf.resolve_for_geometry(0, structure.periodic);
-            let cpu = one == gxtb::scf::OneElectronPolicy::CpuF64
-                && scf == gxtb::scf::IterationPolicy::CpuF64;
-            let resident = self.gamma_exchange_truncation.is_some()
-                && one == gxtb::scf::OneElectronPolicy::WebGpuF32Required
-                && scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired;
-            if !cpu && !resident {
+            if self.execution.scf.uses_resident_scf() && self.gamma_exchange_truncation.is_none() {
                 return Err(crate::error::Error::InvalidInput(
-                    "periodic GPU execution requires explicit fixed Gamma radii and paired required resident preparation/SCF; hybrid and fallback policies are unsupported".into()));
+                    "periodic GPU execution requires explicit fixed Gamma radii".into()));
             }
         }
         Ok(())
@@ -374,8 +363,8 @@ impl Gxtb {
         } else {
             let canonical = structure.central_cell_canonicalized()?;
             let model = self.model_for_structure(&canonical)?;
-            let prepared = model.prepare_runtime_pre_scf_components_for_execution(
-                &canonical, canonical.total_charge, self.response_level, &self.execution,
+            let prepared = model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
+                &canonical, canonical.total_charge, self.response_level,
             )?;
             GxtbSystem::from_prepared(&structure, canonical, prepared)?
         };

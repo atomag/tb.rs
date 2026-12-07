@@ -27,112 +27,10 @@ pub(super) fn build_singlepoint_runtime(
     Ok(runtime)
 }
 
-fn prepare_h0(
-    runtime: &mut SinglepointExecutionRuntime,
-    mol: &Structure,
-    components: &Arc<PreparedSystem>,
-    policy: gxtb::scf::OneElectronPolicy,
-    gxtb_adapter: &gxtb::scf::AdapterSelector,
-) -> Result<()> {
-    if policy.requires_dimension_resolution() {
-        return Err(Error::InvalidInput(
-            "g-xTB one-electron crossover policy must be resolved from the AO dimension"
-                .to_string(),
-        ));
-    }
-    if policy == gxtb::scf::OneElectronPolicy::CpuF64 {
-        return Ok(());
-    }
-    let fallback = policy == gxtb::scf::OneElectronPolicy::WebGpuF32WithCpuFallback;
-    if mol.periodic != PeriodicBoundary::None {
-        if fallback {
-            return Ok(());
-        }
-        return Err(Error::InvalidInput(
-            "required g-xTB WebGPU one-electron preparation currently supports finite structures only"
-                .to_string(),
-        ));
-    }
-    // Only the backend H0 is a new allocation. Geometry, overlap, multipole
-    // integrals, ACP and response products retain the original prepared owner.
-    // No clone-on-write of the full prepared graph is permitted here.
-
-    #[cfg(feature = "webgpu")]
-    {
-        let signature = gxtb_prepared_identity(&components);
-        if let Some(context) = runtime.webgpu.as_ref() {
-            context.ensure_gxtb_geometry_signature(signature);
-        }
-        if let Some(cache) = runtime.gxtb_webgpu_prepared.as_ref() {
-            if Arc::ptr_eq(&cache.source, &components) {
-                runtime
-                    .scf
-                    .set_h0_override(Some(Arc::clone(&cache.hamiltonian)));
-                return Ok(());
-            }
-        }
-        if runtime.webgpu.is_none() {
-            match crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(
-                gxtb_adapter,
-            ) {
-                Ok(context) => runtime.webgpu = Some(context),
-                Err(_error) if fallback => return Ok(()),
-                Err(error) => return Err(error),
-            }
-        }
-        let context = runtime
-            .webgpu
-            .as_ref()
-            .expect("successful WebGPU initialization must retain a context");
-        context.ensure_gxtb_geometry_signature(signature);
-        let output = match context.gxtb_prepared_one_electron_resident_f32(mol, &components) {
-            Ok(output) => output,
-            Err(_error) if fallback => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let nao = components.acp_basis.nao();
-        if output.nao as usize != nao || output.hamiltonian.len() != nao * nao {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB WebGPU one-electron output has {} AOs and {} values for a {nao}-AO prepared graph",
-                output.nao,
-                output.hamiltonian.len()
-            )));
-        }
-        let matrix = Array2::from_shape_vec(
-            (nao, nao),
-            output
-                .hamiltonian
-                .into_iter()
-                .map(Real::from)
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|error| {
-            Error::InvalidInput(format!(
-                "reshape g-xTB WebGPU one-electron Hamiltonian: {error}"
-            ))
-        })?;
-        let hamiltonian = Arc::new(matrix);
-        runtime.scf.set_h0_override(Some(Arc::clone(&hamiltonian)));
-        runtime.gxtb_webgpu_prepared = Some(GxtbWebGpuPreparedCache {
-            source: Arc::clone(components),
-            hamiltonian,
-        });
-        Ok(())
-    }
-
-    #[cfg(not(feature = "webgpu"))]
-    {
-        let _ = (runtime, components, gxtb_adapter);
-        if fallback {
-            Ok(())
-        } else {
-            Err(Error::InvalidInput(
-                "required g-xTB WebGPU one-electron preparation is unavailable in this build or target"
-                    .to_string(),
-            ))
-        }
-    }
-}
+#[cfg(feature = "webgpu")]
+type D4ResidentSlot = Option<crate::scf::f32_native::ScfDispersion>;
+#[cfg(not(feature = "webgpu"))]
+type D4ResidentSlot = Option<()>;
 
 pub(super) fn prepare_singlepoint_runtime(
     runtime: &mut SinglepointExecutionRuntime,
@@ -143,13 +41,37 @@ pub(super) fn prepare_singlepoint_runtime(
     gxtb_execution: &gxtb::scf::ExecutionPolicy,
     gxtb_adapter: &gxtb::scf::AdapterSelector,
 ) -> Result<()> {
+    prepare_singlepoint_runtime_overlapped(
+        runtime,
+        mol,
+        calc,
+        compute_derivatives,
+        integral_cutoff,
+        gxtb_execution,
+        gxtb_adapter,
+        false,
+    )?;
+    runtime.join_host_integrals()
+}
+
+/// Like `prepare_singlepoint_runtime`, but with `overlap_host_integrals` a resident
+/// g-xTB gradient leaves the device-to-host integral decode running on a thread.
+/// The caller must run the SCF and then `runtime.join_host_integrals()` before any
+/// reader of the host integrals.
+pub(super) fn prepare_singlepoint_runtime_overlapped(
+    runtime: &mut SinglepointExecutionRuntime,
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    compute_derivatives: bool,
+    integral_cutoff: Real,
+    gxtb_execution: &gxtb::scf::ExecutionPolicy,
+    gxtb_adapter: &gxtb::scf::AdapterSelector,
+    overlap_host_integrals: bool,
+) -> Result<()> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
     let mut stage_started = collect_timing.then(Instant::now);
-    let gxtb_one_electron_policy = gxtb_execution
-        .one_electron
-        .resolve_for_geometry(calc.basis.nao(), mol.periodic);
-    let gxtb_scf_policy = gxtb_execution.scf.resolve_for_geometry(calc.basis.nao(), mol.periodic);
+    let gxtb_scf_policy = gxtb_execution.scf;
     if compute_derivatives && mol.periodic != PeriodicBoundary::None
         && mol.periodic != PeriodicBoundary::Bulk && gxtb_scf_policy.uses_resident_scf()
     {
@@ -160,13 +82,11 @@ pub(super) fn prepare_singlepoint_runtime(
     let key = PreparationKey {
         derivatives: compute_derivatives,
         integral_cutoff,
-        one_electron: gxtb_one_electron_policy,
         scf: gxtb_scf_policy,
     };
     let gamma_cpu = calc.family() == XtbFamily::Gxtb
         && mol.periodic == PeriodicBoundary::Bulk
-        && gxtb_scf_policy == gxtb::scf::IterationPolicy::CpuF64
-        && gxtb_one_electron_policy == gxtb::scf::OneElectronPolicy::CpuF64;
+        && gxtb_scf_policy == gxtb::scf::IterationPolicy::CpuF64;
     runtime.scf.begin_run();
     if !gamma_cpu {
         runtime.derivative_context = None;
@@ -181,14 +101,12 @@ pub(super) fn prepare_singlepoint_runtime(
     }
     runtime.preparation = None;
     runtime.derivative_context = None;
-    runtime.scf.set_h0_override(None);
     runtime.scf.set_gxtb_pre_scf_components(None);
     #[cfg(feature = "webgpu")]
     let mut gxtb_webgpu_signature = None;
     #[cfg(feature = "webgpu")]
     if calc.family() == XtbFamily::Gxtb
-        && (gxtb_scf_policy.uses_webgpu()
-            || gxtb_one_electron_policy != gxtb::scf::OneElectronPolicy::CpuF64)
+        && gxtb_scf_policy.uses_resident_scf()
         && runtime.webgpu.is_none()
     {
         runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
@@ -196,15 +114,8 @@ pub(super) fn prepare_singlepoint_runtime(
     if calc.family() == XtbFamily::Gxtb {
         let requested = ResponseLevel::for_nuclear_derivatives(compute_derivatives);
         let components = if let Some(prepared) = calc.prepared_gxtb_components(mol, requested)? {
-            #[cfg(feature = "webgpu")]
-            let has_device_one_electron = prepared.device_one_electron.is_some();
-            #[cfg(not(feature = "webgpu"))]
-            let has_device_one_electron = false;
-            if gxtb_one_electron_policy == gxtb::scf::OneElectronPolicy::CpuF64
-                && !gxtb_scf_policy.uses_resident_scf()
-                && !has_device_one_electron
-                && prepared.one_electron.hamiltonian.is_empty()
-            {
+            // CPU SCF needs host H0; a device-only resident geometry cannot serve it.
+            if !gxtb_scf_policy.uses_resident_scf() && prepared.one_electron.hamiltonian.is_empty() {
                 Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
             } else {
                 prepared
@@ -217,30 +128,7 @@ pub(super) fn prepare_singlepoint_runtime(
             gxtb_webgpu_signature = Some(gxtb_prepared_identity(&components));
         }
         #[cfg(feature = "webgpu")]
-        let components = if !gxtb_scf_policy.uses_resident_scf()
-            && components.device_one_electron.is_some()
-            && components.one_electron.hamiltonian.is_empty()
-        {
-            if runtime.webgpu.is_none() {
-                runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
-                if runtime.webgpu.is_none() {
-                    runtime.webgpu = Some(
-                        crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(
-                            gxtb_adapter,
-                        )?,
-                    );
-                }
-            }
-            let context = runtime.webgpu.as_ref().expect("requested host-view context");
-            let (one_electron, scf_integrals) = context.materialize_gxtb_one_electron(
-                &components.acp_basis,
-                components.device_one_electron.as_ref().expect("validated device geometry"),
-            )?;
-            let mut host_components = (*components).clone();
-            host_components.one_electron = one_electron;
-            host_components.scf_integrals = scf_integrals;
-            Arc::new(host_components)
-        } else if compute_derivatives
+        let components = if compute_derivatives
             && (mol.periodic != PeriodicBoundary::Bulk
                 || calc.is_spin_polarized()
                 || mol.num_unpaired != 0)
@@ -258,24 +146,74 @@ pub(super) fn prepare_singlepoint_runtime(
                 }
             }
             let context = runtime.webgpu.as_ref().expect("requested host-view context");
-            let overlap = context.materialize_gxtb_overlap(
+            // Derivative writers consume the overlap and the normal-basis
+            // multipoles; without the latter the anisotropy adjoint recomputes them.
+            let materialize_started = collect_timing.then(Instant::now);
+            let readback = context.begin_gxtb_integral_readback(
+                &components.acp_basis,
                 components.device_one_electron.as_ref().expect("validated device geometry"),
             )?;
-            let mut host_components = (*components).clone();
-            host_components.scf_integrals.overlap = overlap;
-            Arc::new(host_components)
+            if overlap_host_integrals && gxtb_scf_policy.uses_resident_scf() {
+                // The resident SCF reads only the device buffers. The staging copy
+                // is already queued ahead of the SCF; decode it and clone the
+                // prepared system with its host integrals while the GPU iterates.
+                let owner = Arc::clone(&components);
+                runtime.pending_host_integrals = Some(
+                    std::thread::Builder::new()
+                        .name("gxtb-host-integrals".into())
+                        .spawn(move || {
+                            let started = collect_timing.then(Instant::now);
+                            let integrals = readback.finish(
+                                &owner.acp_basis,
+                                owner.device_one_electron.as_ref().expect("validated device geometry"),
+                            )?;
+                            let mut host_components = (*owner).clone();
+                            host_components.scf_integrals = integrals;
+                            if let Some(started) = started {
+                                eprintln!(
+                                    "DBG_RUNTIME_TIMING name=gxtb_components.overlapped_decode_clone total_ms={:.3}",
+                                    1.0e3 * started.elapsed().as_secs_f64()
+                                );
+                            }
+                            Ok(Arc::new(host_components))
+                        })
+                        .map_err(|error| {
+                            Error::External(format!("spawn host integral decode thread: {error}"))
+                        })?,
+                );
+                if let Some(started) = materialize_started {
+                    eprintln!(
+                        "DBG_RUNTIME_TIMING name=gxtb_components.readback_submit total_ms={:.3}",
+                        1.0e3 * started.elapsed().as_secs_f64()
+                    );
+                }
+                components
+            } else {
+                let integrals = readback.finish(
+                    &components.acp_basis,
+                    components.device_one_electron.as_ref().expect("validated device geometry"),
+                )?;
+                if let Some(started) = materialize_started {
+                    eprintln!(
+                        "DBG_RUNTIME_TIMING name=gxtb_components.materialize total_ms={:.3}",
+                        1.0e3 * started.elapsed().as_secs_f64()
+                    );
+                }
+                let clone_started = collect_timing.then(Instant::now);
+                let mut host_components = (*components).clone();
+                host_components.scf_integrals = integrals;
+                let host_components = Arc::new(host_components);
+                if let Some(started) = clone_started {
+                    eprintln!(
+                        "DBG_RUNTIME_TIMING name=gxtb_components.clone total_ms={:.3}",
+                        1.0e3 * started.elapsed().as_secs_f64()
+                    );
+                }
+                host_components
+            }
         } else {
             components
         };
-        if !gxtb_scf_policy.uses_resident_scf() {
-            prepare_h0(
-                runtime,
-                mol,
-                &components,
-                gxtb_one_electron_policy,
-                gxtb_adapter,
-            )?;
-        }
         if let Some(started) = stage_started.replace(Instant::now()) {
             eprintln!(
                 "DBG_RUNTIME_TIMING name=gxtb_components total_ms={:.3}",
@@ -330,24 +268,79 @@ pub(super) fn prepare_singlepoint_runtime(
         }
         runtime.coord = None;
     }
-    runtime
-        .scf
-        .prepare(mol, &calc.basis, &calc.h0, calc.gfn2_coulomb())?;
+    // The g-xTB D4 owner and its geometry cache do not depend on the SCF runtime;
+    // build them while the host SCF runtime (exchange owner, shell expansion) is
+    // constructed.
+    let dispersion_request = compute_derivatives || gxtb_scf_policy.uses_resident_scf();
+    let d4_source = calc.dispersion.scf_d4();
+    let (scf_prepared, d4) = {
+        #[cfg(feature = "webgpu")]
+        let SinglepointExecutionRuntime { scf, dispersion_cache, webgpu, .. } = &mut *runtime;
+        #[cfg(not(feature = "webgpu"))]
+        let SinglepointExecutionRuntime { scf, dispersion_cache, .. } = &mut *runtime;
+        // The finite resident D4 kernel matrix is a pure function of the geometry and
+        // the D4 cache; the resident driver builds it when this slot is empty.
+        #[cfg(feature = "webgpu")]
+        let d4_device = (gxtb_scf_policy.uses_resident_scf()
+            && mol.periodic == PeriodicBoundary::None)
+            .then(|| webgpu.as_ref())
+            .flatten();
+        #[cfg(not(feature = "webgpu"))]
+        let d4_device: Option<&()> = None;
+        std::thread::scope(|scope| {
+            let d4 = calc.h0.is_gxtb().then(|| {
+                scope.spawn(|| -> Result<(Option<crate::disp::d4::D4Dispersion>, D4ResidentSlot)> {
+                    let started = collect_timing.then(Instant::now);
+                    let dispersion = d4_source
+                        .map(|dispersion| dispersion.rebuilt_for_geometry(mol))
+                        .transpose()?;
+                    let mut resident = None;
+                    if let Some(dispersion) = dispersion.as_ref() {
+                        dispersion.update_for_request(mol, dispersion_cache, dispersion_request)?;
+                        #[cfg(feature = "webgpu")]
+                        if let Some(context) = d4_device {
+                            resident = Some(context.finite_scf_dispersion(
+                                dispersion.prepare_d4srev_resident_f32(mol, dispersion_cache)?,
+                            )?);
+                        }
+                        #[cfg(not(feature = "webgpu"))]
+                        let _ = d4_device;
+                    }
+                    if let Some(started) = started {
+                        eprintln!(
+                            "DBG_RUNTIME_TIMING name=scf_prepare.d4_thread total_ms={:.3} resident_prebuilt={}",
+                            1.0e3 * started.elapsed().as_secs_f64(),
+                            resident.is_some()
+                        );
+                    }
+                    Ok((dispersion, resident))
+                })
+            });
+            let prepared = scf.prepare(mol, &calc.basis, &calc.h0, calc.gfn2_coulomb());
+            let d4 = d4.map(|handle| match handle.join() {
+                Ok(result) => result,
+                Err(payload) => std::panic::resume_unwind(payload),
+            });
+            (prepared, d4)
+        })
+    };
+    scf_prepared?;
     if calc.h0.is_gxtb() {
         // SCF and final energy/derivatives must use the same configured D4
         // owner, including explicit numerical cutoff radii and switch widths.
         // The outer runtime owns the geometry cache; do not allocate a second.
+        let (d4, d4_resident) = d4.expect("g-xTB D4 build was started")?;
         let prepared = runtime.scf.gxtb_runtime_mut().ok_or_else(|| {
             Error::InvalidInput("missing prepared g-xTB runtime for dispersion policy".into())
         })?;
-        prepared.dispersion = calc.dispersion.scf_d4()
-            .map(|dispersion| dispersion.rebuilt_for_geometry(mol))
-            .transpose()?;
+        prepared.dispersion = d4;
         prepared.dispersion_cache = None;
         #[cfg(feature = "webgpu")]
-        { prepared.resident_d4 = None; }
+        { prepared.resident_d4 = d4_resident; }
+        #[cfg(not(feature = "webgpu"))]
+        let _ = d4_resident;
         #[cfg(feature = "webgpu")]
-        if gxtb_scf_policy.uses_webgpu() {
+        if gxtb_scf_policy.uses_resident_scf() {
             let context = runtime.webgpu.take();
             runtime
                 .scf
@@ -368,11 +361,6 @@ pub(super) fn prepare_singlepoint_runtime(
         runtime
             .scf
             .configure_gxtb_webgpu_scf(gxtb_scf_policy, gxtb_adapter)?;
-        if calc.dispersion.scf_d4().is_some() {
-            runtime
-                .scf
-                .update_gxtb_dispersion_cache(mol, &mut runtime.dispersion_cache)?;
-        }
     }
     if let Some(started) = stage_started {
         eprintln!(

@@ -54,6 +54,14 @@ impl D4Dispersion {
         cache: &mut ContainerCache,
     ) -> Result<(Real, Array1<Real>)> {
         self.update(structure, cache)?;
+        self.non_scf_energy_atomwise_prepared(structure, cache)
+    }
+
+    pub(crate) fn non_scf_energy_atomwise_prepared(
+        &self,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<(Real, Array1<Real>)> {
         let d4_cache = self.require_cache(cache)?;
         let energies = self.compute_non_scf_energies(structure, d4_cache)?;
         Ok((energies.sum(), energies))
@@ -87,7 +95,20 @@ impl D4Dispersion {
         cache: &mut ContainerCache,
     ) -> Result<(Real, Array1<Real>, Array2<Real>, Array2<Real>)> {
         self.update(structure, cache)?;
+        self.non_scf_full_atomwise_prepared(structure, cache)
+    }
+
+    pub(crate) fn non_scf_full_atomwise_prepared(
+        &self,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+    ) -> Result<(Real, Array1<Real>, Array2<Real>, Array2<Real>)> {
         let d4_cache = self.require_cache(cache)?;
+        if d4_cache.dcndr.dim() != (3, structure.natoms, structure.natoms) {
+            return Err(Error::InvalidInput(
+                "D4 cache was updated without coordination derivatives".to_string(),
+            ));
+        }
         self.compute_non_scf_gradient_sigma_atomwise(structure, d4_cache)
     }
 

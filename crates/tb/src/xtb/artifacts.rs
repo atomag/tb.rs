@@ -66,6 +66,17 @@ impl XtbArtifactRequest {
         );
         paths.extend(self.cubes.iter().map(|cube| ("cube", cube.path.as_path())));
         validate_output_path_collisions(paths)?;
+        let needs_orbitals = self.wavefunction.is_some()
+            || self.molden.is_some()
+            || self
+                .cubes
+                .iter()
+                .any(|cube| matches!(cube.kind, CubeArtifactKind::Orbital { .. }));
+        if needs_orbitals && wavefunction.has_unsolved_orbitals() {
+            return Err(Error::InvalidInput(
+                "orbital artifacts need virtual orbitals; take the state from the calculation's state()".into(),
+            ));
+        }
 
         if self.density_archive.is_some() {
             validate_density_archive(structure, basis, wavefunction, DensityArchiveMode::Full)?;

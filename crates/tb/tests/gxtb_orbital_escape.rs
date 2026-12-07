@@ -235,7 +235,7 @@ fn gxtb_orbital_escape_seeds_preserve_metric_and_refresh_li_c_populations() {
         assert_eq!(reference.qsh, original.qsh);
         assert_eq!(reference.xmat, original.xmat);
         // Exercise the actual restart-layout boundary without an SCF solve.
-        let mut calculation = Gxtb::default().prepare(owner.structure.clone()).unwrap();
+        let mut calculation = Gxtb::default().with_gamma_exchange_truncation(1.5, 2.0).unwrap().prepare(owner.structure.clone()).unwrap();
         calculation.replace_state(last.unwrap()).unwrap();
         let mut broken = reference.clone();
         broken.density[0][[0, 0]] += 0.01;

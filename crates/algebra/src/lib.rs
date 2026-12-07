@@ -4,9 +4,9 @@
 
 //! Shared algebra adapters for linear algebra backends.
 
-#[cfg(all(feature = "force-portable-math", feature = "system-openblas"))]
+#[cfg(all(feature = "portable-math", feature = "system-openblas"))]
 compile_error!(
-    "features `force-portable-math` and `system-openblas` select different dense backends and cannot be enabled together"
+    "features `portable-math` and `system-openblas` select different dense backends and cannot be enabled together"
 );
 
 /// Process controls for development tools and test targets.

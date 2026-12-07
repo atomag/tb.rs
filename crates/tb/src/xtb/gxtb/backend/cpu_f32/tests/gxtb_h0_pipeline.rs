@@ -232,21 +232,6 @@ fn water_fixture() -> (
 }
 
 #[test]
-fn resident_gxtb_h0_pipeline_matches_maintained_water_pair_block() {
-    let (atoms, shells, eht_shells, pairs, expected) = water_fixture();
-    let actual = gxtb_qvszp_h0_atom_pairs_f32(&atoms, &shells, &eht_shells, &pairs).unwrap();
-    assert_eq!(actual.len(), 1);
-    assert_block_gate("resident CPU water H0", &actual[0].hamiltonian, &expected);
-}
-
-#[test]
-fn resident_gxtb_h0_pipeline_rejects_noncontiguous_shell_sequence() {
-    let (atoms, mut shells, eht_shells, pairs) = synthetic_fixture();
-    shells.retain(|shell| !(shell.atom == 0 && shell.angular == 1));
-    assert!(gxtb_qvszp_h0_atom_pairs_f32(&atoms, &shells, &eht_shells, &pairs).is_err());
-}
-
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn webgpu_resident_gxtb_h0_pipeline_matches_cpu_through_f_shells_on_metal() {
     let context = match WebGpuContext::request_blocking() {

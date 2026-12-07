@@ -1,7 +1,8 @@
 // Released-schedule g-xTB convergence controller.  Energy and full-Fock
 // criteria are latched independently across macrocycles, matching the recovered
-// executable behavior.  The active flag is cleared on convergence, max cycles,
-// or a propagated device error.
+// executable behavior and the CPU SCF (with or without forces).  A cycle whose
+// adaptive eigensolve ended unconverged is never accepted.  The active flag is
+// cleared on convergence, max cycles, or a propagated device error.
 
 struct ControlParams {
     limits: vec4<u32>,
@@ -43,6 +44,9 @@ struct DispatchIndirectArgs {
 @group(0) @binding(3) var<storage, read> diis_state: DiisState;
 @group(0) @binding(4) var<storage, read> external_status: array<u32>;
 @group(0) @binding(5) var<storage, read_write> dispatch_args: array<DispatchIndirectArgs>;
+// Block-Jacobi states: [error, active, sweeps, converged, ...].
+@group(0) @binding(6) var<storage, read> eigensolve_alpha: array<u32>;
+@group(0) @binding(7) var<storage, read> eigensolve_beta: array<u32>;
 
 fn make_ds(hi: f32, lo: f32) -> CompensatedF32 {
     var result: CompensatedF32;
@@ -117,6 +121,8 @@ fn gxtb_resident_scf_control_main(@builtin(local_invocation_id) local: vec3<u32>
 
         var energy_passed = control.latch.x;
         var density_passed = control.latch.y;
+        // Force runs drop the latches: both criteria and the occupied
+        // stationarity bound must hold on the same cycle.
         if params.thresholds.z > 0.0 {
             energy_passed = 0u;
             density_passed = 0u;
@@ -129,7 +135,9 @@ fn gxtb_resident_scf_control_main(@builtin(local_invocation_id) local: vec3<u32>
         if (cycle > 1u && residual < params.thresholds.y && physical_passed) {
             density_passed = 1u;
         }
-        let converged = error_code == 0u && energy_passed != 0u && density_passed != 0u;
+        let eigensolved = eigensolve_alpha[3] != 0u && eigensolve_beta[3] != 0u;
+        let converged = error_code == 0u && energy_passed != 0u && density_passed != 0u
+            && eigensolved;
         let max_cycles_reached = cycle >= params.limits.x;
 
         control.flags.y = cycle;

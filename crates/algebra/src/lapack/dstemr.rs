@@ -12,7 +12,6 @@ use super::dlae2::dlae2;
 use super::dlaev2::dlaev2;
 use super::dlamch::{dlamch_eps, dlamch_sfmin};
 use super::dlanst::{dlanst, NormType};
-use super::dsterf::dsterf;
 use super::support::{lsame, xerbla};
 
 const ZERO: Real = 0.0;
@@ -75,144 +74,6 @@ impl DstemrScratch {
     }
 }
 
-pub(crate) fn selected_eigenvectors_from_eigenvalues_into(
-    d: &[Real],
-    e: &[Real],
-    eigenvalues: &[Real],
-    vector_count: usize,
-    z: &mut Array2<Real>,
-    scratch: &mut DstemrScratch,
-) -> Result<()> {
-    selected_eigenvectors_in_range_from_eigenvalues_into(
-        d,
-        e,
-        eigenvalues,
-        0,
-        vector_count,
-        z,
-        scratch,
-    )
-}
-
-pub(crate) fn selected_eigenvectors_in_range_from_eigenvalues_into(
-    d: &[Real],
-    e: &[Real],
-    eigenvalues: &[Real],
-    first_vector: usize,
-    vector_count: usize,
-    z: &mut Array2<Real>,
-    scratch: &mut DstemrScratch,
-) -> Result<()> {
-    let n = d.len();
-    if eigenvalues.len() < n {
-        return Err(Error::InvalidInput(format!(
-            "DSTEMR selected vectors: eigenvalue length {} is less than matrix order {}",
-            eigenvalues.len(),
-            n
-        )));
-    }
-    if n > 1 && e.len() < n - 1 {
-        return Err(Error::InvalidInput(format!(
-            "DSTEMR selected vectors: offdiagonal length {} is less than required {}",
-            e.len(),
-            n - 1
-        )));
-    }
-
-    let first_vector = first_vector.min(n);
-    let vector_count = vector_count.min(n.saturating_sub(first_vector));
-    if n == 0 || vector_count == 0 {
-        ensure_matrix(z, n, 0);
-        return Ok(());
-    }
-    ensure_matrix(z, n, vector_count);
-    z.fill(ZERO);
-    if n == 1 {
-        z[[0, 0]] = ONE;
-        return Ok(());
-    }
-
-    // DSTERF may deflate tiny off-diagonals while producing the complete
-    // eigenvalue spectrum.  Reconstructing every requested vector against the
-    // original tridiagonal as one block can then select a vector from the wrong
-    // invariant subspace.  Resolve the eigenvalue ownership of every deflated
-    // block, globally sort those owners, and recover each requested vector only
-    // inside its owning block.
-    let safmin = dlamch_sfmin();
-    let eps = dlamch_eps();
-    let tnorm = dlanst(NormType::Max, d, &e[..n - 1]).max(ONE);
-    let mut split_e = e[..n - 1].to_vec();
-    let mut split_e2 = split_e
-        .iter()
-        .map(|value| value * value)
-        .collect::<Vec<_>>();
-    let isplit = split_points(d, &mut split_e, &mut split_e2, -128.0 * eps, tnorm);
-    let mut owners = Vec::with_capacity(n);
-    let mut block_start = 0usize;
-    for &block_end in &isplit {
-        let block_n = block_end - block_start + 1;
-        let mut block_values = d[block_start..=block_end].to_vec();
-        if block_n > 1 {
-            let mut block_offdiagonal = split_e[block_start..block_end].to_vec();
-            dsterf(&mut block_values, &mut block_offdiagonal)?;
-        }
-        for (local_index, value) in block_values.into_iter().enumerate() {
-            owners.push((value, block_start, block_end, local_index));
-        }
-        block_start = block_end + 1;
-    }
-    owners.sort_by(|left, right| {
-        left.0
-            .total_cmp(&right.0)
-            .then_with(|| left.1.cmp(&right.1))
-            .then_with(|| left.3.cmp(&right.3))
-    });
-    if owners.len() != n {
-        return Err(Error::Numerical(format!(
-            "DSTEMR selected-vector block ownership produced {} eigenvalues, expected {n}",
-            owners.len()
-        )));
-    }
-
-    scratch.isuppz.clear();
-    scratch.isuppz.reserve(2 * vector_count);
-    let mut vector_stats = VectorStats::default();
-    for output_col in 0..vector_count {
-        let eigen_col = first_vector + output_col;
-        let (_, block_start, block_end, local_index) = owners[eigen_col];
-        let cluster_start = cluster_start_column_in_range(
-            eigenvalues,
-            eigen_col,
-            output_col,
-            first_vector,
-            tnorm,
-            eps,
-        );
-        write_block_vector(
-            d,
-            &split_e,
-            block_start,
-            block_end,
-            eigenvalues[eigen_col],
-            Some(local_index),
-            output_col,
-            cluster_start,
-            safmin,
-            eps,
-            tnorm,
-            z,
-            &mut scratch.isuppz,
-            &mut scratch.vector_representation,
-            &mut scratch.vector_work,
-            &mut scratch.dlar1v_work,
-            &mut vector_stats,
-        )?;
-    }
-
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(crate) fn dstemr(
     jobz: char,
@@ -2579,46 +2440,6 @@ mod tests {
 
     fn max_abs(values: &Array2<Real>) -> Real {
         values.iter().map(|v| v.abs()).fold(0.0_f64, Real::max)
-    }
-
-    #[test]
-    fn selected_suffix_vectors_match_full_projector_and_use_compact_storage() {
-        let d = vec![1.1, 1.7, 2.4, 3.2, 4.3, 5.5];
-        let e = vec![0.17, -0.13, 0.21, -0.09, 0.14];
-        let mut d_full = d.clone();
-        let mut e_full = e.clone();
-        let full = dstemr(
-            'V',
-            'A',
-            &mut d_full,
-            &mut e_full,
-            0.0,
-            0.0,
-            1,
-            d.len(),
-            true,
-        )
-        .unwrap();
-
-        let first = 4;
-        let count = 2;
-        let mut selected = Array2::zeros((0, 0));
-        let mut scratch = DstemrScratch::new();
-        selected_eigenvectors_in_range_from_eigenvalues_into(
-            &d,
-            &e,
-            &full.w,
-            first,
-            count,
-            &mut selected,
-            &mut scratch,
-        )
-        .unwrap();
-
-        assert_eq!(selected.dim(), (d.len(), count));
-        let expected = full.z.slice(ndarray::s![.., first..first + count]);
-        let projector_error = selected.dot(&selected.t()) - expected.dot(&expected.t());
-        assert!(max_abs(&projector_error) < 1.0e-9);
     }
 
     #[test]

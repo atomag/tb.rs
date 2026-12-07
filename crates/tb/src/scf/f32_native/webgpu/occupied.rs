@@ -50,7 +50,7 @@ mod tests {
         let state = context
             .create_mutable_readback_storage("test occupied state", &[0_u32; 8])
             .unwrap();
-        let graph = OccupiedGraph::new(&context, n, r, &cb, &fb, &sb, &state).unwrap();
+        let graph = OccupiedGraph::new(&context, n, r, &cb, &fb, &sb, &state, 0.0).unwrap();
         let mut encoder = context.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -99,6 +99,7 @@ impl OccupiedGraph {
         fock: &wgpu::Buffer,
         overlap: &wgpu::Buffer,
         state: &wgpu::Buffer,
+        density_threshold: f32,
     ) -> Result<Self> {
         if occupied == 0 || occupied >= n {
             return Err(Error::InvalidInput(
@@ -106,13 +107,16 @@ impl OccupiedGraph {
             ));
         }
         let params =
-            context.create_uniform("occupied force params", &[n as u32, occupied as u32, 0, 0]);
+            context.create_uniform(
+            "occupied force params",
+            &[n as u32, occupied as u32, 0, density_threshold.to_bits()],
+        );
         let fc = context.create_output::<[f32; 2]>("occupied F C", n * occupied)?;
         let sc = context.create_output::<[f32; 2]>("occupied S C", n * occupied)?;
         let h = context.create_output::<[f32; 2]>("occupied projected F", occupied * occupied)?;
         let residual = context.create_output::<f32>("occupied residual", n * occupied)?;
         let density = context.create_output::<f32>("occupied weighted density", n * n)?;
-        let rectangle = [div_ceil((n * occupied) as u32, 64), 1, 1];
+        let rectangle = linear_workgroups_2d(div_ceil((n * occupied) as u32, 64));
         let cycle = vec![
             resident_dispatch(
                 context,
@@ -125,6 +129,7 @@ impl OccupiedGraph {
                     (3, overlap),
                     (4, &fc),
                     (5, &sc),
+                    (8, state),
                 ],
                 rectangle,
             )?,
@@ -132,14 +137,14 @@ impl OccupiedGraph {
                 context,
                 "occupied projection",
                 "occupied_projection_main",
-                &[(0, &params), (1, coefficients), (4, &fc), (6, &h)],
-                [div_ceil((occupied * occupied) as u32, 64), 1, 1],
+                &[(0, &params), (1, coefficients), (4, &fc), (6, &h), (8, state)],
+                linear_workgroups_2d(div_ceil((occupied * occupied) as u32, 64)),
             )?,
             resident_dispatch(
                 context,
                 "occupied residual",
                 "occupied_residual_main",
-                &[(0, &params), (4, &fc), (5, &sc), (6, &h), (7, &residual)],
+                &[(0, &params), (4, &fc), (5, &sc), (6, &h), (7, &residual), (8, state)],
                 rectangle,
             )?,
             resident_dispatch(
@@ -163,7 +168,7 @@ impl OccupiedGraph {
                 "occupied weighted density",
                 "occupied_weighted_density_main",
                 &[(0, &params), (1, coefficients), (4, &fc), (9, &density)],
-                [div_ceil((n * n) as u32, 64), 1, 1],
+                linear_workgroups_2d(div_ceil((n * n) as u32, 64)),
             )?,
         ];
         Ok(Self {
@@ -173,11 +178,7 @@ impl OccupiedGraph {
         })
     }
     pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
-        target.extend(
-            self.cycle
-                .iter()
-                .map(|p| ResidentDispatchIndirectArgs::from(p.workgroups)),
-        );
+        target.extend(self.cycle.iter().map(|p| ResidentDispatchIndirectArgs::from(p.workgroups)));
     }
     pub(super) fn encode_cycle(
         &self,

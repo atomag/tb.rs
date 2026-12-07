@@ -306,6 +306,8 @@ pub(crate) struct FockDiisMixer {
     previous_mixed_fock: Array1<f64>,
     has_previous_mixed_fock: bool,
     latest_error: Array1<f64>,
+    /// Full Frobenius norm squared of `latest_error`, from its producing pass.
+    latest_error_norm2: f64,
     has_latest_error: bool,
     coefficient_solver: DiisCoefficientSolver,
     last_coefficients: Option<Array1<f64>>,
@@ -338,6 +340,7 @@ impl FockDiisMixer {
             previous_mixed_fock: Array1::zeros(packed_len),
             has_previous_mixed_fock: false,
             latest_error: Array1::zeros(packed_len),
+            latest_error_norm2: 0.0,
             has_latest_error: false,
             coefficient_solver: DiisCoefficientSolver::new(max_vectors),
             last_coefficients: None,
@@ -353,6 +356,7 @@ impl FockDiisMixer {
         self.previous_mixed_fock.fill(0.0);
         self.has_previous_mixed_fock = false;
         self.latest_error.fill(0.0);
+        self.latest_error_norm2 = 0.0;
         self.has_latest_error = false;
         self.coefficient_solver.reset();
         self.last_coefficients = None;
@@ -413,11 +417,6 @@ impl FockDiisMixer {
         let mut candidate = Array1::zeros(self.previous_mixed_fock.len());
         packed::pack(focks, self.nspin, &mut candidate)?;
         for (value, previous) in candidate.iter_mut().zip(self.previous_mixed_fock.iter()) {
-            if !value.is_finite() || !previous.is_finite() {
-                return Err(Error::Numerical(
-                    "nonfinite returned-state Fock residual".into(),
-                ));
-            }
             *value -= *previous;
         }
         let rms = (packed::dot(&candidate, &candidate, self.nao, self.nspin)
@@ -433,13 +432,10 @@ impl FockDiisMixer {
 
     pub(crate) fn latest_error_rmsd(&self) -> Option<f64> {
         self.has_latest_error.then(|| {
-            let error = &self.latest_error;
-            if error.is_empty() {
+            if self.latest_error.is_empty() {
                 0.0
             } else {
-                (packed::dot(error, error, self.nao, self.nspin)
-                    / (self.nspin * self.nao * self.nao) as f64)
-                    .sqrt()
+                (self.latest_error_norm2 / (self.nspin * self.nao * self.nao) as f64).sqrt()
             }
         })
     }
@@ -448,21 +444,22 @@ impl FockDiisMixer {
     /// Uses the identical packed full-matrix RMS convention without modifying
     /// the supplied Fock or inserting vectors into the extrapolation history.
     pub(crate) fn observe_unmixed_fock(&mut self, focks: &[Array2<f64>]) -> Result<()> {
-        packed::pack(focks, self.nspin, &mut self.current_fock)?;
         if self.has_previous_mixed_fock {
-            for ((error, current), previous) in self
-                .latest_error
-                .iter_mut()
-                .zip(self.current_fock.iter())
-                .zip(self.previous_mixed_fock.iter())
-            {
-                *error = *current - *previous;
-            }
+            self.latest_error_norm2 = packed::observe(
+                focks,
+                self.nspin,
+                &self.previous_mixed_fock,
+                &mut self.latest_error,
+                Some(&mut self.current_fock),
+                None,
+            )?;
+            std::mem::swap(&mut self.previous_mixed_fock, &mut self.current_fock);
         } else {
+            packed::pack(focks, self.nspin, &mut self.previous_mixed_fock)?;
             self.latest_error.fill(0.0);
+            self.latest_error_norm2 = 0.0;
         }
         self.has_latest_error = true;
-        self.previous_mixed_fock.assign(&self.current_fock);
         self.has_previous_mixed_fock = true;
         self.last_coefficients = None;
         self.last_coefficients_accepted = false;
@@ -477,28 +474,32 @@ impl FockDiisMixer {
     ) -> Result<bool> {
         self.last_coefficients = None;
         self.last_coefficients_accepted = false;
-        packed::pack(focks, self.nspin, &mut self.current_fock)?;
         if !self.has_previous_mixed_fock {
+            packed::pack(focks, self.nspin, &mut self.previous_mixed_fock)?;
             self.latest_error.fill(0.0);
+            self.latest_error_norm2 = 0.0;
             self.has_latest_error = true;
-            self.previous_mixed_fock.assign(&self.current_fock);
             self.has_previous_mixed_fock = true;
             return Ok(false);
         }
         let one_based_cycle = zero_based_cycle + 1;
-        for ((error, current), previous) in self
-            .latest_error
-            .iter_mut()
-            .zip(self.current_fock.iter())
-            .zip(self.previous_mixed_fock.iter())
-        {
-            *error = *current - *previous;
-        }
+        // One pass forms the residual, its norm and the committed history
+        // entries straight from the Fock rows.
+        let slot = (one_based_cycle >= self.settings.first_history_cycle)
+            .then(|| self.history_slot());
+        let (fock_copy, error_copy) = match slot {
+            Some(slot) => (Some(&mut self.raw_focks[slot]), Some(&mut self.errors[slot])),
+            None => (None, None),
+        };
+        self.latest_error_norm2 = packed::observe(
+            focks,
+            self.nspin,
+            &self.previous_mixed_fock,
+            &mut self.latest_error,
+            fock_copy,
+            error_copy,
+        )?;
         self.has_latest_error = true;
-
-        if one_based_cycle >= self.settings.first_history_cycle {
-            self.commit_history();
-        }
 
         let startup = one_based_cycle < self.settings.start_cycle;
         let periodic_linear = self
@@ -510,13 +511,7 @@ impl FockDiisMixer {
             } else {
                 self.periodic_pulay.expect("periodic linear step").mixing()
             };
-            for (mixed, error) in self
-                .previous_mixed_fock
-                .iter_mut()
-                .zip(self.latest_error.iter())
-            {
-                *mixed += damping * *error;
-            }
+            damp_toward_error(&mut self.previous_mixed_fock, &self.latest_error, damping);
             packed::unpack(&self.previous_mixed_fock, focks, self.nspin)?;
             return Ok(true);
         }
@@ -529,9 +524,16 @@ impl FockDiisMixer {
         }
 
         // The inner products of retained errors survive damping-only cycles.
+        let mut products = vec![0.0; self.history_len];
         for j in self.gram_len..self.history_len {
-            for i in 0..=j {
-                let value = packed::dot(&self.errors[i], &self.errors[j], self.nao, self.nspin);
+            packed::dots_with(
+                &self.errors[..=j],
+                &self.errors[j],
+                self.nao,
+                self.nspin,
+                &mut products[..=j],
+            );
+            for (i, &value) in products[..=j].iter().enumerate() {
                 self.gram[[i, j]] = value;
                 self.gram[[j, i]] = value;
             }
@@ -562,8 +564,10 @@ impl FockDiisMixer {
         Ok(true)
     }
 
-    fn commit_history(&mut self) {
-        let destination = if self.history_len < self.settings.max_vectors {
+    /// Claim the history slot for the next observation, evicting the oldest
+    /// vector (and its Gram row) once the history is full.
+    fn history_slot(&mut self) -> usize {
+        if self.history_len < self.settings.max_vectors {
             let destination = self.history_len;
             self.history_len += 1;
             destination
@@ -577,15 +581,30 @@ impl FockDiisMixer {
                 }
             }
             self.settings.max_vectors - 1
-        };
-        self.raw_focks[destination].assign(&self.current_fock);
-        self.errors[destination].assign(&self.latest_error);
+        }
     }
 
     #[cfg(test)]
     fn history_len_for_test(&self) -> usize {
         self.history_len
     }
+}
+
+/// `mixed += damping * error` on fixed chunks; elementwise, so any worker
+/// count gives the same bits.
+fn damp_toward_error(mixed: &mut Array1<f64>, error: &Array1<f64>, damping: f64) {
+    const CHUNK: usize = 1 << 15;
+    let error = error.as_slice().expect("contiguous Fock DIIS residual");
+    let mixed = mixed.as_slice_mut().expect("contiguous Fock DIIS operator");
+    let items: Vec<(usize, &mut [f64])> = mixed.chunks_mut(CHUNK).enumerate().collect();
+    let workers = crate::parallel::thread_count(items.len(), error.len(), 1 << 15);
+    crate::parallel::map_dynamic(items, workers, |_, (item, block)| {
+        let start = item * CHUNK;
+        let residuals = &error[start..start + block.len()];
+        for (value, residual) in block.iter_mut().zip(residuals) {
+            *value += damping * *residual;
+        }
+    });
 }
 
 // Pulay's affine constraint is sum(c)=1. Keep the numerical combination
@@ -602,13 +621,35 @@ fn extrapolate_fock_history(output: &mut Array1<f64>, history: &[Array1<f64>],
     // the common O(1) operator's rounding noise. The newest coefficient is
     // fixed by the affine constraint rather than multiplying that baseline.
     // This is the same mathematical extrapolate and needs no AO workspace.
-    output.assign(anchor);
-    for (coefficient, fock) in coefficients.iter().zip(history).take(history.len()-1) {
-        debug_assert_eq!(fock.len(), anchor.len());
-        for ((mixed, value), base) in output.iter_mut().zip(fock.iter()).zip(anchor.iter()) {
-            *mixed += coefficient * (value - base);
+    // One pass over cache-sized chunks: every history vector is read once
+    // and each element keeps the same accumulation order. Fixed chunks run on
+    // the `TB_THREADS` cohort without changing any element's arithmetic.
+    const CHUNK: usize = 2048;
+    const CHUNKS_PER_ITEM: usize = 16;
+    let anchor = anchor.as_slice().expect("contiguous Fock DIIS anchor");
+    let sources: Vec<&[f64]> = history[..history.len() - 1]
+        .iter()
+        .map(|fock| fock.as_slice().expect("contiguous Fock DIIS history"))
+        .collect();
+    let output = output.as_slice_mut().expect("contiguous Fock DIIS output");
+    let total = output.len();
+    let items: Vec<(usize, &mut [f64])> =
+        output.chunks_mut(CHUNK * CHUNKS_PER_ITEM).enumerate().collect();
+    let workers = crate::parallel::thread_count(items.len(), total * history.len(), 1 << 15);
+    crate::parallel::map_dynamic(items, workers, |_, (item, block)| {
+        let block_start = item * CHUNK * CHUNKS_PER_ITEM;
+        for (chunk, mixed) in block.chunks_mut(CHUNK).enumerate() {
+            let start = block_start + chunk * CHUNK;
+            let end = start + mixed.len();
+            let base = &anchor[start..end];
+            mixed.copy_from_slice(base);
+            for (coefficient, fock) in coefficients.iter().zip(&sources) {
+                for ((mixed, value), base) in mixed.iter_mut().zip(&fock[start..end]).zip(base) {
+                    *mixed += coefficient * (value - base);
+                }
+            }
         }
-    }
+    });
 }
 
 #[cfg(test)]

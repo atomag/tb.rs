@@ -2,7 +2,7 @@ use crate::basis::BasisSet;
 use crate::error::Result;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array2, ArrayView1};
 use std::any::Any;
 
 /// Inputs shared by dense AO-space SCF Fock contributions.
@@ -85,17 +85,6 @@ pub(crate) trait DenseFockContribution: Any + Send {
         _generation: Option<DenseFockStateGeneration>,
     ) -> Result<Real> {
         self.energy(input)
-    }
-
-    /// Install an externally computed energy and shell-response handoff for one
-    /// driver-certified wavefunction generation.
-    fn accept_external_generation(
-        &mut self,
-        _generation: DenseFockStateGeneration,
-        _energy: Real,
-        _shell_potential_handoff: Array1<Real>,
-    ) -> Result<bool> {
-        Ok(false)
     }
 
     /// Release energy-to-Fock outputs that cannot be consumed after SCF exits.

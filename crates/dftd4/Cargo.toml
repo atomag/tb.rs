@@ -10,6 +10,10 @@ readme = "README.md"
 keywords = ["chemistry", "dispersion", "dft", "d4"]
 categories = ["science"]
 
+[lib]
+# Doc examples are documentation; behaviour is covered by unit and integration tests.
+doctest = false
+
 [lints]
 workspace = true
 

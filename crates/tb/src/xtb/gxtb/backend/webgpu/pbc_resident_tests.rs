@@ -49,10 +49,7 @@ fn certify_state(gpu: &GxtbCalculation, cpu: &GxtbCalculation, options: &ScfOpti
 fn resident_method() -> Gxtb {
     Gxtb::default()
         .with_response_level(ResponseLevel::Energy)
-        .with_execution(gxtb::scf::ExecutionPolicy {
-            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-            scf: gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
-        })
+        .with_execution(gxtb::scf::ExecutionPolicy::resident_webgpu_required())
 }
 
 #[test]

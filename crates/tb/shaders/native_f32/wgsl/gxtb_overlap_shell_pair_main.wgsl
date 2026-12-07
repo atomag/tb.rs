@@ -4,6 +4,21 @@
 // disjoint cumulative atom-pair overlap block for resident H0 construction.
 
 const SQRT_PI3: f32 = 5.568328;
+// pi^(3/2) - SQRT_PI3: the f32 constant alone scales every overlap by 1 - 1.7e-8.
+const SQRT_PI3_LOW: f32 = 9.3084147e-8;
+
+// Device f32 division and sqrt are approximate; one Newton step each keeps
+// the Gaussian product prefactors at f32 resolution.
+fn refined_inverse(value: f32) -> f32 {
+    let inverse = 1.0 / value;
+    return fma(inverse, fma(-value, inverse, 1.0), inverse);
+}
+
+// sqrt(inverse) for inverse = 1 / value.
+fn refined_root(inverse: f32, value: f32) -> f32 {
+    let root = sqrt(inverse);
+    return fma(fma(-root, root, inverse), 0.5 * root * value, root);
+}
 const MAX_CARTESIAN_VALUES: u32 = 100u;
 
 const D_TRAFO: array<f32, 30> = array<f32, 30>(
@@ -124,9 +139,8 @@ fn powi_small(value: f32, exponent: u32) -> f32 {
     return value * value * value;
 }
 
-fn overlap_1d(moment: u32, exponent_sum: f32) -> f32 {
+fn overlap_1d(moment: u32, half_inverse: f32) -> f32 {
     if (moment & 1u) == 1u { return 0.0; }
-    let half_inverse = 0.5 / exponent_sum;
     if moment == 0u { return 1.0; }
     if moment == 2u { return half_inverse; }
     if moment == 4u { return 3.0 * half_inverse * half_inverse; }
@@ -138,7 +152,7 @@ fn one_dim_overlap(
     lj: u32,
     rpi: f32,
     rpj: f32,
-    exponent_sum: f32,
+    half_inverse: f32,
 ) -> f32 {
     var product: array<f32, 7>;
     var clear = 0u;
@@ -160,7 +174,7 @@ fn one_dim_overlap(
     var overlap = 0.0;
     var moment = 0u;
     while moment <= li + lj {
-        overlap = fma(product[moment], overlap_1d(moment, exponent_sum), overlap);
+        overlap = fma(product[moment], overlap_1d(moment, half_inverse), overlap);
         moment += 1u;
     }
     return overlap;
@@ -206,17 +220,18 @@ fn gxtb_overlap_shell_pair_main(
             while jp < row_shell.y {
                 let primitive_j = primitives[row_shell.x + jp].exponent_coefficient;
                 let exponent_sum = primitive_i.x + primitive_j.x;
-                let inverse_sum = 1.0 / exponent_sum;
+                let inverse_sum = refined_inverse(exponent_sum);
                 let estimate = primitive_i.x * primitive_j.x * r2 * inverse_sum;
                 if estimate <= pair.displacement_intcut.w {
-                    let root_inverse = sqrt(inverse_sum);
-                    let prefactor = exp(-estimate) * SQRT_PI3
-                        * root_inverse * root_inverse * root_inverse;
+                    let root_inverse = refined_root(inverse_sum, exponent_sum);
+                    let half_inverse = 0.5 * inverse_sum;
+                    let radial = exp(-estimate) * root_inverse * root_inverse * root_inverse;
+                    let prefactor = fma(radial, SQRT_PI3_LOW, radial * SQRT_PI3);
                     let rpi = -displacement * (primitive_j.x * inverse_sum);
                     let rpj = displacement * (primitive_i.x * inverse_sum);
-                    let sx = one_dim_overlap(li.x, lj.x, rpi.x, rpj.x, exponent_sum);
-                    let sy = one_dim_overlap(li.y, lj.y, rpi.y, rpj.y, exponent_sum);
-                    let sz = one_dim_overlap(li.z, lj.z, rpi.z, rpj.z, exponent_sum);
+                    let sx = one_dim_overlap(li.x, lj.x, rpi.x, rpj.x, half_inverse);
+                    let sy = one_dim_overlap(li.y, lj.y, rpi.y, rpj.y, half_inverse);
+                    let sz = one_dim_overlap(li.z, lj.z, rpi.z, rpj.z, half_inverse);
                     let scale = primitive_i.y * primitive_j.y * prefactor;
                     value = fma(scale, sx * sy * sz, value);
                 }

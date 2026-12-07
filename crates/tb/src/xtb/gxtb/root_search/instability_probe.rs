@@ -139,7 +139,7 @@ fn lic6_inplane_newton_recovery_probe() {
         let unit=step.rotation.iter().map(|v|v/length).collect::<Vec<_>>();
         let hs=frame.action(&unit,1e-4,&mut response).unwrap();
         let slope=dot(&g,&step.rotation);let quadratic=length*length*dot(&unit,&hs);
-        println!("INPLANE_NEWTON_STEP round={round} norm={length:.8e} slope={slope:.8e} quadratic={quadratic:.8e} products={} residual={:.8e} negative={}",step.products,step.residual,step.negative_curvature);
+        println!("INPLANE_NEWTON_STEP round={round} norm={length:.8e} slope={slope:.8e} quadratic={quadratic:.8e} products={} negative={}",step.products,step.negative_curvature);
         let mut accepted=false;
         for backtrack in 0..9 {
             let alpha=0.5_f64.powi(backtrack);let (c,p)=frame.rotated(&unit,length*alpha).unwrap();
@@ -316,7 +316,7 @@ fn lic12_saved_escape_commutator_diis_probe() {
     println!("P0_CDIIS_SCF converged={} cycles={} energy={:.16e} certificate={certificate:?}",result.convergence.converged,result.convergence.iterations,result.total);
     inspect(&calc,&controls,"cdiis_final");
     if let Ok(certificate)=certificate {
-        let mut root=GxtbCpuRootSearch::new_coherent(method,grid.supercell().clone(),controls).unwrap();
+        let mut root=GxtbCpuRootSearch::new(method,grid.supercell().clone(),controls).unwrap();
         root.current=calc;root.result=Some(result);root.certificate=Some(certificate);root.primary_attempted=true;
         let report=root.probe_real_stability(CpuRealStabilityOptions{max_products:64,..Default::default()}).unwrap();
         println!("P0_CDIIS_STABILITY {}",json!({"curvature":report.lowest_curvature,"residual":report.residual,
@@ -356,7 +356,7 @@ fn lic12_saved_escape_newton_probe() {
             frame.action(x,1e-4,&mut response)
         }).unwrap();
         let length=norm(&step.rotation);let slope=dot(&gradient,&step.rotation);
-        println!("P0_NEWTON_STEP round={round} norm={length:.8e} slope={slope:.8e} products={} residual={:.8e} boundary={} negative={}",step.products,step.residual,step.boundary,step.negative_curvature);
+        println!("P0_NEWTON_STEP round={round} norm={length:.8e} slope={slope:.8e} products={} boundary={} negative={}",step.products,step.boundary,step.negative_curvature);
         let unit=step.rotation.iter().map(|x|x/length).collect::<Vec<_>>();
         let mut accepted=false;
         for backtrack in 0..8 {
@@ -385,7 +385,7 @@ fn lic12_saved_escape_newton_probe() {
     println!("P0_NEWTON_SCF converged={} cycles={} energy={:.16e} certificate={certificate:?}",result.convergence.converged,result.convergence.iterations,result.total);
     inspect(&calc,&controls,"newton_final");
     if let Ok(certificate)=certificate {
-        let mut root=GxtbCpuRootSearch::new_coherent(method,grid.supercell().clone(),controls).unwrap();
+        let mut root=GxtbCpuRootSearch::new(method,grid.supercell().clone(),controls).unwrap();
         root.current=calc;root.result=Some(result);root.certificate=Some(certificate);root.primary_attempted=true;
         let report=root.probe_real_stability(CpuRealStabilityOptions{max_products:40,..Default::default()}).unwrap();
         println!("P0_NEWTON_STABILITY {}",json!({"curvature":report.lowest_curvature,"residual":report.residual,
@@ -416,7 +416,7 @@ fn lic12_saved_escape_pulay_probe() {
         "certificate":format!("{certificate:?}")}));
     inspect(&calc,&controls,&format!("pulay_{interval}"));
     if let Ok(certificate)=certificate {
-        let mut root=GxtbCpuRootSearch::new_coherent(method,grid.supercell().clone(),controls).unwrap();
+        let mut root=GxtbCpuRootSearch::new(method,grid.supercell().clone(),controls).unwrap();
         root.current=calc;root.result=Some(result);root.certificate=Some(certificate);root.primary_attempted=true;
         let result=root.qualified_gradient().unwrap();
         println!("P0_RECOVERED_GRADIENT {}",json!({"energy":result.energy.total,

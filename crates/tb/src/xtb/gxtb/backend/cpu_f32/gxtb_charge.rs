@@ -203,6 +203,7 @@ pub(crate) fn gxtb_second_order_energy_potential_f32(
 ///
 /// `E = (1/3) sum_ij Gamma_i tau_ij q_i^2 q_j` and the returned potential is
 /// its exact derivative with respect to each shell charge.
+#[cfg(test)]
 pub(crate) fn gxtb_third_order_energy_potential_f32(
     shell_charge: &[f32],
     gamma: &[f32],
@@ -243,6 +244,7 @@ pub(crate) fn gxtb_third_order_energy_potential_f32(
 }
 
 /// Evaluate the shell-resolved production fourth-order confinement.
+#[cfg(test)]
 pub(crate) fn gxtb_fourth_order_shell_energy_potential_f32(
     shell_charge: &[f32],
     fourth_order_derivative: &[f32],

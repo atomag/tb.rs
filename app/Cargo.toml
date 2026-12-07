@@ -36,11 +36,6 @@ name = "gxtb_scf_cycle_replay"
 path = "examples/audit/gxtb_scf_cycle_replay.rs"
 required-features = ["audit-tools"]
 
-[[bin]]
-name = "gxtb-gpu-lifecycle-bench"
-path = "examples/bench/gxtb_gpu_lifecycle_bench.rs"
-required-features = ["gpu-pipeline-bench"]
-
 [dependencies]
 atomio = { path = "../crates/atomio", default-features = false }
 mctc.workspace = true
@@ -59,5 +54,4 @@ json-output = ["dep:serde_json"]
 qcschema = ["mctc/qcschema"]
 parity-tools = ["clap/derive", "tb/fixtures"]
 audit-tools = ["dep:serde_json", "tb/gxtb-audit", "tb/fixtures", "tb/runtime-diagnostics"]
-gpu-pipeline-bench = ["dep:serde_json", "webgpu", "tb/runtime-diagnostics"]
 openblas-eigensolver = ["tb/openblas-eigensolver"]

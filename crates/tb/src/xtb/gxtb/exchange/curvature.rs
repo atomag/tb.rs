@@ -35,7 +35,6 @@ impl std::ops::Deref for NuclearExchange {
 
 struct NuclearSpinExchange {
     ps: Array2<Real>,
-    sp: Option<Array2<Real>>,
     half_sps: Array2<Real>,
     invariant: Array2<Real>,
     accumulator: Array2<Real>,
@@ -46,7 +45,7 @@ struct NuclearSpinExchange {
 
 impl NuclearSpinExchange {
     fn overlap_density(&self) -> ArrayView2<'_, Real> {
-        self.sp.as_ref().map_or_else(|| self.ps.t(), |sp| sp.view())
+        self.ps.t()
     }
 
     fn directional_reference<'a>(&'a self, kfock: &'a GxtbKfockDenseFock) -> KfockDirectionalReference<'a> {
@@ -187,6 +186,7 @@ impl ElectronicExchange {
             for ((sources, blocks), target) in channel.into_iter().zip(&mut fock) {
                 *target = sources.finish(
                     input.overlap.view(), input.basis, N, &blocks, Some(support), Some(handoff.view()),
+                    &kfock.matrix_pool,
                 )?.0;
             }
             Ok(fock)
@@ -1094,7 +1094,6 @@ impl ElectronicExchange {
                 )?;
                 Ok(NuclearSpinExchange {
                     ps: spin.density_overlap,
-                    sp: spin.overlap_density_owned,
                     half_sps: spin.half_overlap_density_overlap,
                     invariant: spin.density_hadamard_source,
                     accumulator,

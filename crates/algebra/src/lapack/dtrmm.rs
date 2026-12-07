@@ -9,7 +9,9 @@
 
 use crate::parallel::{parallel_for, thread_count};
 use crate::{Error, Real, Result};
-use ndarray::{Array2, ArrayView2, ArrayViewMut2, ShapeBuilder};
+#[cfg(test)]
+use ndarray::Array2;
+use ndarray::{ArrayView2, ArrayViewMut2, ShapeBuilder};
 
 use super::support::{lsame, xerbla};
 
@@ -19,6 +21,7 @@ const ZERO: Real = 0.0;
 const DTRMM_MIN_WORK_PER_THREAD: usize = 32_000_000;
 
 #[allow(clippy::many_single_char_names)]
+#[cfg(test)]
 pub(crate) fn dtrmm(
     side: char,
     uplo: char,

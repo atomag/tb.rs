@@ -8,6 +8,10 @@ repository.workspace = true
 publish = false
 description = "Wgxtb coupled-cluster and semilocal numerical kernels"
 
+[lib]
+# Doc examples are documentation; behaviour is covered by unit and integration tests.
+doctest = false
+
 [lints]
 workspace = true
 

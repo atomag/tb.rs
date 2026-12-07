@@ -3,18 +3,32 @@ pub(super) mod integral_tiles;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "integral_tiles_tests.rs"]
 mod integral_tiles_tests;
-use super::super::{
-    gxtb_prepared_one_electron_plan_f32, gxtb_spherical_count_f32,
-    GxtbPreparedOneElectronHamiltonianF32, GxtbPreparedOneElectronOutputF32,
-};
+use super::super::{gxtb_prepared_one_electron_plan_f32, gxtb_spherical_count_f32};
 use super::gxtb_acp_pipeline::GxtbAcpResidentBufferF32;
 use super::*;
 use crate::error::{Error, Result};
-use crate::xtb::gxtb::PreparedSystem;
 use bytemuck::{Pod, Zeroable};
 use integral_tiles::IntegralTiles;
 use mctc::io::Structure;
 use std::sync::Arc;
+
+/// An in-flight integral readback. It owns its staging buffer and device
+/// handles, so it may be finished on any thread while the GPU keeps working.
+pub(crate) struct GxtbIntegralReadback {
+    ticket: ReadbackTicket,
+}
+
+impl GxtbIntegralReadback {
+    pub(crate) fn finish(
+        self,
+        basis: &crate::basis::BasisSet,
+        resident: &GxtbOneElectronResident,
+    ) -> Result<crate::electronic::integrals::HamiltonianIntegrals> {
+        self.ticket.finish(|slices| {
+            WebGpuContext::decode_gxtb_integral_records(basis, resident, slices[0])
+        })
+    }
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -78,16 +92,6 @@ impl GxtbOneElectronResident {
 }
 
 impl WebGpuContext {
-    pub(super) fn gxtb_h0_onsite_f32(
-        &self,
-        n: usize,
-        onsite: &[super::super::GxtbH0OnsiteF32],
-    ) -> Result<wgpu::Buffer> {
-        let matrix = self.create_output::<f32>("resident H0 onsite matrix", n * n)?;
-        self.gxtb_h0_onsite_into_f32(n, onsite, &matrix)?;
-        Ok(matrix)
-    }
-
     pub(super) fn gxtb_h0_onsite_into_f32(
         &self,
         n: usize,
@@ -158,12 +162,58 @@ impl WebGpuContext {
             "device overlap host view",
             |slices| {
                 let values = pod_vec_from_bytes::<f32>(slices[0], square, "device overlap")?;
-                ndarray::Array2::from_shape_vec((n, n), values.into_iter().map(f64::from).collect())
-                    .map_err(|error| {
-                        Error::InvalidInput(format!("reshape device overlap: {error}"))
-                    })
+                let mut overlap = ndarray::Array2::from_shape_vec(
+                    (n, n),
+                    values.into_iter().map(f64::from).collect(),
+                )
+                .map_err(|error| Error::InvalidInput(format!("reshape device overlap: {error}")))?;
+                symmetrize_device_matrix(&mut overlap);
+                Ok(overlap)
             },
         )
+    }
+
+    fn decode_gxtb_integral_records(
+        basis: &crate::basis::BasisSet,
+        resident: &GxtbOneElectronResident,
+        bytes: &[u8],
+    ) -> Result<crate::electronic::integrals::HamiltonianIntegrals> {
+        use crate::electronic::integrals::HamiltonianIntegrals;
+        let packed = pod_slice_from_bytes::<[f32; 10]>(
+            bytes,
+            resident.integral_record_count(),
+            "device integrals",
+        )?;
+        let mut integrals = if let Some(tiles) = resident.integral_tiles.as_ref() {
+            HamiltonianIntegrals::from_record_reader(basis, |row, col, c| {
+                tiles.component(packed, row, col, c)
+            })?
+        } else {
+            HamiltonianIntegrals::from_interleaved_f32(basis, packed, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])?
+        };
+        symmetrize_device_matrix(&mut integrals.overlap);
+        Ok(integrals)
+    }
+
+    /// Queue the device-to-staging copy of the overlap and multipole integral
+    /// records. The copy runs in queue order on the GPU; decoding is deferred to
+    /// `GxtbIntegralReadback::finish`, which can run on another host thread.
+    pub(crate) fn begin_gxtb_integral_readback(
+        &self,
+        basis: &crate::basis::BasisSet,
+        resident: &GxtbOneElectronResident,
+    ) -> Result<GxtbIntegralReadback> {
+        if basis.nao() != resident.nao {
+            return Err(Error::InvalidInput("device integral basis mismatch".into()));
+        }
+        let ticket = self.begin_readback_many_after_submit(
+            &[(
+                &resident.integrals,
+                resident.integral_record_count() * size_of::<[f32; 10]>(),
+            )],
+            "device integral host view",
+        )?;
+        Ok(GxtbIntegralReadback { ticket })
     }
 
     pub(crate) fn materialize_gxtb_one_electron(
@@ -195,23 +245,7 @@ impl WebGpuContext {
             "device one-electron host view",
             |slices| {
                 let h0 = pod_slice_from_bytes::<f32>(slices[0], square, "device H0")?;
-                let packed = pod_slice_from_bytes::<[f32; 10]>(
-                    slices[1],
-                    resident.integral_record_count(),
-                    "device integrals",
-                )?;
-                let integrals = if let Some(tiles) = resident.integral_tiles.as_ref() {
-                    crate::electronic::integrals::HamiltonianIntegrals::from_record_reader(
-                        basis,
-                        |row, col, c| tiles.component(packed, row, col, c),
-                    )?
-                } else {
-                    crate::electronic::integrals::HamiltonianIntegrals::from_interleaved_f32(
-                        basis,
-                        packed,
-                        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
-                    )?
-                };
+                let integrals = Self::decode_gxtb_integral_records(basis, resident, slices[1])?;
                 let one_electron = crate::xtb::gxtb::one_electron::Hamiltonian {
                     h_eht: Array2::zeros((0, 0)),
                     h_h1_anisotropy: Array2::zeros((0, 0)),
@@ -398,96 +432,6 @@ impl WebGpuContext {
         Ok((overlap, integrals, integral_tiles))
     }
 
-    /// Execute a maintained finite g-xTB pre-SCF one-electron graph on WebGPU.
-    ///
-    /// The bridge derives all kernel records from the production `PreparedSystem`.
-    /// The current implementation synchronizes at the completed H0 and ACP planes,
-    /// assembles global AO placement on the host, then dispatches the final ordered
-    /// one-electron recomposition. No primitive, shell-root, overlap, or ACP weight
-    /// intermediate is copied to the host.
-    pub(crate) fn gxtb_prepared_one_electron_f32(
-        &self,
-        structure: &Structure,
-        prepared: &PreparedSystem,
-    ) -> Result<GxtbPreparedOneElectronOutputF32> {
-        let plan = gxtb_prepared_one_electron_plan_f32(
-            structure,
-            &prepared.state,
-            &prepared.h0_basis,
-            &prepared.acp_basis,
-            (!prepared.one_electron.h_h1_anisotropy.is_empty())
-                .then_some(&prepared.one_electron.h_h1_anisotropy),
-        )?;
-        let h0_blocks = self.gxtb_qvszp_h0_atom_pairs_f32(
-            &plan.h0_atoms,
-            &plan.h0_shells,
-            &plan.eht_shells,
-            &plan.h0_pairs,
-        )?;
-        let acp = self.gxtb_acp_from_qvszp_f32(
-            &plan.acp_atoms,
-            &plan.positions,
-            &plan.acp_shells,
-            &plan.projectors,
-            plan.acp_intcut,
-        )?;
-        if acp.nao as usize != plan.nao {
-            return Err(Error::InvalidInput(format!(
-                "prepared WebGPU ACP returned {} AOs for an H0 plan with {} AOs",
-                acp.nao, plan.nao
-            )));
-        }
-        let h_eht = plan.assemble_h_eht(&h0_blocks)?;
-        let input = plan.one_electron_input(h_eht, acp.hamiltonian)?;
-        let hamiltonian = self.gxtb_one_electron_hamiltonian_f32(&input)?;
-        Ok(GxtbPreparedOneElectronOutputF32 {
-            nao: input.nao,
-            h_eht: input.h_eht,
-            h_h1_anisotropy: input.h_h1_anisotropy,
-            h_acp: input.h_acp,
-            hamiltonian,
-        })
-    }
-
-    /// Execute the finite prepared one-electron graph with one final readback.
-    ///
-    /// H0 q-vSZP roots, overlap, diatomic scaling, EHT factors, packed-block AO
-    /// placement, ACP overlap/weights/contraction, and final ordered component
-    /// sum remain device-resident. Queue submission order provides all inter-pass
-    /// dependencies; the host waits only for the completed one-electron matrix.
-    pub(crate) fn gxtb_prepared_one_electron_resident_f32(
-        &self,
-        structure: &Structure,
-        prepared: &PreparedSystem,
-    ) -> Result<GxtbPreparedOneElectronHamiltonianF32> {
-        let resident = self.gxtb_prepared_one_electron_buffers_f32(
-            structure,
-            &prepared.state,
-            &prepared.h0_basis,
-            &prepared.acp_basis,
-        )?;
-        let hamiltonian = self.readback::<f32>(
-            &resident.hamiltonian,
-            resident.nao * resident.nao,
-            "resident prepared one-electron Hamiltonian",
-        )?;
-        if !hamiltonian.iter().all(|value| value.is_finite()) {
-            return Err(Error::Numerical(
-                "resident prepared one-electron Hamiltonian contains a non-finite value".into(),
-            ));
-        }
-        let nao = to_u32(resident.nao, "resident prepared AO count")?;
-        self.clear_gxtb_scf_fock_resident();
-        *self
-            .gxtb_prepared_one_electron
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(resident);
-        Ok(GxtbPreparedOneElectronHamiltonianF32 {
-            nao,
-            hamiltonian,
-        })
-    }
-
     pub(crate) fn gxtb_prepared_one_electron_buffers_f32(
         &self,
         structure: &Structure,
@@ -512,6 +456,7 @@ impl WebGpuContext {
             &plan.h0_shells,
             &plan.eht_shells,
             &plan.h0_pairs,
+            &plan.h0_primitives,
         )?;
         let output =
             self.create_output::<f32>("resident prepared one-electron Hamiltonian", matrix_len)?;
@@ -602,6 +547,7 @@ impl WebGpuContext {
             &plan.acp_shells,
             &plan.projectors,
             plan.acp_intcut,
+            &plan.acp_primitives,
             &output,
         )?;
         if acp.nao != nao {
@@ -747,7 +693,10 @@ mod tests {
         }
         let n = start as usize;
         let before = context.telemetry.snapshot();
-        let output = context.gxtb_h0_onsite_f32(n, &onsite).unwrap();
+        let output = context
+            .create_output::<f32>("resident H0 onsite matrix", n * n)
+            .unwrap();
+        context.gxtb_h0_onsite_into_f32(n, &onsite, &output).unwrap();
         let telemetry = context.telemetry.snapshot().delta_since(before);
         assert_eq!(
             telemetry.initialization_bytes,

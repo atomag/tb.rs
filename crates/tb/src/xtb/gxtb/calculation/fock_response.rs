@@ -320,11 +320,6 @@ impl GxtbFockResponse<'_> {
     }
 
     #[cfg(test)]
-    pub(crate) fn apply_potential_sector(&mut self, d: &Array2<Real>) -> Result<Array2<Real>> {
-        self.apply_sectors(d, GxtbFockJvpSectors { potential: true, exchange: false }).map(|(f,_)|f)
-    }
-
-    #[cfg(test)]
     pub(crate) fn apply_exchange_sector(&mut self, d: &Array2<Real>) -> Result<Array2<Real>> {
         self.apply_sectors(d, GxtbFockJvpSectors { potential: false, exchange: true }).map(|(f,_)|f)
     }
@@ -810,7 +805,7 @@ mod tests {
                 .unwrap();
 
             let gpu_method = base_method
-                .with_execution(crate::xtb::gxtb::scf::ExecutionPolicy::webgpu_required())
+                .with_execution(crate::xtb::gxtb::scf::ExecutionPolicy::resident_webgpu_required())
                 .with_response_level(super::super::super::ResponseLevel::Gradient);
             let mut gpu_calc = gpu_method.prepare(mol).unwrap();
             let (pol_gpu, dmu_gpu) = gpu_calc

@@ -292,7 +292,7 @@ fn local_response_contact_stability() {
     let structure=benzene_li(Some(2.2));let mut labels=vec![0;13];labels[12]=1;
     let spec=tb::multicharge::EeqbcFragmentSpec::new(labels,vec![0.0,0.0]).unwrap();
     let method=Gxtb::default().with_eeqbc_fragment(spec).with_local_response(LocalResponseTable::atomic_wb97x_2026());
-    let mut search=GxtbCpuRootSearch::new_coherent(method,structure,options()).unwrap();
+    let mut search=GxtbCpuRootSearch::new(method,structure,options()).unwrap();
     search.qualify_with_polish(250).unwrap();let r=search.probe_real_stability(CpuRealStabilityOptions{max_products:40,..Default::default()}).unwrap();
     assert!(r.lowest_curvature.is_finite() && r.products>1);
     println!("LOCAL_RESPONSE_STABILITY {}",json!({"system":"Li_benzene_2p2","status":format!("{:?}",r.status),

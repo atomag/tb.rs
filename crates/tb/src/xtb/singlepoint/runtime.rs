@@ -22,12 +22,6 @@ struct ClassicalPreScfOutput {
     sigma: Option<Array2<Real>>,
 }
 
-#[cfg(feature = "webgpu")]
-struct GxtbWebGpuPreparedCache {
-    source: Arc<PreparedSystem>,
-    hamiltonian: Arc<Array2<Real>>,
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct FinalDerivativeScratch {
     multipole_input: MultipoleInputScratch,
@@ -184,7 +178,6 @@ impl FinalDerivativeTimingSummary {
 struct PreparationKey {
     derivatives: bool,
     integral_cutoff: Real,
-    one_electron: gxtb::scf::OneElectronPolicy,
     scf: gxtb::scf::IterationPolicy,
 }
 
@@ -192,7 +185,6 @@ impl PreparationKey {
     fn supports(self, requested: Self) -> bool {
         (!requested.derivatives || self.derivatives)
             && self.integral_cutoff == requested.integral_cutoff
-            && self.one_electron == requested.one_electron
             && self.scf == requested.scf
     }
 }
@@ -217,11 +209,26 @@ pub(crate) struct SinglepointExecutionRuntime {
     final_derivative_scratch: FinalDerivativeScratch,
     #[cfg(feature = "webgpu")]
     pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
+    // Host decode of the device integrals, running while the resident SCF owns the GPU.
     #[cfg(feature = "webgpu")]
-    gxtb_webgpu_prepared: Option<GxtbWebGpuPreparedCache>,
+    pending_host_integrals: Option<std::thread::JoinHandle<Result<Arc<PreparedSystem>>>>,
 }
 
 impl SinglepointExecutionRuntime {
+    /// Wait for the host view of the device integrals that was decoded while the
+    /// GPU ran the SCF, and install it as the prepared g-xTB geometry.
+    pub(crate) fn join_host_integrals(&mut self) -> Result<()> {
+        #[cfg(feature = "webgpu")]
+        if let Some(handle) = self.pending_host_integrals.take() {
+            let host = match handle.join() {
+                Ok(result) => result?,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
+            self.scf.set_gxtb_pre_scf_components(Some(host));
+        }
+        Ok(())
+    }
+
     pub(crate) fn interaction_cache_mut(&mut self) -> &mut ContainerCache {
         &mut self.interaction_cache
     }
@@ -308,7 +315,6 @@ impl SinglepointExecutionRuntime {
             if let Some(context) = self.scf.take_gxtb_webgpu_context() {
                 self.webgpu = Some(context);
             }
-            self.gxtb_webgpu_prepared = None;
         }
         self.scf = PreparedSinglepointScfState::default();
         self.coord = None;
@@ -345,7 +351,7 @@ impl Default for SinglepointExecutionRuntime {
             #[cfg(feature = "webgpu")]
             webgpu: None,
             #[cfg(feature = "webgpu")]
-            gxtb_webgpu_prepared: None,
+            pending_host_integrals: None,
         }
     }
 }

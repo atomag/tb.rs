@@ -13,31 +13,6 @@ pub(super) enum IndependentState {
     },
 }
 
-impl IndependentState {
-    /// Seed private work without copying any device matrix through the host.
-    pub(super) fn install_initial_state(self, target: &mut GxtbCalculation) {
-        match self {
-            Self::Host(state) => {
-                target.state = std::sync::OnceLock::from(state);
-            }
-            #[cfg(feature = "webgpu")]
-            Self::Device {
-                density,
-                populations,
-            } => {
-                target.state = std::sync::OnceLock::from(
-                    populations.initial_state(&target.system.basis, &target.system.structure),
-                );
-                target.independent_reference = Some(Self::Device {
-                    density,
-                    populations,
-                });
-                target.independent_restore = true;
-            }
-        }
-    }
-}
-
 /// Linear-size metadata used by the existing resident SCF bootstrap.
 #[cfg(feature = "webgpu")]
 #[derive(Clone)]
@@ -177,8 +152,10 @@ impl GxtbCalculation {
             if let Some(state) = self.resident_reference()? {
                 return Ok(GxtbImageRestart(ImageDensity::Gamma(state)));
             }
-            let state = self.state()?.ok_or_else(|| Error::InvalidInput("no accepted g-xTB image state".into()))?;
-            ImageDensity::Host(state.density.clone())
+            ImageDensity::Host(
+                self.with_density_state(|state| Ok(state.density.clone()))?
+                    .ok_or_else(|| Error::InvalidInput("no accepted g-xTB image state".into()))?,
+            )
         };
         Ok(GxtbImageRestart(density))
     }
@@ -240,7 +217,8 @@ impl GxtbCalculation {
         if let Some(seed) = self.resident_reference()? {
             return Ok(Some(seed));
         }
-        Ok(self.state()?.cloned().map(IndependentState::Host))
+        // The common seed is an SCF guess; it needs no virtual orbitals.
+        self.with_density_state(|state| Ok(IndependentState::Host(state.clone())))
     }
 
     #[cfg(feature = "webgpu")]
@@ -298,7 +276,14 @@ impl GxtbCalculation {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        let mut resident_restart = pending.is_some();
+        // A deferred CPU state restarts from its host density.
+        let deferred = self
+            .orbital_completion
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .is_some();
+        let mut resident_restart = pending.is_some() && !deferred;
         let mut state = self.state.take().or(pending);
         if std::mem::take(&mut self.independent_restore) {
             match self.independent_reference.as_ref().ok_or_else(|| {

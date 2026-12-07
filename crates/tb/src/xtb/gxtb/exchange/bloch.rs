@@ -743,16 +743,27 @@ impl Objective {
             history.push(fock.clone());
             errors.push(Array1::from_vec(error));
             if history.len() > 1 {
-                let coefficients = diis.solve_fock_with_gram(errors.len(), |i, j| {
+                // Few degrees of freedom (a single orbital rotation per k point)
+                // make every error vector collinear, so the Gram system can be
+                // exactly singular. Restart from the newest iterate then.
+                match diis.solve_fock_with_gram(errors.len(), |i, j| {
                     errors[i].dot(&errors[j]) / count as f64
-                })?;
-                for k in 0..count {
-                    fock[k].fill(Complex::new(0.0, 0.0));
-                    for (h, &c) in history.iter().zip(&coefficients) {
-                        for (out, &v) in fock[k].iter_mut().zip(&h[k]) {
-                            *out += v * c;
+                }) {
+                    Ok(coefficients) => {
+                        for k in 0..count {
+                            fock[k].fill(Complex::new(0.0, 0.0));
+                            for (h, &c) in history.iter().zip(&coefficients) {
+                                for (out, &v) in fock[k].iter_mut().zip(&h[k]) {
+                                    *out += v * c;
+                                }
+                            }
                         }
                     }
+                    Err(Error::Numerical(_)) => {
+                        history.drain(..history.len() - 1);
+                        errors.drain(..errors.len() - 1);
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             let next = solver.solve(&fock, electrons * 0.5, kt)?;

@@ -108,8 +108,15 @@ fn add_scalar(value: CompensatedF32, scalar: f32) -> CompensatedF32 {
     return add_ds(value, make_ds(scalar, 0.0));
 }
 
+// Workgroup (x, y) owns target shells [256x, 256x+256) against source shells
+// [256y, 256y+256); the y = 0 column also owns the local terms and the AES
+// atoms [256x, 256x+256). Each group writes one compensated partial at
+// y * groups.x + x; gxtb_resident_total_energy_reduce_main folds them in index
+// order, so the energy does not depend on scheduling.
 @compute @workgroup_size(256, 1, 1)
 fn gxtb_resident_potential_energy_reduce_main(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
     @builtin(local_invocation_id) local: vec3<u32>,
 ) {
     if (control.flags.x == 0u) {
@@ -123,22 +130,24 @@ fn gxtb_resident_potential_energy_reduce_main(
     let third_gamma_offset = params.offsets0.w;
     let third_tau_offset = params.offsets1.x;
     let fourth_offset = params.offsets1.y;
+    let owner = group.y == 0u;
+    let source_start = group.y * 256u;
+    let source_end = min(shell_count, source_start + 256u);
 
     var local_sum = make_ds(0.0, 0.0);
-    var shell = lane;
-    loop {
-        if (shell >= shell_count) {
-            break;
-        }
+    let shell = group.x * 256u + lane;
+    if (shell < shell_count) {
         let charge = shell_state[shell].x;
-        let atom_charge = atom_state[shell_to_atom[shell]].charge_magnet.x;
-        let first_energy = charge * (
-            static_data[onsite_offset + shell] * first_order_switch(atom_charge)
-            + static_data[offsite_offset + shell]);
-        local_sum = add_scalar(local_sum, first_energy);
+        if (owner) {
+            let atom_charge = atom_state[shell_to_atom[shell]].charge_magnet.x;
+            let first_energy = charge * (
+                static_data[onsite_offset + shell] * first_order_switch(atom_charge)
+                + static_data[offsite_offset + shell]);
+            local_sum = add_scalar(local_sum, first_energy);
+        }
 
         var second_potential = 0.0;
-        for (var source = 0u; source < shell_count; source = source + 1u) {
+        for (var source = source_start; source < source_end; source = source + 1u) {
             second_potential = fma(
                 static_data[second_offset + source * shell_count + shell],
                 shell_state[source].x,
@@ -148,7 +157,7 @@ fn gxtb_resident_potential_energy_reduce_main(
 
         if (params.counts.z != 0u) {
             var row_contraction = 0.0;
-            for (var source = 0u; source < shell_count; source = source + 1u) {
+            for (var source = source_start; source < source_end; source = source + 1u) {
                 row_contraction = fma(
                     static_data[third_tau_offset + shell * shell_count + source],
                     shell_state[source].x,
@@ -159,16 +168,18 @@ fn gxtb_resident_potential_energy_reduce_main(
             local_sum = add_scalar(local_sum, third_energy);
         }
 
-        let charge2 = charge * charge;
-        local_sum = add_scalar(
-            local_sum,
-            charge2 * charge2 * static_data[fourth_offset + shell] / 24.0,
-        );
+        if (owner) {
+            let charge2 = charge * charge;
+            local_sum = add_scalar(
+                local_sum,
+                charge2 * charge2 * static_data[fourth_offset + shell] / 24.0,
+            );
+        }
         if (params.offsets1.w != 0u) {
             let magnet = shell_state[shell].y;
             let spin_offset = params.offsets1.z;
             var spin_potential = 0.0;
-            for (var source = 0u; source < shell_count; source = source + 1u) {
+            for (var source = source_start; source < source_end; source = source + 1u) {
                 spin_potential = fma(
                     static_data[spin_offset + source * shell_count + shell],
                     shell_state[source].y,
@@ -176,13 +187,13 @@ fn gxtb_resident_potential_energy_reduce_main(
             }
             local_sum = add_scalar(local_sum, 0.5 * magnet * spin_potential);
         }
-        shell = shell + 256u;
     }
     // ref/tblite/src/tblite/coulomb/multipole.f90::get_energy_aes:
     // E = 1/2 M.V for the symmetric bilinear operator. All five released
     // g-xTB rank blocks obey this identity at fixed geometry/CN scaling.
     // Atomic moments are Fortran ordered; the potential uses native order.
-    for (var atom = lane; atom < params.counts.y; atom += 256u) {
+    let atom = group.x * 256u + lane;
+    if (owner && atom < params.counts.y) {
         let m = atom_state[atom];
         let v = aes_potential[atom];
         var aes = m.charge_magnet.x * aes_scalar[atom];
@@ -212,6 +223,6 @@ fn gxtb_resident_potential_energy_reduce_main(
         stride = stride / 2u;
     }
     if (lane == 0u) {
-        output_energy[0] = vec2<f32>(partial_hi[0], partial_lo[0]);
+        output_energy[group.y * groups.x + group.x] = vec2<f32>(partial_hi[0], partial_lo[0]);
     }
 }

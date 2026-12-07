@@ -133,19 +133,13 @@ fn invalid_and_unavailable_responses_are_errors() {
 fn required_backend_is_preserved_for_properties() {
     use tb::properties::{PropertyRequest};
 
-    let method = Gxtb::default().with_execution(tb::xtb::gxtb::scf::ExecutionPolicy {
-        scf: tb::xtb::gxtb::scf::IterationPolicy::WebGpuF32Required,
-        ..tb::xtb::gxtb::scf::ExecutionPolicy::default()
-    });
+    let method = Gxtb::default()
+        .with_execution(tb::xtb::gxtb::scf::ExecutionPolicy::resident_webgpu_required());
     let mut calculation = method.prepare(h2()).unwrap();
     let request = PropertyRequest::MolecularPolarizability;
     assert!(calculation
         .property(request, &ScfOptions::default())
         .is_err());
-    assert!(calculation
-        .state()
-        .expect("read uninitialized state")
-        .is_none());
 }
 
 #[test]

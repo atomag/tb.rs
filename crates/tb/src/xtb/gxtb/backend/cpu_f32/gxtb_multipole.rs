@@ -1,10 +1,14 @@
-use crate::basis::r#type::Cgto;
+#[cfg(test)]
 use crate::error::{Error, Result};
 
+#[cfg(test)]
 pub(crate) const GXTB_MULTIPOLE_MAX_ANGULAR_F32: u32 = 3;
+#[cfg(test)]
 const GXTB_MULTIPOLE_MAX_CARTESIAN_VALUES_F32: usize = 100;
+#[cfg(test)]
 const SQRT_PI3_F32: f32 = 5.568_328;
 
+#[cfg(test)]
 #[rustfmt::skip]
 const D_TRAFO_F32: [f32; 30] = [
      0.0,  0.0,  0.0,  1.732_050_8, 0.0, 0.0,
@@ -14,6 +18,7 @@ const D_TRAFO_F32: [f32; 30] = [
      0.866_025_4, -0.866_025_4, 0.0, 0.0, 0.0, 0.0,
 ];
 
+#[cfg(test)]
 #[rustfmt::skip]
 const F_TRAFO_F32: [f32; 70] = [
     0.0, -0.790_569_4, 0.0, 2.371_708_2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
@@ -26,39 +31,12 @@ const F_TRAFO_F32: [f32; 70] = [
 ];
 
 /// One contracted Gaussian shell in primitive-normalized coefficient form.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbGaussianShellF32 {
     pub angular: u32,
     pub exponents: Vec<f32>,
     pub coefficients: Vec<f32>,
-}
-
-impl GxtbGaussianShellF32 {
-    pub(crate) fn from_cgto(cgto: &Cgto) -> Result<Self> {
-        if cgto.nprim == 0
-            || cgto.exponents.len() < cgto.nprim
-            || cgto.coefficients.len() < cgto.nprim
-        {
-            return Err(Error::InvalidInput(
-                "native-f32 g-xTB Gaussian shell has inconsistent CGTO primitive data".to_string(),
-            ));
-        }
-        Ok(Self {
-            angular: u32::try_from(cgto.angular).map_err(|_| {
-                Error::InvalidInput(
-                    "native-f32 g-xTB Gaussian angular momentum exceeds u32".to_string(),
-                )
-            })?,
-            exponents: cgto.exponents[..cgto.nprim]
-                .iter()
-                .map(|value| *value as f32)
-                .collect(),
-            coefficients: cgto.coefficients[..cgto.nprim]
-                .iter()
-                .map(|value| *value as f32)
-                .collect(),
-        })
-    }
 }
 
 /// One directed shell pair. `row_shell` is the tblite `j` shell and
@@ -71,6 +49,7 @@ pub(crate) struct GxtbMultipolePairF32 {
     pub intcut: f32,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct GxtbMultipoleValueF32 {
     pub overlap: f32,
@@ -79,6 +58,7 @@ pub(crate) struct GxtbMultipoleValueF32 {
     pub quadrupole: [f32; 6],
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbMultipoleBlockF32 {
     pub row_angular: u32,
@@ -91,11 +71,13 @@ pub(crate) fn gxtb_spherical_count_f32(angular: u32) -> usize {
     (2 * angular + 1) as usize
 }
 
+#[cfg(test)]
 #[inline]
 pub(crate) fn gxtb_cartesian_count_f32(angular: u32) -> usize {
     (((angular + 1) * (angular + 2)) / 2) as usize
 }
 
+#[cfg(test)]
 pub(crate) fn validate_gxtb_multipole_inputs_f32(
     shells: &[GxtbGaussianShellF32],
     pairs: &[GxtbMultipolePairF32],
@@ -168,6 +150,7 @@ pub(crate) fn validate_gxtb_multipole_inputs_f32(
     Ok(value_count)
 }
 
+#[cfg(test)]
 #[inline]
 fn cartesian_exponents(angular: u32, index: usize) -> [u32; 3] {
     match angular {
@@ -197,6 +180,7 @@ fn cartesian_exponents(angular: u32, index: usize) -> [u32; 3] {
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn transform_coefficient(angular: u32, spherical: usize, cartesian: usize) -> f32 {
     match angular {
@@ -213,6 +197,7 @@ fn transform_coefficient(angular: u32, spherical: usize, cartesian: usize) -> f3
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn binomial(degree: u32, index: u32) -> f32 {
     match (degree, index) {
@@ -226,6 +211,7 @@ fn binomial(degree: u32, index: u32) -> f32 {
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn powi_small(value: f32, exponent: u32) -> f32 {
     match exponent {
@@ -237,6 +223,7 @@ fn powi_small(value: f32, exponent: u32) -> f32 {
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn overlap_1d_f32(moment: usize, exponent_sum: f32) -> f32 {
     let half_inverse = 0.5 / exponent_sum;
@@ -251,6 +238,7 @@ fn overlap_1d_f32(moment: usize, exponent_sum: f32) -> f32 {
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn one_dim_moments(li: u32, lj: u32, rpi: f32, rpj: f32, exponent_sum: f32) -> [f32; 3] {
     let mut product = [0.0_f32; 7];
@@ -271,6 +259,7 @@ fn one_dim_moments(li: u32, lj: u32, rpi: f32, rpj: f32, exponent_sum: f32) -> [
     moments
 }
 
+#[cfg(test)]
 #[inline]
 fn add_cartesian_value(
     value: &mut [f32; 10],
@@ -302,6 +291,7 @@ fn add_cartesian_value(
 }
 
 /// Evaluate overlap, dipole, and quadrupole shell blocks in one native-f32 traversal.
+#[cfg(test)]
 pub(crate) fn gxtb_multipole_shell_pairs_f32(
     shells: &[GxtbGaussianShellF32],
     pairs: &[GxtbMultipolePairF32],

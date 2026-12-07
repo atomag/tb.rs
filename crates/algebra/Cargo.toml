@@ -1,10 +1,14 @@
 [package]
 name = "algebra"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 authors = ["tb.rs contributors"]
 license = "Apache-2.0"
 description = "Shared algebra abstractions for BLAS/LAPACK-style operations"
+
+[lib]
+# Doc examples are documentation; behaviour is covered by unit and integration tests.
+doctest = false
 
 [dependencies]
 matrixmultiply = "0.3"
@@ -30,5 +34,8 @@ pkg-config = "0.3"
 [features]
 runtime-diagnostics = []
 default = []
-force-portable-math = []
+# Opt-in for validation: selects the in-tree/faer BLAS and the faer Hermitian
+# eigensolver instead of Accelerate on macOS. The real symmetric eigensolver is
+# the same portable one with or without it.
+portable-math = []
 system-openblas = []

@@ -13,6 +13,7 @@ use crate::solvation::SolvationInput;
 use crate::spin::SpinPolarization;
 use crate::xtb::common::{PreparedXtbSystem, XtbCommon, XtbFamily};
 use crate::xtb::h0::CoreHamiltonian;
+#[cfg(test)]
 use dftd3::{D3Dispersion, D3Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
@@ -47,6 +48,7 @@ impl GxtbSystem {
         &self.prepared_structure
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn new(structure: &Structure, response_level: ResponseLevel) -> Result<Self> {
         let canonical_structure = structure.central_cell_canonicalized()?;
         let model = Model::from_gxtb_tables(&canonical_structure)?;
@@ -102,6 +104,7 @@ impl GxtbSystem {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn with_d3(
         structure: &Structure,
         response_level: ResponseLevel,

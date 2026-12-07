@@ -5507,72 +5507,6 @@ pub(crate) fn pair_grad_overlap_bra_into(
     pair_grad_direct_side_into(sa, sb, os::overlap_grad_bra_into, scratch, out)
 }
 
-/// Contract an overlap value and its three bra-center derivatives from one
-/// primitive recurrence per shell pair. The packed output is
-/// `[S, S_x, S_y, S_z, cart_a, cart_b]`.
-#[cfg(test)]
-pub(crate) fn pair_overlap_value_grad_bra_into(
-    sa: &Shell,
-    sb: &Shell,
-    scratch: &mut os::Grad1eScratch,
-    out: &mut Vec<f64>,
-) -> usize {
-    let ncart = sa.n_cart() * sb.n_cart();
-    let len = 4 * ncart;
-    if out.len() < len {
-        out.resize(len, 0.0);
-    }
-    out[..len].fill(0.0);
-    let (value, gradient) = out[..len].split_at_mut(ncart);
-    for pi in 0..sa.n_prim() {
-        for pj in 0..sb.n_prim() {
-            os::overlap_value_grad_bra_into(
-                Prim::new(sa.exponents()[pi], sa.center(), sa.l()),
-                Prim::new(sb.exponents()[pj], sb.center(), sb.l()),
-                sa.primitive_coeff(pi) * sb.primitive_coeff(pj),
-                value,
-                gradient,
-                scratch,
-            );
-        }
-    }
-    len
-}
-
-#[cfg(test)]
-pub(crate) fn pair_grad_overlap_ket_into(
-    sa: &Shell,
-    sb: &Shell,
-    scratch: &mut os::Grad1eScratch,
-    out: &mut Vec<f64>,
-) -> usize {
-    let len = pair_grad_overlap_bra_into(sa, sb, scratch, out);
-    out[..len].iter_mut().for_each(|value| *value = -*value);
-    len
-}
-
-#[cfg(test)]
-pub(crate) fn pair_grad_kinetic_ket_into(
-    sa: &Shell,
-    sb: &Shell,
-    scratch: &mut os::Grad1eScratch,
-    out: &mut Vec<f64>,
-) -> usize {
-    let len = pair_grad_kinetic_bra_into(sa, sb, scratch, out);
-    out[..len].iter_mut().for_each(|value| *value = -*value);
-    len
-}
-
-#[cfg(test)]
-pub(crate) fn pair_grad_kinetic_bra_into(
-    sa: &Shell,
-    sb: &Shell,
-    scratch: &mut os::Grad1eScratch,
-    out: &mut Vec<f64>,
-) -> usize {
-    pair_grad_direct_side_into(sa, sb, os::kinetic_grad_bra_into, scratch, out)
-}
-
 /// Contract the three Cartesian `int1e_ipkin` components for one shell pair
 /// directly against its Cartesian AO-density tile.
 fn pair_grad_kinetic_bra_contract(
@@ -5596,41 +5530,6 @@ fn pair_grad_kinetic_bra_contract(
         }
     }
     out
-}
-
-/// Ket kinetic followed by ket overlap, packed as
-/// `[T_x,T_y,T_z,S_x,S_y,S_z,cart_a,cart_b]`, sharing the larger recurrence
-/// workspace for each primitive pair.
-#[cfg(test)]
-pub(crate) fn pair_grad_kinetic_overlap_ket_into(
-    sa: &Shell,
-    sb: &Shell,
-    scratch: &mut os::Grad1eScratch,
-    out: &mut Vec<f64>,
-) -> usize {
-    let ncart = sa.n_cart() * sb.n_cart();
-    let component_len = 3 * ncart;
-    let len = 2 * component_len;
-    if out.len() < len {
-        out.resize(len, 0.0);
-    }
-    out[..len].fill(0.0);
-    let (kinetic, overlap) = out[..len].split_at_mut(component_len);
-    for pi in 0..sa.n_prim() {
-        for pj in 0..sb.n_prim() {
-            os::kinetic_overlap_grad_bra_into(
-                Prim::new(sa.exponents()[pi], sa.center(), sa.l()),
-                Prim::new(sb.exponents()[pj], sb.center(), sb.l()),
-                sa.primitive_coeff(pi) * sb.primitive_coeff(pj),
-                kinetic,
-                overlap,
-                scratch,
-            );
-        }
-    }
-    kinetic.iter_mut().for_each(|value| *value = -*value);
-    overlap.iter_mut().for_each(|value| *value = -*value);
-    len
 }
 
 pub(crate) fn pair_grad_1e<F>(sa: &Shell, sb: &Shell, eval: F) -> ([Vec<f64>; 3], [Vec<f64>; 3])

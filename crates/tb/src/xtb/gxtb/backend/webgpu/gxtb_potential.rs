@@ -51,7 +51,6 @@ pub(super) struct PotentialAesAtomGpu {
 }
 
 pub(super) struct PotentialPass {
-    pub(super) label: &'static str,
     pub(super) pipeline: wgpu::ComputePipeline,
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) workgroups: [u32; 3],
@@ -80,11 +79,11 @@ pub(super) struct GxtbPotentialResident {
     pub(super) periodic_aes: Option<wgpu::Buffer>,
     pub(super) periodic_plan: Option<super::gxtb_periodic::PeriodicPotential>,
     pub(super) tb1_shell_output: wgpu::Buffer,
-    pub(super) tb1_atom_output: wgpu::Buffer,
+    pub(super) _tb1_atom_output: wgpu::Buffer,
     pub(super) tb2_output: wgpu::Buffer,
     pub(super) tb3_output: Option<wgpu::Buffer>,
     pub(super) tb4_output: wgpu::Buffer,
-    pub(super) spin_output: Option<wgpu::Buffer>,
+    pub(super) _spin_output: Option<wgpu::Buffer>,
     pub(super) aes_scalar_output: wgpu::Buffer,
     pub(super) aes_dipole_output: wgpu::Buffer,
     pub(super) aes_quadrupole0_output: wgpu::Buffer,
@@ -114,36 +113,13 @@ impl GxtbPotentialResident {
         });
         self.encode_in_pass(context, &mut pass);
     }
-
-    pub(super) fn shell_charge(&self) -> &wgpu::Buffer {
-        &self.shell_charge
-    }
-
-    pub(super) fn atomic_charge(&self) -> &wgpu::Buffer {
-        &self.atomic_charge
-    }
-
-    pub(super) fn aes_atoms(&self) -> &wgpu::Buffer {
-        &self.aes_atoms
-    }
-
-    pub(super) fn shell_energy_potential_buffers(&self) -> [&wgpu::Buffer; 4] {
-        [
-            &self.tb1_shell_output,
-            &self.tb2_output,
-            self.tb3_output.as_ref().unwrap_or(&self.tb4_output),
-            &self.tb4_output,
-        ]
-    }
 }
 
 pub(crate) struct GxtbPotentialBundleF32 {
     pub(crate) tb1_shell: Vec<[f32; 2]>,
-    pub(crate) tb1_atom: Vec<f32>,
     pub(crate) tb2: Vec<[f32; 2]>,
     pub(crate) tb3: Option<Vec<[f32; 2]>>,
     pub(crate) tb4: Vec<[f32; 2]>,
-    pub(crate) spin: Option<Vec<[f32; 2]>>,
     pub(crate) aes: GxtbAesPotentialF32,
 }
 
@@ -191,7 +167,6 @@ fn resident_pass(
             entries: &entries,
         });
     Ok(PotentialPass {
-        label: kernel.entry_point,
         pipeline,
         bind_group,
         workgroups,
@@ -261,7 +236,6 @@ impl WebGpuContext {
         weights: GxtbAesWeightsF32,
     ) -> Result<()> {
         self.invalidate_gxtb_resident_potential_graph();
-        self.clear_gxtb_fused_potential_fock_resident();
         self.clear_gxtb_resident_density_fock();
         let shell_count = shell_to_atom.len();
         let atom_count = positions.len();
@@ -767,11 +741,11 @@ impl WebGpuContext {
             periodic_aes: None,
             periodic_plan: None,
             tb1_shell_output,
-            tb1_atom_output,
+            _tb1_atom_output: tb1_atom_output,
             tb2_output,
             tb3_output,
             tb4_output,
-            spin_output,
+            _spin_output: spin_output,
             aes_scalar_output,
             aes_dipole_output,
             aes_quadrupole0_output,
@@ -875,16 +849,12 @@ impl WebGpuContext {
         let vec4_atom_bytes = resident.atom_count * size_of::<[f32; 4]>();
         let mut sources = vec![
             (&resident.tb1_shell_output, shell_bytes),
-            (&resident.tb1_atom_output, atom_bytes),
             (&resident.tb2_output, shell_bytes),
         ];
         if let Some(output) = resident.tb3_output.as_ref() {
             sources.push((output, shell_bytes));
         }
         sources.push((&resident.tb4_output, shell_bytes));
-        if let Some(output) = resident.spin_output.as_ref() {
-            sources.push((output, shell_bytes));
-        }
         sources.extend([
             (&resident.aes_scalar_output, atom_bytes),
             (&resident.aes_dipole_output, vec4_atom_bytes),
@@ -897,12 +867,6 @@ impl WebGpuContext {
                 slices[cursor],
                 resident.shell_count,
                 "g-xTB resident TB1 shell output",
-            )?;
-            cursor += 1;
-            let tb1_atom = pod_vec_from_bytes::<f32>(
-                slices[cursor],
-                resident.atom_count,
-                "g-xTB resident TB1 atom output",
             )?;
             cursor += 1;
             let tb2 = pod_vec_from_bytes::<[f32; 2]>(
@@ -928,17 +892,6 @@ impl WebGpuContext {
                 "g-xTB resident TB4 output",
             )?;
             cursor += 1;
-            let spin = if resident.has_spin {
-                let output = pod_vec_from_bytes::<[f32; 2]>(
-                    slices[cursor],
-                    resident.shell_count,
-                    "g-xTB resident spin output",
-                )?;
-                cursor += 1;
-                Some(output)
-            } else {
-                None
-            };
             let scalar = pod_vec_from_bytes::<f32>(
                 slices[cursor],
                 resident.atom_count,
@@ -980,11 +933,9 @@ impl WebGpuContext {
             };
             Ok(GxtbPotentialBundleF32 {
                 tb1_shell,
-                tb1_atom,
                 tb2,
                 tb3,
                 tb4,
-                spin,
                 aes,
             })
         })

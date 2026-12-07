@@ -10,6 +10,7 @@ pub(crate) struct GxtbAcpWeightInputF32 {
 }
 
 /// CN-scaled signed ACP level and its explicit derivative.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GxtbAcpWeightOutputF32 {
     pub weight: f32,
@@ -34,6 +35,7 @@ pub(crate) fn validate_gxtb_acp_weight_inputs_f32(inputs: &[GxtbAcpWeightInputF3
 }
 
 /// Evaluate the signed CN-scaled ACP levels from g-xTB SI Eq. 80.
+#[cfg(test)]
 pub(crate) fn gxtb_acp_weights_f32(
     inputs: &[GxtbAcpWeightInputF32],
 ) -> Result<Vec<GxtbAcpWeightOutputF32>> {
@@ -63,6 +65,7 @@ pub(crate) fn gxtb_acp_weights_f32(
 ///
 /// `overlap` is row-major `[nao, naux]`, while `weights` contains one signed
 /// CN-scaled level per auxiliary function.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbAcpContractionF32 {
     pub nao: u32,
@@ -71,6 +74,7 @@ pub(crate) struct GxtbAcpContractionF32 {
     pub weights: Vec<f32>,
 }
 
+#[cfg(test)]
 pub(crate) fn validate_gxtb_acp_contraction_f32(input: &GxtbAcpContractionF32) -> Result<usize> {
     if input.nao == 0 || input.naux == 0 {
         return Err(Error::InvalidInput(
@@ -111,6 +115,7 @@ pub(crate) fn validate_gxtb_acp_contraction_f32(input: &GxtbAcpContractionF32) -
 ///
 /// The signed diagonal form is the maintained released finite boundary for
 /// g-xTB SI Sec. 1.8 Eq. 78c.
+#[cfg(test)]
 pub(crate) fn gxtb_acp_hamiltonian_f32(input: &GxtbAcpContractionF32) -> Result<Vec<f32>> {
     let output_len = validate_gxtb_acp_contraction_f32(input)?;
     let nao = input.nao as usize;

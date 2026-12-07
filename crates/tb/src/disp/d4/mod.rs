@@ -11,8 +11,6 @@ mod curvature;
 mod atm_neighbors;
 mod rev_factor;
 use atm_neighbors::AtmNeighbors;
-#[cfg(feature = "webgpu")]
-mod resident_response;
 use rev_factor::RevD4Factors;
 
 use mctc::env::Real;
@@ -900,7 +898,7 @@ impl D4Dispersion {
         };
         if need_reset {
             cache.label = Some(LABEL.to_string());
-            cache.raw = Some(Box::new(DispersionCache::new(structure.natoms)));
+            cache.raw = Some(Box::new(DispersionCache::new(0)));
         }
         cache
             .raw
@@ -974,99 +972,106 @@ impl D4Dispersion {
         let element_indices = &self.model.element_indices(structure);
         let model = &self.model;
 
-        let mut energies = Array1::zeros(nat);
-        let mut neighbors = AtmNeighbors::with_capacity(nat);
+        // Fixed `iat` chunks; their partials are summed in chunk order.
+        let parts = atm_iat_chunks(nat, |atoms| {
+            let mut energies = Array1::<Real>::zeros(nat);
+            let mut neighbors = AtmNeighbors::with_capacity(nat);
+            for iat in atoms {
+                let izp = element_indices[iat];
+                neighbors.update(structure, &trans, iat, cutoff2);
 
-        for iat in 0..nat {
-            let izp = element_indices[iat];
-            neighbors.update(structure, &trans, iat, cutoff2);
+                for (jrow, row_j) in neighbors.rows.iter().enumerate() {
+                    let jat = row_j.atom;
+                    let jzp = element_indices[jat];
+                    let pos_j = structure.positions[jat];
+                    let c6ij = c6[[jat, iat]];
+                    let rdamp_ij = (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt();
 
-            for (jrow, row_j) in neighbors.rows.iter().enumerate() {
-                let jat = row_j.atom;
-                let jzp = element_indices[jat];
-                let pos_j = structure.positions[jat];
-                let c6ij = c6[[jat, iat]];
-                let rdamp_ij = (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt();
+                    for image_j in neighbors.row(row_j) {
+                        let jtr = image_j.translation;
+                        let r2ij = image_j.squared;
+                        let mut cached_ij = None;
+                        if r2ij > cutoff2 || r2ij < f64::EPSILON {
+                            continue;
+                        }
 
-                for image_j in neighbors.row(row_j) {
-                    let jtr = image_j.translation;
-                    let r2ij = image_j.squared;
-                    let mut cached_ij = None;
-                    if r2ij > cutoff2 || r2ij < f64::EPSILON {
-                        continue;
-                    }
+                        for row_k in &neighbors.rows[..=jrow] {
+                            let kat = row_k.atom;
+                            let kzp = element_indices[kat];
+                            let pos_k = structure.positions[kat];
 
-                    for row_k in &neighbors.rows[..=jrow] {
-                        let kat = row_k.atom;
-                        let kzp = element_indices[kat];
-                        let pos_k = structure.positions[kat];
+                            let c6ik = c6[[kat, iat]];
+                            let c6jk = c6[[kat, jat]];
+                            let c9 = -(c6ij * c6ik * c6jk).abs().sqrt();
 
-                        let c6ik = c6[[kat, iat]];
-                        let c6jk = c6[[kat, jat]];
-                        let c9 = -(c6ij * c6ik * c6jk).abs().sqrt();
+                            let rdamp_ik = (3.0 * model.r4r2()[kzp] * model.r4r2()[izp]).sqrt();
+                            let rdamp_jk = (3.0 * model.r4r2()[kzp] * model.r4r2()[jzp]).sqrt();
+                            let rational_r0 = (self.damping.a1 * rdamp_ij + self.damping.a2)
+                                * (self.damping.a1 * rdamp_ik + self.damping.a2)
+                                * (self.damping.a1 * rdamp_jk + self.damping.a2);
+                            let triple = triple_scale(iat, jat, kat);
 
-                        let rdamp_ik = (3.0 * model.r4r2()[kzp] * model.r4r2()[izp]).sqrt();
-                        let rdamp_jk = (3.0 * model.r4r2()[kzp] * model.r4r2()[jzp]).sqrt();
-                        let rational_r0 = (self.damping.a1 * rdamp_ij + self.damping.a2)
-                            * (self.damping.a1 * rdamp_ik + self.damping.a2)
-                            * (self.damping.a1 * rdamp_jk + self.damping.a2);
-                        let triple = triple_scale(iat, jat, kat);
+                            for image_k in neighbors.row(row_k) {
+                                let ktr = image_k.translation;
+                                let r2ik = image_k.squared;
+                                if r2ik > cutoff2 || r2ik < f64::EPSILON {
+                                    continue;
+                                }
 
-                        for image_k in neighbors.row(row_k) {
-                            let ktr = image_k.translation;
-                            let r2ik = image_k.squared;
-                            if r2ik > cutoff2 || r2ik < f64::EPSILON {
-                                continue;
-                            }
+                                let vjk_x = pos_k.x + trans[[0, ktr]] - pos_j.x - trans[[0, jtr]];
+                                let vjk_y = pos_k.y + trans[[1, ktr]] - pos_j.y - trans[[1, jtr]];
+                                let vjk_z = pos_k.z + trans[[2, ktr]] - pos_j.z - trans[[2, jtr]];
+                                let r2jk = vjk_x * vjk_x + vjk_y * vjk_y + vjk_z * vjk_z;
+                                if r2jk > cutoff2 || r2jk < f64::EPSILON {
+                                    continue;
+                                }
 
-                            let vjk_x = pos_k.x + trans[[0, ktr]] - pos_j.x - trans[[0, jtr]];
-                            let vjk_y = pos_k.y + trans[[1, ktr]] - pos_j.y - trans[[1, jtr]];
-                            let vjk_z = pos_k.z + trans[[2, ktr]] - pos_j.z - trans[[2, jtr]];
-                            let r2jk = vjk_x * vjk_x + vjk_y * vjk_y + vjk_z * vjk_z;
-                            if r2jk > cutoff2 || r2jk < f64::EPSILON {
-                                continue;
-                            }
+                                let r2 = r2ij * r2ik * r2jk;
+                                let r1 = r2.sqrt();
+                                let r3 = r2 * r1;
+                                let r5 = r3 * r2;
 
-                            let r2 = r2ij * r2ik * r2jk;
-                            let r1 = r2.sqrt();
-                            let r3 = r2 * r1;
-                            let r5 = r3 * r2;
-
-                            // Prepare i-j only when it belongs to an accepted triangle.
-                            // Its screen and switch are reused for every subsequent k.
-                            let (edge_ij, switch_ij) = *cached_ij.get_or_insert_with(|| {
-                                let radius = r2ij.sqrt();
-                                let edge = self.screened_pair.as_ref().map_or(1.0, |screened| {
-                                    atm_screened_energy_edge(radius, rdamp_ij, screened)
+                                // Prepare i-j only when it belongs to an accepted triangle.
+                                // Its screen and switch are reused for every subsequent k.
+                                let (edge_ij, switch_ij) = *cached_ij.get_or_insert_with(|| {
+                                    let radius = r2ij.sqrt();
+                                    let edge = self.screened_pair.as_ref().map_or(1.0, |screened| {
+                                        atm_screened_energy_edge(radius, rdamp_ij, screened)
+                                    });
+                                    (edge, smooth_cutoff(radius, self.cutoff.disp3, self.cutoff_widths[1]).0)
                                 });
-                                (edge, smooth_cutoff(radius, self.cutoff.disp3, self.cutoff_widths[1]).0)
-                            });
-                            let radius_ik = r2ik.sqrt();
-                            let radius_jk = r2jk.sqrt();
-                            let fdmp = if let Some(screened) = self.screened_pair.as_ref() {
-                                screened.s9 * edge_ij
-                                    * atm_screened_energy_edge(radius_ik, rdamp_ik, screened)
-                                    * atm_screened_energy_edge(radius_jk, rdamp_jk, screened)
-                            } else {
-                                self.damping.s9
-                                    / (1.0 + 6.0 * atm_rational_power(rational_r0 / r1, self.damping.alp))
-                            };
-                            let ang = curvature::atm_angle([r2ij, r2ik, r2jk], r3, r5);
-                            let switch = [
-                                switch_ij,
-                                smooth_cutoff(radius_ik, self.cutoff.disp3, self.cutoff_widths[1]).0,
-                                smooth_cutoff(radius_jk, self.cutoff.disp3, self.cutoff_widths[1]).0,
-                            ].into_iter().product::<Real>();
-                            let rr = ang * fdmp * switch;
-                            let de = rr * c9 * triple;
+                                let radius_ik = r2ik.sqrt();
+                                let radius_jk = r2jk.sqrt();
+                                let fdmp = if let Some(screened) = self.screened_pair.as_ref() {
+                                    screened.s9 * edge_ij
+                                        * atm_screened_energy_edge(radius_ik, rdamp_ik, screened)
+                                        * atm_screened_energy_edge(radius_jk, rdamp_jk, screened)
+                                } else {
+                                    self.damping.s9
+                                        / (1.0 + 6.0 * atm_rational_power(rational_r0 / r1, self.damping.alp))
+                                };
+                                let ang = curvature::atm_angle([r2ij, r2ik, r2jk], r3, r5);
+                                let switch = [
+                                    switch_ij,
+                                    smooth_cutoff(radius_ik, self.cutoff.disp3, self.cutoff_widths[1]).0,
+                                    smooth_cutoff(radius_jk, self.cutoff.disp3, self.cutoff_widths[1]).0,
+                                ].into_iter().product::<Real>();
+                                let rr = ang * fdmp * switch;
+                                let de = rr * c9 * triple;
 
-                            energies[iat] -= de / 3.0;
-                            energies[jat] -= de / 3.0;
-                            energies[kat] -= de / 3.0;
+                                energies[iat] -= de / 3.0;
+                                energies[jat] -= de / 3.0;
+                                energies[kat] -= de / 3.0;
+                            }
                         }
                     }
                 }
             }
+            energies
+        });
+        let mut energies = Array1::zeros(nat);
+        for part in &parts {
+            energies += part;
         }
         let energy = energies.sum();
 
@@ -1258,205 +1263,222 @@ impl D4Dispersion {
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
         let element_indices = &self.model.element_indices(structure);
         let model = &self.model;
-        let mut neighbors = AtmNeighbors::with_capacity(nat);
+        // Fixed `iat` chunks; their partials are summed in chunk order.
+        let parts = atm_iat_chunks(nat, |atoms| {
+            let mut energy = 0.0;
+            let mut energies = collect_atomwise.then(|| Array1::<Real>::zeros(nat));
+            let mut gradient = Array2::<Real>::zeros((nat, 3));
+            let mut sigma = Array2::<Real>::zeros((3, 3));
+            let mut dedcn = Array1::<Real>::zeros(nat);
+            let mut neighbors = AtmNeighbors::with_capacity(nat);
+            for iat in atoms {
+                let izp = element_indices[iat];
+                neighbors.update(structure, trans, iat, cutoff2);
+                for (jrow, row_j) in neighbors.rows.iter().enumerate() {
+                    let jat = row_j.atom;
+                    let jzp = element_indices[jat];
+                    let pos_j = structure.positions[jat];
+                    let c6ij = c6[[jat, iat]];
+                    let rdamp_ij = (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt();
+                    let r0ij = self.damping.a1 * rdamp_ij + self.damping.a2;
 
-        for iat in 0..nat {
-            let izp = element_indices[iat];
-            neighbors.update(structure, trans, iat, cutoff2);
-            for (jrow, row_j) in neighbors.rows.iter().enumerate() {
-                let jat = row_j.atom;
-                let jzp = element_indices[jat];
-                let pos_j = structure.positions[jat];
-                let c6ij = c6[[jat, iat]];
-                let rdamp_ij = (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt();
-                let r0ij = self.damping.a1 * rdamp_ij + self.damping.a2;
+                    for image_j in neighbors.row(row_j) {
+                        let jtr = image_j.translation;
+                        let vij = image_j.vector;
+                        let r2ij = image_j.squared;
+                        let mut cached_ij = None;
+                        if r2ij > cutoff2 || r2ij < f64::EPSILON {
+                            continue;
+                        }
 
-                for image_j in neighbors.row(row_j) {
-                    let jtr = image_j.translation;
-                    let vij = image_j.vector;
-                    let r2ij = image_j.squared;
-                    let mut cached_ij = None;
-                    if r2ij > cutoff2 || r2ij < f64::EPSILON {
-                        continue;
-                    }
+                        for row_k in &neighbors.rows[..=jrow] {
+                            let kat = row_k.atom;
+                            let kzp = element_indices[kat];
+                            let pos_k = structure.positions[kat];
+                            let c6ik = c6[[kat, iat]];
+                            let c6jk = c6[[kat, jat]];
+                            let c9 = -(c6ij * c6ik * c6jk).abs().sqrt();
+                            let rdamp_ik = (3.0 * model.r4r2()[kzp] * model.r4r2()[izp]).sqrt();
+                            let rdamp_jk = (3.0 * model.r4r2()[kzp] * model.r4r2()[jzp]).sqrt();
+                            let shifted_r0ik = self.damping.a1 * rdamp_ik + self.damping.a2;
+                            let shifted_r0jk = self.damping.a1 * rdamp_jk + self.damping.a2;
+                            let rational_r0 = r0ij * shifted_r0ik * shifted_r0jk;
+                            let triple = triple_scale(iat, jat, kat);
 
-                    for row_k in &neighbors.rows[..=jrow] {
-                        let kat = row_k.atom;
-                        let kzp = element_indices[kat];
-                        let pos_k = structure.positions[kat];
-                        let c6ik = c6[[kat, iat]];
-                        let c6jk = c6[[kat, jat]];
-                        let c9 = -(c6ij * c6ik * c6jk).abs().sqrt();
-                        let rdamp_ik = (3.0 * model.r4r2()[kzp] * model.r4r2()[izp]).sqrt();
-                        let rdamp_jk = (3.0 * model.r4r2()[kzp] * model.r4r2()[jzp]).sqrt();
-                        let shifted_r0ik = self.damping.a1 * rdamp_ik + self.damping.a2;
-                        let shifted_r0jk = self.damping.a1 * rdamp_jk + self.damping.a2;
-                        let rational_r0 = r0ij * shifted_r0ik * shifted_r0jk;
-                        let triple = triple_scale(iat, jat, kat);
-
-                        for image_k in neighbors.row(row_k) {
-                            let ktr = image_k.translation;
-                            let vik = image_k.vector;
-                            let r2ik = image_k.squared;
-                            if r2ik > cutoff2 || r2ik < f64::EPSILON {
-                                continue;
-                            }
-
-                            let vjk = [
-                                pos_k.x + trans[[0, ktr]] - pos_j.x - trans[[0, jtr]],
-                                pos_k.y + trans[[1, ktr]] - pos_j.y - trans[[1, jtr]],
-                                pos_k.z + trans[[2, ktr]] - pos_j.z - trans[[2, jtr]],
-                            ];
-                            let r2jk = dot3(vjk, vjk);
-                            if r2jk > cutoff2 || r2jk < f64::EPSILON {
-                                continue;
-                            }
-
-                            let r2 = r2ij * r2ik * r2jk;
-                            let r1 = r2.sqrt();
-                            let r3 = r2 * r1;
-                            let r5 = r3 * r2;
-                            let (radius_ij, switch_ij, edge_ij, scale_ij) = *cached_ij.get_or_insert_with(|| {
-                                let radius = r2ij.sqrt();
-                                let (edge, scale) = self.screened_pair.as_ref().map_or((1.0, 0.0), |screened| {
-                                    atm_screened_derivative_edge(radius, rdamp_ij, screened)
-                                });
-                                (radius, smooth_cutoff(radius, self.cutoff.disp3, self.cutoff_widths[1]), edge, scale)
-                            });
-                            let radii = [radius_ij, r2ik.sqrt(), r2jk.sqrt()];
-                            let (fdmp, dfdmp_ij, dfdmp_ik, dfdmp_jk) = if let Some(screened) =
-                                self.screened_pair.as_ref()
-                            {
-                                let (edge_ik, scale_ik) = atm_screened_derivative_edge(radii[1], rdamp_ik, screened);
-                                let (edge_jk, scale_jk) = atm_screened_derivative_edge(radii[2], rdamp_jk, screened);
-                                let damping = screened.s9 * edge_ij * edge_ik * edge_jk;
-                                (
-                                    damping,
-                                    damping * scale_ij,
-                                    damping * scale_ik,
-                                    damping * scale_jk,
-                                )
-                            } else {
-                                let power = atm_rational_power(rational_r0 / r1, self.damping.alp);
-                                let base = 1.0 / (1.0 + 6.0 * power);
-                                let damping = self.damping.s9 * base;
-                                let scaled =
-                                    -2.0 * self.damping.s9 * self.damping.alp * power * base * base;
-                                (damping, scaled, scaled, scaled)
-                            };
-                            // Each scaled radial derivative is -r * d(fdmp)/dr.
-                            // Apply the product rule without division by a vanishing switch.
-                            let switches = [
-                                switch_ij,
-                                smooth_cutoff(radii[1], self.cutoff.disp3, self.cutoff_widths[1]),
-                                smooth_cutoff(radii[2], self.cutoff.disp3, self.cutoff_widths[1]),
-                            ];
-                            let product = switches[0].0 * switches[1].0 * switches[2].0;
-                            let scaled = [dfdmp_ij, dfdmp_ik, dfdmp_jk];
-                            let scaled = std::array::from_fn::<_, 3, _>(|edge| {
-                                let others =
-                                    switches[(edge + 1) % 3].0 * switches[(edge + 2) % 3].0;
-                                scaled[edge] * product
-                                    - radii[edge] * fdmp * switches[edge].1 * others
-                            });
-                            let fdmp = fdmp * product;
-                            let [dfdmp_ij, dfdmp_ik, dfdmp_jk] = scaled;
-                            let ang = 0.375
-                                * (r2ij + r2jk - r2ik)
-                                * (r2ij - r2jk + r2ik)
-                                * (-r2ij + r2jk + r2ik)
-                                / r5
-                                + 1.0 / r3;
-                            let rr = ang * fdmp;
-                            let dang_ij = -0.375
-                                * (r2ij.powi(3)
-                                    + r2ij.powi(2) * (r2jk + r2ik)
-                                    + r2ij
-                                        * (3.0 * r2jk * r2jk
-                                            + 2.0 * r2jk * r2ik
-                                            + 3.0 * r2ik * r2ik)
-                                    - 5.0 * (r2jk - r2ik).powi(2) * (r2jk + r2ik))
-                                / r5;
-                            let dang_ik = -0.375
-                                * (r2ik.powi(3)
-                                    + r2ik.powi(2) * (r2jk + r2ij)
-                                    + r2ik
-                                        * (3.0 * r2jk * r2jk
-                                            + 2.0 * r2jk * r2ij
-                                            + 3.0 * r2ij * r2ij)
-                                    - 5.0 * (r2jk - r2ij).powi(2) * (r2jk + r2ij))
-                                / r5;
-                            let dang_jk = -0.375
-                                * (r2jk.powi(3)
-                                    + r2jk.powi(2) * (r2ik + r2ij)
-                                    + r2jk
-                                        * (3.0 * r2ik * r2ik
-                                            + 2.0 * r2ik * r2ij
-                                            + 3.0 * r2ij * r2ij)
-                                    - 5.0 * (r2ik - r2ij).powi(2) * (r2ik + r2ij))
-                                / r5;
-
-                            let gradient_triple = match self.atm_gradient_multiplicity {
-                                AtmGradientMultiplicity::UnitCartesianWeight => 1.0,
-                                AtmGradientMultiplicity::Variational => triple,
-                            };
-                            let pref_ij = c9 * (-dang_ij * fdmp + ang * dfdmp_ij) / r2ij;
-                            let pref_ik = c9 * (-dang_ik * fdmp + ang * dfdmp_ik) / r2ik;
-                            let pref_jk = c9 * (-dang_jk * fdmp + ang * dfdmp_jk) / r2jk;
-                            let d_gij = [pref_ij * vij[0], pref_ij * vij[1], pref_ij * vij[2]];
-                            let d_gik = [pref_ik * vik[0], pref_ik * vik[1], pref_ik * vik[2]];
-                            let d_gjk = [pref_jk * vjk[0], pref_jk * vjk[1], pref_jk * vjk[2]];
-
-                            let d_e = rr * c9 * triple;
-                            energy -= d_e;
-                            if let Some(energies) = energies.as_mut() {
-                                let atom_energy = d_e / 3.0;
-                                energies[iat] -= atom_energy;
-                                energies[jat] -= atom_energy;
-                                energies[kat] -= atom_energy;
-                            }
-
-                            for cart in 0..3 {
-                                gradient[[iat, cart]] -=
-                                    gradient_triple * (d_gij[cart] + d_gik[cart]);
-                                gradient[[jat, cart]] +=
-                                    gradient_triple * (d_gij[cart] - d_gjk[cart]);
-                                gradient[[kat, cart]] +=
-                                    gradient_triple * (d_gik[cart] + d_gjk[cart]);
-                            }
-
-                            for row in 0..3 {
-                                for col in 0..3 {
-                                    sigma[[row, col]] += triple
-                                        * (d_gij[row] * vij[col]
-                                            + d_gik[row] * vik[col]
-                                            + d_gjk[row] * vjk[col]);
+                            for image_k in neighbors.row(row_k) {
+                                let ktr = image_k.translation;
+                                let vik = image_k.vector;
+                                let r2ik = image_k.squared;
+                                if r2ik > cutoff2 || r2ik < f64::EPSILON {
+                                    continue;
                                 }
+
+                                let vjk = [
+                                    pos_k.x + trans[[0, ktr]] - pos_j.x - trans[[0, jtr]],
+                                    pos_k.y + trans[[1, ktr]] - pos_j.y - trans[[1, jtr]],
+                                    pos_k.z + trans[[2, ktr]] - pos_j.z - trans[[2, jtr]],
+                                ];
+                                let r2jk = dot3(vjk, vjk);
+                                if r2jk > cutoff2 || r2jk < f64::EPSILON {
+                                    continue;
+                                }
+
+                                let r2 = r2ij * r2ik * r2jk;
+                                let r1 = r2.sqrt();
+                                let r3 = r2 * r1;
+                                let r5 = r3 * r2;
+                                let (radius_ij, switch_ij, edge_ij, scale_ij) = *cached_ij.get_or_insert_with(|| {
+                                    let radius = r2ij.sqrt();
+                                    let (edge, scale) = self.screened_pair.as_ref().map_or((1.0, 0.0), |screened| {
+                                        atm_screened_derivative_edge(radius, rdamp_ij, screened)
+                                    });
+                                    (radius, smooth_cutoff(radius, self.cutoff.disp3, self.cutoff_widths[1]), edge, scale)
+                                });
+                                let radii = [radius_ij, r2ik.sqrt(), r2jk.sqrt()];
+                                let (fdmp, dfdmp_ij, dfdmp_ik, dfdmp_jk) = if let Some(screened) =
+                                    self.screened_pair.as_ref()
+                                {
+                                    let (edge_ik, scale_ik) = atm_screened_derivative_edge(radii[1], rdamp_ik, screened);
+                                    let (edge_jk, scale_jk) = atm_screened_derivative_edge(radii[2], rdamp_jk, screened);
+                                    let damping = screened.s9 * edge_ij * edge_ik * edge_jk;
+                                    (
+                                        damping,
+                                        damping * scale_ij,
+                                        damping * scale_ik,
+                                        damping * scale_jk,
+                                    )
+                                } else {
+                                    let power = atm_rational_power(rational_r0 / r1, self.damping.alp);
+                                    let base = 1.0 / (1.0 + 6.0 * power);
+                                    let damping = self.damping.s9 * base;
+                                    let scaled =
+                                        -2.0 * self.damping.s9 * self.damping.alp * power * base * base;
+                                    (damping, scaled, scaled, scaled)
+                                };
+                                // Each scaled radial derivative is -r * d(fdmp)/dr.
+                                // Apply the product rule without division by a vanishing switch.
+                                let switches = [
+                                    switch_ij,
+                                    smooth_cutoff(radii[1], self.cutoff.disp3, self.cutoff_widths[1]),
+                                    smooth_cutoff(radii[2], self.cutoff.disp3, self.cutoff_widths[1]),
+                                ];
+                                let product = switches[0].0 * switches[1].0 * switches[2].0;
+                                let scaled = [dfdmp_ij, dfdmp_ik, dfdmp_jk];
+                                let scaled = std::array::from_fn::<_, 3, _>(|edge| {
+                                    let others =
+                                        switches[(edge + 1) % 3].0 * switches[(edge + 2) % 3].0;
+                                    scaled[edge] * product
+                                        - radii[edge] * fdmp * switches[edge].1 * others
+                                });
+                                let fdmp = fdmp * product;
+                                let [dfdmp_ij, dfdmp_ik, dfdmp_jk] = scaled;
+                                let ang = 0.375
+                                    * (r2ij + r2jk - r2ik)
+                                    * (r2ij - r2jk + r2ik)
+                                    * (-r2ij + r2jk + r2ik)
+                                    / r5
+                                    + 1.0 / r3;
+                                let rr = ang * fdmp;
+                                let dang_ij = -0.375
+                                    * (r2ij.powi(3)
+                                        + r2ij.powi(2) * (r2jk + r2ik)
+                                        + r2ij
+                                            * (3.0 * r2jk * r2jk
+                                                + 2.0 * r2jk * r2ik
+                                                + 3.0 * r2ik * r2ik)
+                                        - 5.0 * (r2jk - r2ik).powi(2) * (r2jk + r2ik))
+                                    / r5;
+                                let dang_ik = -0.375
+                                    * (r2ik.powi(3)
+                                        + r2ik.powi(2) * (r2jk + r2ij)
+                                        + r2ik
+                                            * (3.0 * r2jk * r2jk
+                                                + 2.0 * r2jk * r2ij
+                                                + 3.0 * r2ij * r2ij)
+                                        - 5.0 * (r2jk - r2ij).powi(2) * (r2jk + r2ij))
+                                    / r5;
+                                let dang_jk = -0.375
+                                    * (r2jk.powi(3)
+                                        + r2jk.powi(2) * (r2ik + r2ij)
+                                        + r2jk
+                                            * (3.0 * r2ik * r2ik
+                                                + 2.0 * r2ik * r2ij
+                                                + 3.0 * r2ij * r2ij)
+                                        - 5.0 * (r2ik - r2ij).powi(2) * (r2ik + r2ij))
+                                    / r5;
+
+                                let gradient_triple = match self.atm_gradient_multiplicity {
+                                    AtmGradientMultiplicity::UnitCartesianWeight => 1.0,
+                                    AtmGradientMultiplicity::Variational => triple,
+                                };
+                                let pref_ij = c9 * (-dang_ij * fdmp + ang * dfdmp_ij) / r2ij;
+                                let pref_ik = c9 * (-dang_ik * fdmp + ang * dfdmp_ik) / r2ik;
+                                let pref_jk = c9 * (-dang_jk * fdmp + ang * dfdmp_jk) / r2jk;
+                                let d_gij = [pref_ij * vij[0], pref_ij * vij[1], pref_ij * vij[2]];
+                                let d_gik = [pref_ik * vik[0], pref_ik * vik[1], pref_ik * vik[2]];
+                                let d_gjk = [pref_jk * vjk[0], pref_jk * vjk[1], pref_jk * vjk[2]];
+
+                                let d_e = rr * c9 * triple;
+                                energy -= d_e;
+                                if let Some(energies) = energies.as_mut() {
+                                    let atom_energy = d_e / 3.0;
+                                    energies[iat] -= atom_energy;
+                                    energies[jat] -= atom_energy;
+                                    energies[kat] -= atom_energy;
+                                }
+
+                                for cart in 0..3 {
+                                    gradient[[iat, cart]] -=
+                                        gradient_triple * (d_gij[cart] + d_gik[cart]);
+                                    gradient[[jat, cart]] +=
+                                        gradient_triple * (d_gij[cart] - d_gjk[cart]);
+                                    gradient[[kat, cart]] +=
+                                        gradient_triple * (d_gik[cart] + d_gjk[cart]);
+                                }
+
+                                for row in 0..3 {
+                                    for col in 0..3 {
+                                        sigma[[row, col]] += triple
+                                            * (d_gij[row] * vij[col]
+                                                + d_gik[row] * vik[col]
+                                                + d_gjk[row] * vjk[col]);
+                                    }
+                                }
+
+                                let c6ij_inv = 1.0 / c6ij;
+                                let c6ik_inv = 1.0 / c6ik;
+                                let c6jk_inv = 1.0 / c6jk;
+                                dedcn[iat] -= 0.5
+                                    * d_e
+                                    * (dc6dcn[[iat, jat]] * c6ij_inv + dc6dcn[[iat, kat]] * c6ik_inv);
+                                dedcn[jat] -= 0.5
+                                    * d_e
+                                    * (dc6dcn[[jat, iat]] * c6ij_inv + dc6dcn[[jat, kat]] * c6jk_inv);
+                                dedcn[kat] -= 0.5
+                                    * d_e
+                                    * (dc6dcn[[kat, iat]] * c6ik_inv + dc6dcn[[kat, jat]] * c6jk_inv);
+
+                                let _ = dc6dq[[iat, jat]] * c6ij_inv
+                                    + dc6dq[[iat, kat]] * c6ik_inv
+                                    + dc6dq[[jat, iat]] * c6ij_inv
+                                    + dc6dq[[jat, kat]] * c6jk_inv
+                                    + dc6dq[[kat, iat]] * c6ik_inv
+                                    + dc6dq[[kat, jat]] * c6jk_inv;
                             }
-
-                            let c6ij_inv = 1.0 / c6ij;
-                            let c6ik_inv = 1.0 / c6ik;
-                            let c6jk_inv = 1.0 / c6jk;
-                            dedcn[iat] -= 0.5
-                                * d_e
-                                * (dc6dcn[[iat, jat]] * c6ij_inv + dc6dcn[[iat, kat]] * c6ik_inv);
-                            dedcn[jat] -= 0.5
-                                * d_e
-                                * (dc6dcn[[jat, iat]] * c6ij_inv + dc6dcn[[jat, kat]] * c6jk_inv);
-                            dedcn[kat] -= 0.5
-                                * d_e
-                                * (dc6dcn[[kat, iat]] * c6ik_inv + dc6dcn[[kat, jat]] * c6jk_inv);
-
-                            let _ = dc6dq[[iat, jat]] * c6ij_inv
-                                + dc6dq[[iat, kat]] * c6ik_inv
-                                + dc6dq[[jat, iat]] * c6ij_inv
-                                + dc6dq[[jat, kat]] * c6jk_inv
-                                + dc6dq[[kat, iat]] * c6ik_inv
-                                + dc6dq[[kat, jat]] * c6jk_inv;
                         }
                     }
                 }
             }
+            (energy, energies, gradient, sigma, dedcn)
+        });
+        for (part_energy, part_energies, part_gradient, part_sigma, part_dedcn) in parts {
+            energy += part_energy;
+            if let (Some(total), Some(part)) = (energies.as_mut(), part_energies) {
+                *total += &part;
+            }
+            gradient += &part_gradient;
+            sigma += &part_sigma;
+            dedcn += &part_dedcn;
         }
 
         Ok((energy, energies, gradient, sigma, dedcn))
@@ -1466,6 +1488,10 @@ impl D4Dispersion {
     ///
     /// Reference: tblite/disp/d4.f90::update
     pub fn update(&self, structure: &Structure, cache: &mut ContainerCache) -> Result<()> {
+        self.update_for_request(structure, cache, true)
+    }
+
+    pub(crate) fn update_for_request(&self, structure: &Structure, cache: &mut ContainerCache, derivatives: bool) -> Result<()> {
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_D4_UPDATE_TIMING").is_some();
         let total_started = collect_timing.then(crate::time::Instant::now);
         let stage_started = collect_timing.then(crate::time::Instant::now);
@@ -1489,7 +1515,7 @@ impl D4Dispersion {
             mctc::lattice::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.cn)?;
 
         // Calculate coordination numbers with derivatives
-        let (cn, dcndr, dcnd_l) = self.coordination_numbers_with_derivatives(structure, &lattr)?;
+        let (cn, dcndr, dcnd_l) = self.coordination_numbers_for_request(structure, &lattr, derivatives)?;
         d4_cache.cn = cn;
         d4_cache.dcndr = dcndr;
         d4_cache.dcnd_l = dcnd_l;
@@ -1619,10 +1645,11 @@ impl D4Dispersion {
     /// Calculate coordination numbers with derivatives
     ///
     /// Reference: tblite/disp/d4.f90::update (CN calculation part)
-    fn coordination_numbers_with_derivatives(
+    fn coordination_numbers_for_request(
         &self,
         structure: &Structure,
         trans: &ndarray::Array2<Real>,
+        derivatives: bool,
     ) -> Result<(Vec<Real>, Array3<Real>, Array3<Real>)> {
         let nat = structure.natoms;
 
@@ -1668,8 +1695,9 @@ impl D4Dispersion {
         }
 
         let mut cn = ndarray::Array1::zeros(nat);
-        let mut dcndr = ndarray::Array3::zeros((3, nat, nat));
-        let mut dcnd_l = ndarray::Array3::zeros((3, 3, nat));
+        let extent = if derivatives { nat } else { 0 };
+        let mut dcndr = ndarray::Array3::zeros((3, extent, extent));
+        let mut dcnd_l = ndarray::Array3::zeros((3, 3, extent));
 
         if matches!(self.model, D4DispersionModel::D4SRev(_)) {
             // Released new_d4srev_dispersion calls mctc_ncoord::new_ncoord
@@ -1682,8 +1710,8 @@ impl D4Dispersion {
                 self.cutoff.cn,
                 &rcov,
                 &mut cn,
-                Some(&mut dcndr),
-                Some(&mut dcnd_l),
+                derivatives.then_some(&mut dcndr),
+                derivatives.then_some(&mut dcnd_l),
             );
         } else {
             dftd4::ncoord::get_coordination_number(
@@ -1695,8 +1723,8 @@ impl D4Dispersion {
                 &rcov,
                 &en,
                 &mut cn,
-                Some(&mut dcndr),
-                Some(&mut dcnd_l),
+                derivatives.then_some(&mut dcndr),
+                derivatives.then_some(&mut dcnd_l),
             );
         }
 
@@ -3362,6 +3390,26 @@ fn accumulate_d4_cn_chain_rule(
 }
 
 mod runtime;
+
+
+/// Run `body(iat_range)` over fixed chunks of an ATM `iat` loop on the
+/// TB_THREADS cohort and return the results in chunk order. The chunks depend
+/// only on `nat`, so reducing them in order gives the same bits for every
+/// thread count.
+fn atm_iat_chunks<R, F>(nat: usize, body: F) -> Vec<R>
+where
+    R: Send,
+    F: Fn(std::ops::Range<usize>) -> R + Sync,
+{
+    const CHUNKS: usize = 128;
+    let chunks = CHUNKS.min(nat.max(1));
+    // Triples grow as nat^3 until the cutoff binds; 1024 atom pairs per worker
+    // outweigh the cohort dispatch.
+    let workers = crate::parallel::thread_count(chunks, nat * nat, 1 << 10);
+    crate::parallel::map_chunks(chunks, workers, |chunk| {
+        body(crate::parallel::chunk_range(nat, chunks, chunk))
+    })
+}
 
 #[cfg(test)]
 mod tests;

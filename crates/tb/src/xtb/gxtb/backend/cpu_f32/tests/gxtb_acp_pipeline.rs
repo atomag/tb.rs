@@ -211,38 +211,6 @@ fn water_fixture() -> (
 }
 
 #[test]
-fn resident_gxtb_acp_matches_production_water_overlap_weights_and_hamiltonian() {
-    let (atoms, positions, shells, projectors, intcut, overlap, weights, hamiltonian) =
-        water_fixture();
-    let actual = gxtb_acp_from_qvszp_f32(&atoms, &positions, &shells, &projectors, intcut).unwrap();
-    assert_vector_gate("resident CPU water ACP overlap", &actual.overlap, &overlap);
-    assert_vector_gate("resident CPU water ACP weights", &actual.weights, &weights);
-    assert_vector_gate(
-        "resident CPU water ACP Hamiltonian",
-        &actual.hamiltonian,
-        &hamiltonian,
-    );
-    let nao = actual.nao as usize;
-    for row in 0..nao {
-        for col in 0..nao {
-            let delta =
-                (actual.hamiltonian[row * nao + col] - actual.hamiltonian[col * nao + row]).abs();
-            assert!(
-                delta <= 2.0e-5,
-                "resident ACP symmetry ({row},{col})={delta:.6e}"
-            );
-        }
-    }
-}
-
-#[test]
-fn resident_gxtb_acp_rejects_unsupported_projector_angular_momentum() {
-    let (atoms, positions, shells, mut projectors, intcut) = synthetic_fixture();
-    projectors[0].angular = 4;
-    assert!(gxtb_acp_from_qvszp_f32(&atoms, &positions, &shells, &projectors, intcut).is_err());
-}
-
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn webgpu_resident_gxtb_acp_matches_cpu_through_f_shells_on_metal() {
     let context = match WebGpuContext::request_blocking() {

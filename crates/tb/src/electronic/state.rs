@@ -110,6 +110,12 @@ impl Default for ElectronicState {
     }
 }
 
+/// Copy the strict lower triangle of a square row-major matrix into the upper
+/// triangle.
+pub(crate) fn mirror_lower_to_upper(matrix: &mut Array2<f64>) {
+    crate::scf::fock::mirror_lower_to_upper_from(matrix, |row| row + 1);
+}
+
 impl ElectronicState {
     fn copy_array1_vec(dst: &mut Vec<Array1<f64>>, src: &[Array1<f64>]) {
         if dst.len() != src.len() {
@@ -502,7 +508,9 @@ impl ElectronicState {
     }
 
     fn ensure_square_projector_output(target: &mut Array2<f64>, nrows: usize) {
-        if target.dim() != (nrows, nrows) {
+        // The rank-k backend writes row-major output; restart storage may hold
+        // the density column-major.
+        if target.dim() != (nrows, nrows) || !target.is_standard_layout() {
             *target = Array2::zeros((nrows, nrows));
         }
     }
@@ -519,39 +527,39 @@ impl ElectronicState {
         }
     }
 
-    fn fill_scaled_columns<F>(
+    /// `target = C[:, :norb] diag(weights) C[:, :norb]^T` with `norb =
+    /// weights.len()`: one symmetric rank-k update of the lower triangle
+    /// (half the GEMM flops; zero weights are skipped), then a parallel
+    /// mirror to the upper triangle. `scratch` is `(nrows, norb)`.
+    fn fill_projector_from_weighted_gram(
+        target: &mut Array2<f64>,
         scratch: &mut Array2<f64>,
         coeff: &Array2<f64>,
-        mut scale_for_column: F,
-    ) where
-        F: FnMut(usize) -> f64,
-    {
-        for col in 0..scratch.ncols() {
-            let scale = scale_for_column(col);
-            for row in 0..coeff.nrows() {
-                scratch[[row, col]] = coeff[[row, col]] * scale;
-            }
-        }
-    }
-
-    fn fill_projector_from_scaled_columns(
-        target: &mut Array2<f64>,
-        scratch: &Array2<f64>,
-        coeff: &Array2<f64>,
-        norb: usize,
+        weights: &[f64],
     ) {
         Self::ensure_square_projector_output(target, coeff.nrows());
+        let norb = weights.len();
         if norb == 0 {
             target.fill(0.0);
             return;
         }
-
-        let coeff_prefix = coeff.slice(s![.., ..norb]);
-        let rhs = coeff_prefix.t();
+        if !scratch.is_standard_layout() {
+            *scratch = Array2::zeros(scratch.dim());
+        }
+        let mut packed_columns = vec![0; norb];
+        let mut packed_scales = vec![0.0; norb];
         #[cfg(test)]
         DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(|calls| calls.set(calls.get() + 1));
-        crate::blas::gemm_into(scratch.view(), rhs, target.view_mut())
-            .expect("dense projector dimensions must be internally consistent");
+        algebra::blas::weighted_gram_lower_view(
+            coeff.slice(s![.., ..norb]),
+            weights,
+            &mut packed_columns,
+            &mut packed_scales,
+            scratch.view_mut(),
+            target.view_mut(),
+        )
+        .expect("dense projector dimensions must be internally consistent");
+        mirror_lower_to_upper(target);
     }
 
     fn active_prefix_column_count<F>(ncols: usize, mut scale_for_column: F) -> usize
@@ -649,6 +657,131 @@ impl ElectronicState {
         }
     }
 
+    /// Number of leading MO columns solved for `spin`.
+    ///
+    /// Range-I g-xTB SCF stops after the occupied prefix and leaves the later
+    /// coefficient columns and orbital energies zero. A complete orbital set is
+    /// nonsingular, so it has no zero column.
+    pub fn solved_orbital_count(&self, spin: usize) -> usize {
+        let Some(coeff) = self.coeff.get(spin) else {
+            return 0;
+        };
+        let mut count = coeff.ncols();
+        while count > 0 && coeff.column(count - 1).iter().all(|&value| value == 0.0) {
+            count -= 1;
+        }
+        count
+    }
+
+    /// Whether a spin channel lacks virtual orbitals; see [`Self::complete_orbitals`].
+    pub fn has_unsolved_orbitals(&self) -> bool {
+        (0..self.nspin.max(1)).any(|spin| self.channel_has_unsolved_orbitals(spin))
+    }
+
+    fn channel_has_unsolved_orbitals(&self, spin: usize) -> bool {
+        self.coeff.get(spin).is_some_and(|coeff| {
+            coeff.ncols() > 0
+                && coeff
+                    .column(coeff.ncols() - 1)
+                    .iter()
+                    .all(|&value| value == 0.0)
+        })
+    }
+
+    /// Solve the virtual orbitals of every partially solved spin channel.
+    ///
+    /// `focks` holds the physical Fock `F` of this state's density per logical
+    /// spin channel. The occupied prefix `C_o` built the density and is kept as
+    /// a space. When every occupied column has the same occupation (a pure
+    /// zero-temperature determinant), it is rotated to the Ritz vectors of `F`,
+    /// which leaves the density unchanged. The virtual orbitals are the Ritz
+    /// vectors of `F` in the S-orthogonal complement: one generalized solve of
+    /// `Q^T F Q + s S C_o C_o^T S`, with `Q = I - C_o C_o^T S` and the shift `s`
+    /// below the spectrum of `F`, puts `C_o` at `s` and the complement above it.
+    /// The result is metric-orthonormal, still represents the density, and its
+    /// energies differ from a full solve of `F` only at second order in the
+    /// residual orbital gradient. Density, occupations and charges are
+    /// unchanged; complete channels are not touched.
+    pub fn complete_orbitals(
+        &mut self,
+        focks: &[Array2<f64>],
+        overlap: &Array2<f64>,
+    ) -> crate::error::Result<()> {
+        use crate::error::Error;
+        use crate::scf::solver::solve_generalized_eigenvalue;
+        let n = overlap.nrows();
+        for spin in 0..self.nspin.max(1) {
+            if !self.channel_has_unsolved_orbitals(spin) {
+                continue;
+            }
+            let fock = focks
+                .get(spin)
+                .ok_or_else(|| Error::InvalidInput("orbital completion is missing a Fock channel".into()))?;
+            if overlap.ncols() != n
+                || fock.dim() != (n, n)
+                || self.coeff[spin].dim() != (n, n)
+                || self.emo.get(spin).is_none_or(|emo| emo.len() != n)
+            {
+                return Err(Error::InvalidInput(
+                    "orbital completion matrix extents differ from the state".into(),
+                ));
+            }
+            let solved = self.solved_orbital_count(spin);
+            let occupation = self.logical_occupation(spin).filter(|occ| occ.len() == n);
+            let occupied = occupation
+                .as_ref()
+                .map_or(0, |occ| occ.iter().take(solved).take_while(|&&f| f > 0.0).count());
+            let uniform = occupation.as_ref().is_some_and(|occ| {
+                occupied > 0
+                    && occ.iter().take(occupied).all(|&f| f == occ[0])
+                    && occ.iter().skip(occupied).all(|&f| f == 0.0)
+            });
+            let kept = if uniform { occupied } else { solved };
+            let mut kept_orbitals = self.coeff[spin].slice(s![.., ..kept]).to_owned();
+            if uniform {
+                let block = kept_orbitals.t().dot(fock).dot(&kept_orbitals);
+                let block = 0.5 * (&block + &block.t());
+                let (values, rotation) = solve_generalized_eigenvalue(&block, &Array2::eye(kept))?;
+                kept_orbitals = kept_orbitals.dot(&rotation);
+                self.emo[spin].slice_mut(s![..kept]).assign(&values);
+            }
+            let metric_orbitals = overlap.dot(&kept_orbitals);
+            let lowest = self.emo[spin]
+                .slice(s![..kept])
+                .iter()
+                .copied()
+                .fold(0.0_f64, f64::min);
+            let shift = 2.0 * lowest - 1.0;
+            // F Q, then Q^T (F Q), then the shifted kept block.
+            let mut projected = fock - &fock.dot(&kept_orbitals).dot(&metric_orbitals.t());
+            let kept_rows = kept_orbitals.t().dot(&projected);
+            projected -= &metric_orbitals.dot(&kept_rows);
+            projected.scaled_add(shift, &metric_orbitals.dot(&metric_orbitals.t()));
+            let symmetric = 0.5 * (&projected + &projected.t());
+            let (energies, coefficients) = solve_generalized_eigenvalue(&symmetric, overlap)?;
+            let virtuals = coefficients.slice(s![.., kept..]);
+            let separated = kept == 0
+                || ((energies[kept - 1] - shift).abs() <= 1.0e-6 * (1.0 + shift.abs())
+                    && energies.get(kept).is_none_or(|&e| e - shift > 0.5));
+            let coupling = metric_orbitals
+                .t()
+                .dot(&virtuals)
+                .iter()
+                .fold(0.0_f64, |max, value| max.max(value.abs()));
+            if !separated || !(coupling <= 1.0e-8) {
+                return Err(Error::Numerical(format!(
+                    "orbital completion did not separate the occupied orbitals (spin {spin}, coupling {coupling:e})"
+                )));
+            }
+            self.coeff[spin].slice_mut(s![.., ..kept]).assign(&kept_orbitals);
+            self.coeff[spin].slice_mut(s![.., kept..]).assign(&virtuals);
+            self.emo[spin]
+                .slice_mut(s![kept..])
+                .assign(&energies.slice(s![kept..]));
+        }
+        Ok(())
+    }
+
     /// Check if wavefunction is initialized
     pub fn is_initialized(&self) -> bool {
         self.nocc > 0.0 && !self.nel.is_empty() && self.nel.iter().sum::<f64>() > 0.0
@@ -719,14 +852,14 @@ impl ElectronicState {
                     coeff_channel.nrows(),
                     norb,
                 );
-                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                    Self::material_occ(alpha[col] + beta[col])
-                });
-                Self::fill_projector_from_scaled_columns(
+                let weights: Vec<f64> = (0..norb)
+                    .map(|col| Self::material_occ(alpha[col] + beta[col]))
+                    .collect();
+                Self::fill_projector_from_weighted_gram(
                     &mut density[ispin],
                     scratch,
                     coeff_channel,
-                    norb,
+                    &weights,
                 );
             } else {
                 let focc_channel = &focc[ispin];
@@ -751,14 +884,14 @@ impl ElectronicState {
                     coeff_channel.nrows(),
                     norb,
                 );
-                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                    Self::material_occ(focc_channel[col])
-                });
-                Self::fill_projector_from_scaled_columns(
+                let weights: Vec<f64> = (0..norb)
+                    .map(|col| Self::material_occ(focc_channel[col]))
+                    .collect();
+                Self::fill_projector_from_weighted_gram(
                     &mut density[ispin],
                     scratch,
                     coeff_channel,
-                    norb,
+                    &weights,
                 );
             }
         }
@@ -844,19 +977,21 @@ impl ElectronicState {
                     coeff_channel.nrows(),
                     norb,
                 );
-                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                    let occ = Self::material_occ(alpha[col] + beta[col]);
-                    if occ == 0.0 {
-                        0.0
-                    } else {
-                        occ * emo_channel[col]
-                    }
-                });
-                Self::fill_projector_from_scaled_columns(
+                let weights: Vec<f64> = (0..norb)
+                    .map(|col| {
+                        let occ = Self::material_occ(alpha[col] + beta[col]);
+                        if occ == 0.0 {
+                            0.0
+                        } else {
+                            occ * emo_channel[col]
+                        }
+                    })
+                    .collect();
+                Self::fill_projector_from_weighted_gram(
                     &mut xmat[ispin],
                     scratch,
                     coeff_channel,
-                    norb,
+                    &weights,
                 );
             } else {
                 let focc_channel = &focc[ispin];
@@ -884,19 +1019,21 @@ impl ElectronicState {
                     coeff_channel.nrows(),
                     norb,
                 );
-                Self::fill_scaled_columns(scratch, coeff_channel, |col| {
-                    let occ = Self::material_occ(focc_channel[col]);
-                    if occ == 0.0 {
-                        0.0
-                    } else {
-                        occ * emo_channel[col]
-                    }
-                });
-                Self::fill_projector_from_scaled_columns(
+                let weights: Vec<f64> = (0..norb)
+                    .map(|col| {
+                        let occ = Self::material_occ(focc_channel[col]);
+                        if occ == 0.0 {
+                            0.0
+                        } else {
+                            occ * emo_channel[col]
+                        }
+                    })
+                    .collect();
+                Self::fill_projector_from_weighted_gram(
                     &mut xmat[ispin],
                     scratch,
                     coeff_channel,
-                    norb,
+                    &weights,
                 );
             }
         }
@@ -1492,7 +1629,10 @@ impl ElectronicState {
                 continue;
             }
 
-            for mu in 0..nao {
+            // Per-AO projections are independent; compute them on fixed AO
+            // chunks, then reduce into shells and atoms in AO order so the
+            // bits match the serial loop for every TB_THREADS.
+            let project = |mu: usize| -> (f64, [f64; 3], [f64; 6]) {
                 let charge_shell = if charge_valid {
                     projection_cache.charge_shell_of_ao(mu)
                 } else {
@@ -1509,7 +1649,7 @@ impl ElectronicState {
                     None
                 };
                 if charge_shell.is_none() && dipole_atom.is_none() && quadrupole_atom.is_none() {
-                    continue;
+                    return (0.0, [0.0; 3], [0.0; 6]);
                 }
 
                 let shell = projection_cache.shell_of_ao(mu);
@@ -1644,7 +1784,35 @@ impl ElectronicState {
                         }
                     }
                 }
-
+                (charge_acc, dipole_acc, quadrupole_acc)
+            };
+            const AO_CHUNKS: usize = 64;
+            let chunks = AO_CHUNKS.min(nao);
+            let workers = crate::parallel::thread_count(chunks, nao * nao, 1 << 13);
+            let projections = crate::parallel::map_chunks(chunks, workers, |chunk| {
+                crate::parallel::chunk_range(nao, chunks, chunk)
+                    .map(&project)
+                    .collect::<Vec<_>>()
+            })
+            .concat();
+            for (mu, (charge_acc, dipole_acc, quadrupole_acc)) in
+                projections.into_iter().enumerate()
+            {
+                let charge_shell = if charge_valid {
+                    projection_cache.charge_shell_of_ao(mu)
+                } else {
+                    None
+                };
+                let dipole_atom = if multipole_valid {
+                    projection_cache.dipole_atom_of_ao(mu)
+                } else {
+                    None
+                };
+                let quadrupole_atom = if multipole_valid {
+                    projection_cache.quadrupole_atom_of_ao(mu)
+                } else {
+                    None
+                };
                 if let Some(ish) = charge_shell {
                     self.qsh[ispin][ish] -= charge_acc;
                 }
@@ -2030,7 +2198,63 @@ mod tests {
     };
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
-    use ndarray::{Array1, Array2};
+    use ndarray::{s, Array1, Array2};
+
+    #[test]
+    fn complete_orbitals_keeps_occupied_space_and_solves_its_complement() {
+        let n = 7;
+        let solved = 3;
+        let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
+            if i == j { 1.0 } else { 0.08 / (1.0 + (i + j) as f64) }
+        });
+        let fock = Array2::from_shape_fn((n, n), |(i, j)| {
+            if i == j { -1.5 + 0.4 * i as f64 } else { 0.05 * ((i * j) as f64).cos() }
+        });
+        let (exact_energies, exact) =
+            crate::scf::solver::solve_generalized_eigenvalue(&fock, &overlap).unwrap();
+        // A rotated (non-canonical) occupied block still spans the exact one.
+        let (c, s_) = (0.6_f64.cos(), 0.6_f64.sin());
+        let mut coeff = Array2::zeros((n, n));
+        for row in 0..n {
+            coeff[[row, 0]] = c * exact[[row, 0]] + s_ * exact[[row, 1]];
+            coeff[[row, 1]] = -s_ * exact[[row, 0]] + c * exact[[row, 1]];
+            coeff[[row, 2]] = exact[[row, 2]];
+        }
+        let mut emo = Array1::zeros(n);
+        emo.slice_mut(s![..solved]).assign(&exact_energies.slice(s![..solved]));
+        let mut alpha = Array1::zeros(n);
+        alpha.slice_mut(s![..solved]).fill(1.0);
+        let mut state = ElectronicState {
+            nspin: 1,
+            coeff: vec![coeff.clone()],
+            emo: vec![emo],
+            focc: vec![alpha.clone(), alpha],
+            ..ElectronicState::default()
+        };
+        assert!(state.has_unsolved_orbitals());
+        assert_eq!(state.solved_orbital_count(0), solved);
+
+        state.complete_orbitals(&[fock.clone()], &overlap).unwrap();
+
+        assert!(!state.has_unsolved_orbitals());
+        let completed = &state.coeff[0];
+        // The occupied space, and so the density, is unchanged.
+        let before = coeff.slice(s![.., ..solved]);
+        let after = completed.slice(s![.., ..solved]);
+        let projector_change = &before.dot(&before.t()) - &after.dot(&after.t());
+        assert!(projector_change.iter().all(|value| value.abs() < 1e-12));
+        let metric = completed.t().dot(&overlap).dot(completed);
+        let mo_fock = completed.t().dot(&fock).dot(completed);
+        for i in 0..n {
+            for j in 0..n {
+                let identity = if i == j { 1.0 } else { 0.0 };
+                assert!((metric[[i, j]] - identity).abs() < 1e-10, "metric {i} {j}");
+                let expected = if i == j { state.emo[0][i] } else { 0.0 };
+                assert!((mo_fock[[i, j]] - expected).abs() < 1e-10, "MO Fock {i} {j}");
+            }
+            assert!((state.emo[0][i] - exact_energies[i]).abs() < 1e-10, "energy {i}");
+        }
+    }
 
     #[test]
     fn test_wavefunction_new_keeps_xmat_lazy_until_requested() {

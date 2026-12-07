@@ -489,11 +489,6 @@ fn periodic_tile_distances(structure: &mctc::io::Structure, cutoff: f64) -> Resu
     Ok(minimum_distance_squared)
 }
 
-#[inline]
-fn nat_plus_one(nat: usize) -> Result<usize> {
-    nat.checked_add(1)
-        .ok_or_else(|| Error::InvalidInput("periodic atom count overflows usize".into()))
-}
 impl WebGpuContext {
     fn periodic_coordination(&self, structure: &mctc::io::Structure,
         shifts: &wgpu::Buffer, image_count: u32, geometry: &wgpu::Buffer) -> Result<(wgpu::Buffer,Step)> {
@@ -1232,6 +1227,7 @@ impl WebGpuContext {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn install_gxtb_periodic_aes(&self, kernel: &[f32], nat: usize) -> Result<()> {
         let extent = nat
             .checked_mul(nat)

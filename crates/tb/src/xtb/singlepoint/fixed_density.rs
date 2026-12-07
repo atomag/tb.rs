@@ -764,9 +764,6 @@ fn fixed_density_ledger_in_runtime(
             gxtb.pre_scf_components.as_deref(),
             &gxtb.model,
             &mut gxtb.model_cache,
-            gxtb::scf::IterationPolicy::CpuF64,
-            #[cfg(feature = "webgpu")]
-            None,
         );
         if !include_classical_dynamic_hooks {
             method_hooks = method_hooks.without_repulsion();

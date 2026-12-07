@@ -6,7 +6,6 @@
 
 use integral::{Basis, Engine, Shell};
 
-mod gth_gradients;
 
 /// Translational-invariance tolerance (machine precision, with accumulation).
 const TI_TOL: f64 = 1e-10;

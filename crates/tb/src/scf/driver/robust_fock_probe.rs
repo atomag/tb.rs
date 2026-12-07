@@ -47,8 +47,6 @@ fn cpu_gxtb_fock_robustness_probe() {
             .unwrap(),
         );
     }
-    assert!(std::env::var_os("GXTB_CPU_HISTORY").is_none());
-    assert!(std::env::var_os("GXTB_CPU_COMMUTATOR").is_none());
     if case.contains("afm") {
         let mut moments = (0..structure.natoms)
             .map(|i| if i % 2 == 0 { 0.2 } else { -0.2 })
@@ -136,9 +134,7 @@ fn cpu_gxtb_fock_robustness_probe() {
     }
     let report = json!({"case":case,"input":path,
         "period":std::env::var("GXTB_CPU_PERIOD").ok(),
-        "history":std::env::var("GXTB_CPU_HISTORY").ok(),
         "damping":std::env::var("GXTB_CPU_DAMPING").ok(),
-        "commutator_diis":std::env::var_os("GXTB_CPU_COMMUTATOR").is_some(),
         "natoms":structure.natoms,"nao":n,"nspin":state.nspin,
         "temperature_hartree":state.kt,"nominal_electrons":state.nel,"options":format!("{options:?}"),
         "measurements":measurements,"physical":physical,"restart":restart,"trace":*trace.lock().unwrap()});

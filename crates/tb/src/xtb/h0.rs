@@ -134,8 +134,6 @@ include!("h0/assembly.rs");
 include!("h0/derivative_methods.rs");
 
 include!("h0/derivatives.rs");
-#[cfg(feature = "webgpu")]
-include!("h0/resident_response.rs");
 
 impl HamiltonianSpec for CoreHamiltonian {
     fn get_selfenergy(&self, element: Element, shell: usize) -> f64 {

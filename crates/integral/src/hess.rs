@@ -974,54 +974,6 @@ where
     )
 }
 
-/// Differentiate the original primitive coefficients and angular functions.
-/// Screening uses the original operator, before any angular raising.
-#[cfg(test)]
-pub(crate) fn pair_nuclear_derivative<F>(
-    sa: &Shell,
-    sb: &Shell,
-    coordinates: &[(usize, usize)],
-    screening_increment: Option<usize>,
-    eval: F,
-) -> Vec<f64>
-where
-    F: Fn(Prim, Prim, f64, &mut [f64]),
-{
-    let screen = screening_increment.map(|n| crate::integrals::pair_screening_data(sa, sb, n));
-    let mut out = vec![0.0; sa.n_cart() * sb.n_cart()];
-    for a in 0..sa.n_prim() {
-        for b in 0..sb.n_prim() {
-            let exponents = [sa.exponents()[a], sb.exponents()[b]];
-            let coefficients = [sa.primitive_coeff(a), sb.primitive_coeff(b)];
-            if let Some((rr, log_rr)) = screen {
-                if !crate::integrals::primitive_pair_is_significant(
-                    rr,
-                    log_rr,
-                    exponents[0],
-                    exponents[1],
-                    coefficients[0].abs(),
-                    coefficients[1].abs(),
-                    60.0,
-                ) {
-                    continue;
-                }
-            }
-            let block = pair_primitive_derivative_cached(
-                [sa.center(), sb.center()],
-                [sa.l(), sb.l()],
-                exponents,
-                coordinates,
-                &eval,
-                &mut PairPrimitiveCache::new(),
-            );
-            for (to, value) in out.iter_mut().zip(block) {
-                *to += coefficients[0] * coefficients[1] * value;
-            }
-        }
-    }
-    out
-}
-
 /// The caller keeps this cache within one fixed primitive pair and operator.
 fn pair_primitive_derivative_cached<F>(
     centers: [Vec3; 2],

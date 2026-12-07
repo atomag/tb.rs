@@ -1,7 +1,7 @@
 //! Reproducible caffeine lifecycle benchmark; every failed convergence is fatal.
 //! Run: cargo run -p stda --release --offline --features tb/webgpu,tb/runtime-diagnostics
 //! --example caffeine_lifecycle -- cpu 1 3
-//! Policies: cpu, hybrid-cpu, hybrid, overlap, pipeline, resident, xtb. Counts: 1, 2, 4, 8. Coordinates remain in Bohr.
+//! Policies: cpu, resident, xtb. Counts: 1, 2, 4, 8. Coordinates remain in Bohr.
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -193,19 +193,10 @@ fn responses(
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 4 {
-        return Err("usage: caffeine_lifecycle <cpu|hybrid-cpu|hybrid|overlap|pipeline|resident|xtb> <1|2|4|8> <repeats>".into());
+        return Err("usage: caffeine_lifecycle <cpu|resident|xtb> <1|2|4|8> <repeats>".into());
     }
     let policy = args[1].as_str();
-    if ![
-        "cpu",
-        "hybrid-cpu",
-        "hybrid",
-        "overlap",
-        "pipeline",
-        "resident",
-        "xtb",
-    ]
-    .contains(&policy)
+    if !["cpu", "resident", "xtb"].contains(&policy)
     {
         return Err("unknown policy".into());
     }
@@ -240,22 +231,6 @@ fn run() -> Result<()> {
         );
     }
     let execution = match policy {
-        "hybrid-cpu" => gxtb::scf::ExecutionPolicy {
-            one_electron: gxtb::scf::OneElectronPolicy::CpuF64,
-            scf: gxtb::scf::IterationPolicy::WebGpuF32FusedHybridRequired,
-        },
-        "hybrid" => gxtb::scf::ExecutionPolicy {
-            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-            scf: gxtb::scf::IterationPolicy::WebGpuF32FusedHybridRequired,
-        },
-        "overlap" => gxtb::scf::ExecutionPolicy {
-            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-            scf: gxtb::scf::IterationPolicy::WebGpuF32FusedHybridOverlapRequired,
-        },
-        "pipeline" => gxtb::scf::ExecutionPolicy {
-            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
-            scf: gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
-        },
         "resident" => gxtb::scf::ExecutionPolicy::resident_webgpu_required(),
         _ => gxtb::scf::ExecutionPolicy::default(),
     };
