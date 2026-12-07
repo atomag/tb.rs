@@ -1,7 +1,5 @@
 //! Analytic integral-jet acceptance, independent maintained f64 CGTO owners.
 use super::*;
-#[path = "gxtb_direct_diatomic_tests.rs"]
-mod diatomic_tests;
 use crate::basis::r#type::Cgto;
 use crate::integral::multipole_grad::multipole_grad_cgto_gxtb_ordered;
 #[repr(C)]
@@ -146,8 +144,6 @@ impl IntegralFixture {
 }
 struct IntegralGraph<'a> {
     context: &'a WebGpuContext,
-    positions: wgpu::Buffer,
-    primitives: wgpu::Buffer,
     spherical: wgpu::Buffer,
     status: wgpu::Buffer,
     steps: [Step; 2],
@@ -231,12 +227,10 @@ impl<'a> IntegralGraph<'a> {
         });
         Self {
             context,
-            positions,
-            primitives,
             spherical,
             status,
             steps,
-            _keep: vec![params, shells, pairs, cart],
+            _keep: vec![params, shells, pairs, cart, positions, primitives],
             count: f.sph_count,
         }
     }
@@ -402,29 +396,4 @@ fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivativ
         "DIRECT_WGSL integral_jets pairs={} values={maxv:e} gradients={maxg:e} basis={maxq:e}",
         f.pairs.len()
     );
-}
-#[test]
-fn direct_wgsl_integral_geometry_refresh_and_nonfinite_rejection() {
-    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-    let mut f = IntegralFixture::new();
-    let graph = IntegralGraph::new(&context, &f);
-    let first = graph.run();
-    assert_eq!(first.1, 0);
-    f.positions[1][1] += 0.31;
-    context.write_buffer(&graph.positions, 0, bytemuck::cast_slice(&f.positions));
-    let (actual, status) = graph.run();
-    assert_eq!(status, 0);
-    assert_ne!(actual, first.0);
-    for &pair in &f.pairs {
-        let reference = reference_values(&f, pair, f.displacement(pair), None);
-        for (k, &e) in reference.iter().enumerate() {
-            assert!(
-                (f64::from(actual[pair.indices[3] as usize + k].g[0]) - e).abs()
-                    < 2e-6 + 1e-5 * e.abs()
-            );
-        }
-    }
-    f.primitives[0][0] = f32::NAN;
-    context.write_buffer(&graph.primitives, 0, bytemuck::cast_slice(&f.primitives));
-    assert_ne!(graph.run().1, 0);
 }

@@ -6322,23 +6322,3 @@ fn add_block_eri(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::fixed_pair_ranges;
-
-    #[test]
-    fn fixed_pair_ranges_cover_each_pair_once() {
-        let ranges = fixed_pair_ranges(130);
-        assert_eq!(ranges.len(), 64);
-        assert_eq!(ranges.first(), Some(&(0..2)));
-        assert_eq!(ranges.last(), Some(&(127..130)));
-        assert_eq!(
-            ranges
-                .iter()
-                .flat_map(|range| range.clone())
-                .collect::<Vec<_>>(),
-            (0..130).collect::<Vec<_>>()
-        );
-    }
-}

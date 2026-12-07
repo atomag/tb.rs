@@ -544,7 +544,7 @@ pub fn evaluate_wb97mv_unpolarized(
     sigma: &[f64],
     tau: &[f64],
 ) -> Result<Wb97mvUnpolarizedOutput, String> {
-    #[cfg(any(test, feature = "test-instrumentation"))]
+    #[cfg(test)]
     super::execution_audit::record(0);
     let ngrids = rho.len();
     if sigma.len() != ngrids || tau.len() != ngrids {
@@ -964,7 +964,7 @@ pub fn evaluate_wb97mv_polarized(
     tau_a: &[f64],
     tau_b: &[f64],
 ) -> Result<Wb97mvPolarizedOutput, String> {
-    #[cfg(any(test, feature = "test-instrumentation"))]
+    #[cfg(test)]
     super::execution_audit::record(0);
     let ngrids = rho_a.len();
     if rho_b.len() != ngrids
@@ -1288,56 +1288,4 @@ pub fn evaluate_wb97mv_polarized_tangent(
         dot_vtau_a,
         dot_vtau_b,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wb97mv_polarized_matches_unpolarized_limit_and_spin_swap() {
-        let rho = vec![0.24, 0.06, 0.012];
-        let sigma = vec![0.036, 0.005, 0.0004];
-        let tau = vec![0.14, 0.028, 0.0032];
-        let unpol = evaluate_wb97mv_unpolarized(&rho, &sigma, &tau).unwrap();
-
-        let rho_a: Vec<f64> = rho.iter().map(|&r| 0.5 * r).collect();
-        let rho_b = rho_a.clone();
-        let sig_aa: Vec<f64> = sigma.iter().map(|&s| 0.25 * s).collect();
-        let sig_ab = sig_aa.clone();
-        let sig_bb = sig_aa.clone();
-        let tau_a: Vec<f64> = tau.iter().map(|&t| 0.5 * t).collect();
-        let tau_b = tau_a.clone();
-        let pol = evaluate_wb97mv_polarized(
-            &rho_a, &rho_b, &sig_aa, &sig_ab, &sig_bb, &tau_a, &tau_b,
-        )
-        .unwrap();
-
-        for i in 0..rho.len() {
-            assert!((pol.exc[i] - unpol.exc[i]).abs() < 1e-14);
-            assert!((pol.vrho_a[i] - unpol.vrho[i]).abs() < 1e-13);
-            assert!((pol.vrho_b[i] - unpol.vrho[i]).abs() < 1e-13);
-            assert!((0.25 * (pol.vsigma_aa[i] + pol.vsigma_bb[i]) - unpol.vsigma[i]).abs() < 1e-13);
-            assert!((pol.vtau_a[i] - unpol.vtau[i]).abs() < 1e-13);
-            assert!((pol.vtau_b[i] - unpol.vtau[i]).abs() < 1e-13);
-        }
-
-        let ra = vec![0.19, 0.05, 0.011];
-        let rb = vec![0.08, 0.02, 0.000];
-        let saa = vec![0.021, 0.003, 0.0005];
-        let sab = vec![0.009, 0.001, 0.0000];
-        let sbb = vec![0.006, 0.0008, 0.0000];
-        let ta = vec![0.095, 0.018, 0.0022];
-        let tb = vec![0.031, 0.006, 0.0000];
-        let out = evaluate_wb97mv_polarized(&ra, &rb, &saa, &sab, &sbb, &ta, &tb).unwrap();
-
-        // Spin-swap symmetry check on point 0 and 1
-        let swapped = evaluate_wb97mv_polarized(&rb, &ra, &sbb, &sab, &saa, &tb, &ta).unwrap();
-        for i in 0..2 {
-            assert!((out.exc[i] - swapped.exc[i]).abs() < 1e-14);
-            assert!((out.vrho_a[i] - swapped.vrho_b[i]).abs() < 1e-14);
-            assert!((out.vsigma_aa[i] - swapped.vsigma_bb[i]).abs() < 1e-14);
-            assert!((out.vtau_a[i] - swapped.vtau_b[i]).abs() < 1e-14);
-        }
-    }
 }

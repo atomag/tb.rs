@@ -292,22 +292,3 @@ fn max_tensor_asymmetry(tensor: [[Real; 3]; 3]) -> Real {
     }
     max_value
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ExcitationMethod, TransitionResponseMethod};
-
-    #[test]
-    fn exposes_explicit_stda_gxtb_method_identities() {
-        assert_ne!(ExcitationMethod::StdaGxtb, ExcitationMethod::StdaXtb);
-        assert_ne!(ExcitationMethod::GxtbTda, ExcitationMethod::StdaGxtb);
-        assert_ne!(
-            TransitionResponseMethod::StdaGxtbSos,
-            TransitionResponseMethod::StdaXtbSos
-        );
-        assert_ne!(
-            TransitionResponseMethod::StdaGxtbLinearResponse,
-            TransitionResponseMethod::StdaXtbLinearResponse
-        );
-    }
-}

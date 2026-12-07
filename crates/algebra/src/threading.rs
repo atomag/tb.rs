@@ -207,20 +207,9 @@ fn parse_thread_request(value: &str) -> ThreadRequest {
 mod tests {
     use super::*;
     use std::ffi::OsString;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct EnvRestore {
         value: Option<OsString>,
-    }
-
-    impl EnvRestore {
-        fn capture() -> Self {
-            Self {
-                value: std::env::var_os(GLOBAL_THREAD_ENV),
-            }
-        }
     }
 
     impl Drop for EnvRestore {
@@ -233,111 +222,66 @@ mod tests {
     }
 
     #[test]
-    fn thread_count_defaults_to_serial_without_request() {
-        assert_eq!(configured_thread_count(8, 200_000, 20_000, None, 4), 1);
+    fn configured_thread_count_policy() {
+        // (work items, total work, min work per thread, request, available, expected)
+        for (items, total, min, request, available, expected) in [
+            (8, 200_000, 20_000, None, 4, 1),
+            (8, 200_000, 20_000, Some(ThreadRequest::Count(2)), 4, 2),
+            (8, 40_000, 20_000, Some(ThreadRequest::Auto), 4, 2),
+            (8, 19_999, 20_000, Some(ThreadRequest::Auto), 4, 1),
+        ] {
+            assert_eq!(
+                configured_thread_count(items, total, min, request, available),
+                expected,
+                "{items} items, {total} work, {request:?}"
+            );
+        }
+
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        {
+            let performance = performance_core_count().expect("hw.perflevel0.physicalcpu");
+            assert!(performance <= std::thread::available_parallelism().unwrap().get());
+            assert_eq!(
+                configured_thread_count(64, 6_400_000, 20_000, Some(ThreadRequest::Auto), 64),
+                performance
+            );
+            assert_eq!(
+                configured_thread_count(32, 3_200_000, 20_000, Some(ThreadRequest::Count(11)), 16),
+                11
+            );
+        }
     }
 
     #[test]
-    fn thread_count_respects_explicit_count() {
-        assert_eq!(
-            configured_thread_count(8, 200_000, 20_000, Some(ThreadRequest::Count(2)), 4,),
-            2
-        );
-    }
-
-    #[test]
-    fn thread_count_auto_uses_available_parallelism_with_work_cap() {
-        assert_eq!(
-            configured_thread_count(8, 40_000, 20_000, Some(ThreadRequest::Auto), 4),
-            2
-        );
-    }
-
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-    #[test]
-    fn thread_count_auto_caps_apple_silicon_at_performance_cores() {
-        let performance = performance_core_count().expect("hw.perflevel0.physicalcpu");
-        assert!(performance <= std::thread::available_parallelism().unwrap().get());
-        assert_eq!(
-            configured_thread_count(64, 6_400_000, 20_000, Some(ThreadRequest::Auto), 64),
-            performance
-        );
-        assert_eq!(
-            configured_thread_count(32, 3_200_000, 20_000, Some(ThreadRequest::Count(11)), 16,),
-            11
-        );
-    }
-
-    #[test]
-    fn thread_count_stays_serial_below_work_floor() {
-        assert_eq!(
-            configured_thread_count(8, 19_999, 20_000, Some(ThreadRequest::Auto), 4),
-            1
-        );
-    }
-
-    #[test]
-    fn requested_threads_uses_global_env() {
-        let _lock = ENV_LOCK.lock().expect("environment lock poisoned");
-        let _restore = EnvRestore::capture();
+    fn tb_threads_request_parsing() {
+        let _restore = EnvRestore {
+            value: std::env::var_os(GLOBAL_THREAD_ENV),
+        };
         unsafe { std::env::set_var(GLOBAL_THREAD_ENV, "2") };
         assert_eq!(requested_threads(), Some(ThreadRequest::Count(2)));
-    }
-
-    #[test]
-    fn requested_thread_budget_respects_explicit_count() {
-        let _lock = ENV_LOCK.lock().expect("environment lock poisoned");
-        let _restore = EnvRestore::capture();
-        unsafe { std::env::set_var(GLOBAL_THREAD_ENV, "2") };
         assert_eq!(requested_thread_budget(), Some(2));
-    }
 
-    #[test]
-    fn external_parallel_region_disables_nested_algebra_workers() {
-        with_parallel_region(|| {
-            assert_eq!(
-                crate::parallel::thread_count_for_request(
-                    8,
-                    200_000,
-                    20_000,
-                    Some(ThreadRequest::Count(4)),
-                    8,
-                ),
-                1
-            );
-        });
-    }
-
-    #[test]
-    fn parse_thread_request_valid_values() {
-        assert_eq!(parse_thread_request("2"), ThreadRequest::Count(2));
         assert_eq!(parse_thread_request(" auto "), ThreadRequest::Auto);
+        for invalid in ["0", "bogus"] {
+            assert!(
+                std::panic::catch_unwind(|| parse_thread_request(invalid)).is_err(),
+                "TB_THREADS={invalid:?} must be rejected"
+            );
+        }
     }
 
     #[test]
-    #[should_panic(expected = "TB_THREADS must be positive")]
-    fn parse_thread_request_rejects_zero() {
-        let _ = parse_thread_request("0");
-    }
-
-    #[test]
-    #[should_panic(expected = "TB_THREADS must be a positive integer or 'auto'")]
-    fn parse_thread_request_rejects_invalid_text() {
-        let _ = parse_thread_request("bogus");
-    }
-
-    #[test]
-    fn balanced_ranges_single_thread_is_single_range() {
+    fn balanced_ranges_partition_items_by_work() {
         assert_eq!(balanced_ranges(&[10, 20, 30], 1), vec![0..3]);
-    }
-
-    #[test]
-    fn balanced_ranges_empty_work_is_empty() {
         assert!(balanced_ranges(&[], 4).is_empty());
-    }
 
-    #[test]
-    fn balanced_ranges_splits_the_tail_after_oversized_items() {
+        let ranges = balanced_ranges(&[10, 1, 20, 1, 30], 3);
+        assert_eq!(ranges.first().unwrap().start, 0);
+        assert_eq!(ranges.last().unwrap().end, 5);
+        for pair in ranges.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start);
+        }
+
         // Heavy leading items overshoot their share; the light tail must still
         // be split instead of collapsing into one final range.
         let mut work = vec![100; 10];
@@ -349,15 +293,5 @@ mod tests {
             .max()
             .unwrap();
         assert!(largest <= 1900 / 16 + 100, "largest range work {largest}");
-    }
-
-    #[test]
-    fn balanced_ranges_preserves_all_items() {
-        let ranges = balanced_ranges(&[10, 1, 20, 1, 30], 3);
-        assert_eq!(ranges.first().unwrap().start, 0);
-        assert_eq!(ranges.last().unwrap().end, 5);
-        for pair in ranges.windows(2) {
-            assert_eq!(pair[0].end, pair[1].start);
-        }
     }
 }

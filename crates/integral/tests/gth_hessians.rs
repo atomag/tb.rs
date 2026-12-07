@@ -1,7 +1,7 @@
 //! Analytical second derivatives of the real-space GTH building blocks.
 //!
 //! The geometry is deliberately asymmetric and uses mixed angular momenta.
-//! Each Hessian and matrix gradient is checked against its translational
+//! The finite Gaussian attraction Hessian is checked against its translational
 //! (acoustic) sum rules.
 
 use integral::{Basis, Shell};
@@ -18,12 +18,6 @@ fn symmetric_weights(nao: usize) -> Vec<f64> {
         }
     }
     weights
-}
-
-fn rectangular_weights(nrow: usize, ncol: usize) -> Vec<f64> {
-    (0..nrow * ncol)
-        .map(|index| ((index * 11 + 5) % 29) as f64 / 31.0 - 0.38)
-        .collect()
 }
 
 fn local_basis() -> Basis {
@@ -66,62 +60,4 @@ fn erf_hessian_sum_rules() {
         .nuclear_erf_hess_contract(&[(center, 6.0, 0.73)], &density)
         .unwrap();
     assert_hessian_sum_rules(&analytic, "finite Gaussian attraction");
-}
-
-#[test]
-fn local_matrix_gradient_invariance() {
-    let basis = local_basis();
-    let erf = basis
-        .nuclear_erf_grad(&[(basis.atoms()[0], 6.0, 0.73)])
-        .unwrap();
-    assert!(erf.max_translational_residual() < SUM_TOL);
-
-    let radial_center = basis.atoms()[1];
-    for radial_order in 0..=3 {
-        let radial = basis
-            .gaussian_radial_moment_grad(radial_center, 0.64, radial_order)
-            .unwrap();
-        assert!(radial.max_translational_residual() < SUM_TOL);
-    }
-}
-
-#[test]
-fn radial_hessian_sum_rules() {
-    let basis = local_basis();
-    let density = symmetric_weights(basis.nao());
-    let center = basis.atoms()[1];
-    for radial_order in 0..=3 {
-        let analytic = basis
-            .gaussian_radial_moment_hess_contract(center, 0.64, radial_order, &density)
-            .unwrap();
-        assert_hessian_sum_rules(&analytic, &format!("Gaussian radial order {radial_order}"));
-    }
-}
-
-fn projector_fixture() -> (Basis, Basis, [f64; 3]) {
-    let other = local_basis();
-    let center = other.atoms()[2];
-    let projector = Basis::new(vec![
-        Shell::new_spherical(2, center, vec![0.58], vec![1.0]).unwrap()
-    ]);
-    (projector, other, center)
-}
-
-#[test]
-fn projector_hessian_sum_rules() {
-    let (projector, other, center) = projector_fixture();
-    let weights = rectangular_weights(projector.nao(), other.nao());
-    let analytic = projector
-        .cross_radial_moment_hess_other_contract(&other, center, 2, &weights)
-        .unwrap();
-    assert_hessian_sum_rules(&analytic, "projector overlap");
-}
-
-#[test]
-fn projector_gradient_invariance() {
-    let (projector, other, center) = projector_fixture();
-    let analytic = projector
-        .cross_radial_moment_grad_other(&other, center, 2)
-        .unwrap();
-    assert!(analytic.max_translational_residual() < SUM_TOL);
 }

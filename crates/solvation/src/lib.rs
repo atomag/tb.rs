@@ -12,6 +12,7 @@ pub mod condensed;
 pub mod ddcosmo;
 mod dual;
 pub mod electrostatics;
+mod f64_table;
 mod factor;
 pub mod lebedev;
 pub mod parameters;
@@ -269,26 +270,6 @@ mod tests {
     }
 
     #[test]
-    fn named_gxtb_pcm_uses_one_geometry_grid_for_all_properties() {
-        let pcm = PcmSettings::gxtb_from_solvent(PcmModel::IefPcm, "water", true).unwrap();
-        assert_eq!(pcm.cavity.grid, SurfaceGrid::Lebedev { points: 110 });
-        assert_eq!(pcm.cds.unwrap().sasa.angular_points, 302);
-        let pcm = PcmSettings::gxtb_from_solvent(PcmModel::Cpcm, "water", false).unwrap();
-        assert!(pcm.cds.is_none());
-        for flavor in [ParameterFlavor::Alpb, ParameterFlavor::Gbsa] {
-            let born = AlpbSettings::from_solvent_full("water", flavor, ParameterSet::Standard)
-                .unwrap();
-            assert_eq!(born.cds.unwrap().sasa.angular_points, 302);
-            assert!(AlpbSettings::from_solvent("water", flavor, ParameterSet::Standard)
-                .unwrap().cds.is_none());
-        }
-        let dft = CdsSettings::from_solvent_cavitation_only(
-            "water", ParameterFlavor::Alpb, ParameterSet::Standard,
-        ).unwrap();
-        assert_eq!(dft.sasa.angular_points, 230);
-    }
-
-    #[test]
     fn dielectric_limits_keep_the_adjoint_and_charge_response() {
         let cavity = water_cavity();
         let map = atomic_potential_map(&cavity);
@@ -394,23 +375,39 @@ mod tests {
     }
 
     #[test]
-    fn settings_radii_serde() {
-        let s = PcmSettings::conductor(PcmModel::IefPcm, CavityRadii::default())
-            .unwrap()
-            .with_optical_dielectric(1.778)
-            .unwrap();
-        let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("\"conductor\""));
-        let back: PcmSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, s);
-        assert!(back.dielectric.is_infinite());
-        assert!(modified_bondi_radius_bohr(0).is_err());
-        assert!(modified_bondi_radius_bohr(104).is_err());
-        assert!((modified_bondi_radius_bohr(1).unwrap() * 0.52917721092 - 1.10).abs() < 1e-12);
-        assert!((modified_bondi_radius_bohr(8).unwrap() * 0.52917721092 - 1.52).abs() < 1e-12);
-        let resolved = CavityRadii::pyscf_default().resolve(&[8, 1, 1]).unwrap();
-        assert_eq!(resolved.len(), 3);
-        assert!(resolved[0] > resolved[1]);
+    fn settings_and_cavity_serde_roundtrip_and_bondi_radii() {
+        {
+            let s = PcmSettings::conductor(PcmModel::IefPcm, CavityRadii::default())
+                .unwrap()
+                .with_optical_dielectric(1.778)
+                .unwrap();
+            let json = serde_json::to_string(&s).unwrap();
+            assert!(json.contains("\"conductor\""));
+            let back: PcmSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, s);
+            assert!(back.dielectric.is_infinite());
+            assert!(modified_bondi_radius_bohr(0).is_err());
+            assert!(modified_bondi_radius_bohr(104).is_err());
+            assert!((modified_bondi_radius_bohr(1).unwrap() * 0.52917721092 - 1.10).abs() < 1e-12);
+            assert!((modified_bondi_radius_bohr(8).unwrap() * 0.52917721092 - 1.52).abs() < 1e-12);
+            let resolved = CavityRadii::pyscf_default().resolve(&[8, 1, 1]).unwrap();
+            assert_eq!(resolved.len(), 3);
+            assert!(resolved[0] > resolved[1]);
+        }
+        {
+            let legacy =
+                r#"{"polar_points":8,"azimuthal_points":16,"switch_width":0.3,"gaussian_scale":4.9}"#;
+            let parsed: CavitySettings = serde_json::from_str(legacy).unwrap();
+            assert_eq!(parsed, CavitySettings::default());
+            let dumped = serde_json::to_string(&parsed).unwrap();
+            assert!(!dumped.contains("grid"));
+
+            let leb = CavitySettings::lebedev(110).unwrap();
+            let json = serde_json::to_string(&leb).unwrap();
+            assert!(json.contains("Lebedev"));
+            let back: CavitySettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, leb);
+        }
     }
 
     #[test]
@@ -612,22 +609,6 @@ mod tests {
                 unit[x / 3][x % 3] = 0.0;
             }
         }
-    }
-
-    #[test]
-    fn lebedev_serde_compat() {
-        let legacy =
-            r#"{"polar_points":8,"azimuthal_points":16,"switch_width":0.3,"gaussian_scale":4.9}"#;
-        let parsed: CavitySettings = serde_json::from_str(legacy).unwrap();
-        assert_eq!(parsed, CavitySettings::default());
-        let dumped = serde_json::to_string(&parsed).unwrap();
-        assert!(!dumped.contains("grid"));
-
-        let leb = CavitySettings::lebedev(110).unwrap();
-        let json = serde_json::to_string(&leb).unwrap();
-        assert!(json.contains("Lebedev"));
-        let back: CavitySettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, leb);
     }
 
     #[test]

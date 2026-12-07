@@ -270,109 +270,115 @@ mod tests {
     }
 
     #[test]
-    fn imports_closed_shell_raw_alpha_beta_occupations_as_one_logical_channel() {
-        let structure = hydrogen_pair(0);
-        let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
-        let nao = calculation.basis().nao;
-        let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
-        state.nspin = 1;
-        state.nuhf = 0.0;
-        state.coeff = vec![Array2::eye(nao)];
-        state.emo = vec![Array1::linspace(-0.5, 0.5, nao)];
-        state.focc = vec![Array1::zeros(nao), Array1::zeros(nao)];
-        state.focc[0][0] = 1.0;
-        state.focc[1][0] = 1.0;
+    fn imports_restricted_and_unrestricted_channels_without_copies() {
+        // imports closed shell raw alpha beta occupations as one logical channel
+        {
+            let structure = hydrogen_pair(0);
+            let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
+            let nao = calculation.basis().nao;
+            let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
+            state.nspin = 1;
+            state.nuhf = 0.0;
+            state.coeff = vec![Array2::eye(nao)];
+            state.emo = vec![Array1::linspace(-0.5, 0.5, nao)];
+            state.focc = vec![Array1::zeros(nao), Array1::zeros(nao)];
+            state.focc[0][0] = 1.0;
+            state.focc[1][0] = 1.0;
 
-        let imported =
-            ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
-                .unwrap();
-        let StdaSpinState::Closed(orbitals) = imported.orbitals else {
-            panic!("expected a closed-shell import");
-        };
-        assert_eq!(orbitals.coeff.as_ptr(), state.coeff[0].as_ptr());
-        assert_eq!(orbitals.energies_ha.as_ptr(), state.emo[0].as_ptr());
-        assert_eq!(orbitals.occ[0], 2.0);
-        assert_eq!(orbitals.occ.sum(), 2.0);
-        assert_eq!(imported.basis.nao(), nao);
-    }
-
-    #[test]
-    fn imports_unrestricted_channels_without_averaging_coefficients_or_energies() {
-        let structure = hydrogen_pair(2);
-        let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
-        let nao = calculation.basis().nao;
-        let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
-        state.nspin = 2;
-        state.nuhf = 2.0;
-        state.coeff = vec![Array2::eye(nao), Array2::from_elem((nao, nao), 0.25)];
-        state.emo = vec![
-            Array1::linspace(-0.6, 0.4, nao),
-            Array1::linspace(-0.3, 0.7, nao),
-        ];
-        state.focc = vec![Array1::zeros(nao), Array1::zeros(nao)];
-        state.focc[0][0] = 1.0;
-
-        let imported =
-            ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
-                .unwrap();
-        let StdaSpinState::Open { alpha, beta, nuhf } = imported.orbitals else {
-            panic!("expected an unrestricted import");
-        };
-        assert_eq!(nuhf, 2);
-        for (channel, index) in [(&alpha, 0), (&beta, 1)] {
-            assert_eq!(channel.coeff.as_ptr(), state.coeff[index].as_ptr());
-            assert_eq!(channel.energies_ha.as_ptr(), state.emo[index].as_ptr());
-            assert_eq!(channel.occ.as_ptr(), state.focc[index].as_ptr());
+            let imported =
+                ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
+                    .unwrap();
+            let StdaSpinState::Closed(orbitals) = imported.orbitals else {
+                panic!("expected a closed-shell import");
+            };
+            assert_eq!(orbitals.coeff.as_ptr(), state.coeff[0].as_ptr());
+            assert_eq!(orbitals.energies_ha.as_ptr(), state.emo[0].as_ptr());
+            assert_eq!(orbitals.occ[0], 2.0);
+            assert_eq!(orbitals.occ.sum(), 2.0);
+            assert_eq!(imported.basis.nao(), nao);
         }
-        assert_eq!(alpha.coeff[[0, 0]], 1.0);
-        assert_eq!(beta.coeff[[0, 0]], 0.25);
-        assert_eq!(alpha.energies_ha[0], -0.6);
-        assert_eq!(beta.energies_ha[0], -0.3);
-        assert_eq!(alpha.occ.sum(), 1.0);
-        assert_eq!(beta.occ.sum(), 0.0);
+        // imports unrestricted channels without averaging coefficients or energies
+        {
+            let structure = hydrogen_pair(2);
+            let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
+            let nao = calculation.basis().nao;
+            let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
+            state.nspin = 2;
+            state.nuhf = 2.0;
+            state.coeff = vec![Array2::eye(nao), Array2::from_elem((nao, nao), 0.25)];
+            state.emo = vec![
+                Array1::linspace(-0.6, 0.4, nao),
+                Array1::linspace(-0.3, 0.7, nao),
+            ];
+            state.focc = vec![Array1::zeros(nao), Array1::zeros(nao)];
+            state.focc[0][0] = 1.0;
+
+            let imported =
+                ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
+                    .unwrap();
+            let StdaSpinState::Open { alpha, beta, nuhf } = imported.orbitals else {
+                panic!("expected an unrestricted import");
+            };
+            assert_eq!(nuhf, 2);
+            for (channel, index) in [(&alpha, 0), (&beta, 1)] {
+                assert_eq!(channel.coeff.as_ptr(), state.coeff[index].as_ptr());
+                assert_eq!(channel.energies_ha.as_ptr(), state.emo[index].as_ptr());
+                assert_eq!(channel.occ.as_ptr(), state.focc[index].as_ptr());
+            }
+            assert_eq!(alpha.coeff[[0, 0]], 1.0);
+            assert_eq!(beta.coeff[[0, 0]], 0.25);
+            assert_eq!(alpha.energies_ha[0], -0.6);
+            assert_eq!(beta.energies_ha[0], -0.3);
+            assert_eq!(alpha.occ.sum(), 1.0);
+            assert_eq!(beta.occ.sum(), 0.0);
+        }
     }
 
     #[test]
-    fn rejects_an_unconverged_gxtb_boundary() {
-        let structure = hydrogen_pair(0);
-        let mut calculation = Gxtb::default().prepare(structure.clone()).unwrap();
-        let state = ElectronicState::new(calculation.basis(), &structure).unwrap();
-        calculation.replace_state(state).unwrap();
+    fn rejects_unconverged_restricted_open_shell_and_malformed_states() {
+        // rejects an unconverged gxtb boundary
+        {
+            let structure = hydrogen_pair(0);
+            let mut calculation = Gxtb::default().prepare(structure.clone()).unwrap();
+            let state = ElectronicState::new(calculation.basis(), &structure).unwrap();
+            calculation.replace_state(state).unwrap();
 
-        let error = ground_state_from_gxtb(&calculation, convergence(false)).unwrap_err();
-        assert!(error.to_string().contains("converged"));
-    }
+            let error = ground_state_from_gxtb(&calculation, convergence(false)).unwrap_err();
+            assert!(error.to_string().contains("converged"));
+        }
+        // rejects restricted open shell and malformed orbital dimensions
+        {
+            let mut structure = hydrogen_pair(1);
+            let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
+            let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
+            state.nspin = 1;
+            state.nuhf = 1.0;
+            let error =
+                ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
+                    .unwrap_err();
+            assert!(error.to_string().contains("two-channel unrestricted"));
 
-    #[test]
-    fn rejects_restricted_open_shell_and_malformed_orbital_dimensions() {
-        let mut structure = hydrogen_pair(1);
-        let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
-        let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
-        state.nspin = 1;
-        state.nuhf = 1.0;
-        let error = ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
-            .unwrap_err();
-        assert!(error.to_string().contains("two-channel unrestricted"));
+            structure.num_unpaired = 0;
+            let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
+            let nao = calculation.basis().nao;
+            let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
+            state.coeff[0] = Array2::zeros((nao - 1, nao));
+            let error =
+                ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
+                    .unwrap_err();
+            assert!(error.to_string().contains("orbital dimensions"));
+        }
+        // rejects non finite orbital values
+        {
+            let structure = hydrogen_pair(0);
+            let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
+            let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
+            state.emo[0][0] = f64::NAN;
 
-        structure.num_unpaired = 0;
-        let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
-        let nao = calculation.basis().nao;
-        let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
-        state.coeff[0] = Array2::zeros((nao - 1, nao));
-        let error = ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
-            .unwrap_err();
-        assert!(error.to_string().contains("orbital dimensions"));
-    }
-
-    #[test]
-    fn rejects_non_finite_orbital_values() {
-        let structure = hydrogen_pair(0);
-        let calculation = Gxtb::default().prepare(structure.clone()).unwrap();
-        let mut state = ElectronicState::new(calculation.basis(), &structure).unwrap();
-        state.emo[0][0] = f64::NAN;
-
-        let error = ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
-            .unwrap_err();
-        assert!(error.to_string().contains("non-finite"));
+            let error =
+                ground_state_from_converged_gxtb_state(&structure, calculation.basis(), &state)
+                    .unwrap_err();
+            assert!(error.to_string().contains("non-finite"));
+        }
     }
 }

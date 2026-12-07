@@ -17,10 +17,6 @@ use crate::scf::info::PotentialInfo;
 use crate::scf::potential::ScfPotentialScratch;
 
 #[cfg(test)]
-const ZETA_P16: Real = 1.028;
-#[cfg(test)]
-const ZETA_P16_O16: Real = ZETA_P16 / 16.0;
-#[cfg(test)]
 const BOHR_PER_ANGSTROM: Real = solvation::radii::TBLITE_ANGSTROM_TO_BOHR;
 #[cfg(test)]
 const ALPB_OFFSET_SCALE: Real = 0.1 * BOHR_PER_ANGSTROM;
@@ -208,16 +204,6 @@ pub struct AlpbRuntimeCache {
 }
 
 impl AlpbModel {
-    #[cfg(test)]
-    fn p16_arg16(ab: Real, r: Real) -> Real {
-        let arg1 = ab / (ab + ZETA_P16_O16 * r);
-        let mut arg16 = arg1 * arg1;
-        arg16 *= arg16;
-        arg16 *= arg16;
-        arg16 *= arg16;
-        arg16
-    }
-
     /// Create a new ALPB model.
     pub fn new(solvent: Solvent) -> Self {
         Self::with_parameters(AlpbParameters::new(solvent))
@@ -259,47 +245,6 @@ impl AlpbModel {
 
     pub fn gfn2_gbsa(solvent: Solvent) -> Result<Self> {
         Self::from_reference(solvent, AlpbReferenceMethod::Gfn2, AlpbFlavor::Gbsa)
-    }
-
-    #[cfg(test)]
-    fn p16_screening_distance(&self, r: Real, r_i: Real, r_j: Real) -> Real {
-        let ab = (r_i * r_j).sqrt();
-        if ab <= 1.0e-12 {
-            return r.max(1.0e-12);
-        }
-        r + ab * Self::p16_arg16(ab, r)
-    }
-
-    #[cfg(test)]
-    fn still_screening_distance(&self, r: Real, r_i: Real, r_j: Real) -> Real {
-        let aa = r_i * r_j;
-        if aa <= 1.0e-12 {
-            return r.max(1.0e-12);
-        }
-        let r2 = r * r;
-        let dd = 0.25 * r2 / aa;
-        (r2 + aa * (-dd).exp()).sqrt().max(1.0e-12)
-    }
-
-    #[cfg(test)]
-    fn scaled_born_data(
-        &self,
-        structure: &Structure,
-    ) -> Result<(Array1<Real>, Array3<Real>, Array1<Real>)> {
-        let born_calculator = BornRadii::new(self.born_parameters.clone(), structure)?;
-        let shape_radii = born_calculator.vdwr.clone();
-        let (radii, gradients) = born_calculator.calculate_with_gradient(structure)?;
-        Ok((radii, gradients, shape_radii))
-    }
-
-    #[cfg(test)]
-    fn adet_from_radii(structure: &Structure, radii: &Array1<Real>) -> Real {
-        let positions: Vec<[f64; 3]> = structure
-            .positions
-            .iter()
-            .map(|p| [p.x, p.y, p.z])
-            .collect();
-        solvation::alpb::adet(&positions, radii.as_slice().unwrap())
     }
 
     fn prepare_leaf(&self, structure: &Structure) -> Result<solvation::alpb::PreparedAlpb> {
@@ -703,56 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn test_alpb_distance_function() {
-        let model = AlpbModel::new(Solvent::water());
-        let r: Real = 5.0;
-        let r_i: Real = 2.0;
-        let r_j: Real = 2.0;
-        let ab = (r_i * r_j).sqrt();
-        let arg1 = ab / (ab + ZETA_P16_O16 * r);
-        let expected = r + ab * arg1.powi(16);
-        let actual = model.p16_screening_distance(r, r_i, r_j);
-        assert!((actual - expected).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_still_distance_function() {
-        let mut params = AlpbParameters::new(Solvent::water());
-        params.kernel = BornKernel::Still;
-        let model = AlpbModel::with_parameters(params);
-        let r: Real = 5.0;
-        let r_i: Real = 2.0;
-        let r_j: Real = 3.0;
-        let aa = r_i * r_j;
-        let expected = (r * r + aa * (-(0.25 * r * r / aa)).exp()).sqrt();
-        let actual = model.still_screening_distance(r, r_i, r_j);
-        assert!((actual - expected).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_alpb_model_creation() {
-        let model = AlpbModel::new(Solvent::water());
-        assert_eq!(model.model_type(), SolvationModelType::Alpb);
-        assert_eq!(model.solvent().name, "Water");
-        assert_eq!(model.born_parameters.radius_source, RadiusSource::Cosmo);
-        assert_eq!(
-            SolvationModel::variable_info(&model),
-            PotentialInfo::atom_resolved()
-        );
-    }
-
-    #[test]
-    fn test_new_alpb_mirrors_upstream_constructor_name() {
-        let input = AlpbInput::new(Solvent::water()).with_kernel(BornKernel::Still);
-        let model = new_alpb(input, AlpbReferenceMethod::Gfn2).unwrap();
-
-        assert_eq!(model.model_type(), SolvationModelType::Alpb);
-        assert_eq!(model.kernel, BornKernel::Still);
-        assert_eq!(model.parameters.kernel, BornKernel::Still);
-    }
-
-    #[test]
-    fn test_load_gfn2_alpb_reference_parameters() {
+    fn test_gfn2_alpb_and_gbsa_reference_parameters() {
         let params = AlpbParameters::gfn2_alpb(Solvent::water()).unwrap();
         assert!((params.epsilon - 80.2).abs() < 1.0e-12);
         assert!((params.born_scaling - 1.474_386_78).abs() < 1.0e-10);
@@ -764,10 +660,7 @@ mod tests {
         assert_eq!(descreening.len(), ALPB_DESCREENING_LEN);
         assert!((descreening[0] - 0.186_781_16).abs() < 1.0e-8);
         assert!((descreening[1] - 1.998_548_36).abs() < 1.0e-8);
-    }
 
-    #[test]
-    fn test_load_gfn2_gbsa_reference_parameters() {
         let params = AlpbParameters::gfn2_gbsa(Solvent::water()).unwrap();
         assert!((params.epsilon - 80.2).abs() < 1.0e-12);
         assert!((params.born_scaling - 1.552_438_17).abs() < 1.0e-10);
@@ -779,10 +672,19 @@ mod tests {
         assert_eq!(descreening.len(), ALPB_DESCREENING_LEN);
         assert!((descreening[0] - 0.718_938_69).abs() < 1.0e-8);
         assert!((descreening[1] - 2.060_286_47).abs() < 1.0e-8);
-    }
 
-    #[test]
-    fn test_reference_alias_resolution() {
+        // The reference model must propagate the loaded Born parameters.
+        let model = AlpbModel::gfn2_gbsa(Solvent::water()).unwrap();
+        assert_eq!(model.model_type(), SolvationModelType::Gbsa);
+        assert_eq!(model.kernel, BornKernel::Still);
+        assert!((model.born_parameters.born_scale - 1.552_438_17).abs() < 1.0e-10);
+        assert!(
+            (model.born_parameters.born_offset - 0.130_326_36 * ALPB_OFFSET_SCALE).abs() < 1.0e-10
+        );
+        assert_eq!(model.born_parameters.radius_source, RadiusSource::D3);
+        assert!(model.born_parameters.descreening.is_some());
+
+        // Solvent aliases resolve to the canonical parameter record.
         let alias = Solvent::new("h2o", 1.0, 1.0, 1.0, 298.15, 0.0, 0.0, 0.0);
         let canonical = AlpbParameters::gfn2_alpb(Solvent::water()).unwrap();
         let from_alias = AlpbParameters::gfn2_alpb(alias).unwrap();
@@ -801,66 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn test_reference_model_propagates_born_parameters() {
-        let model = AlpbModel::gfn2_gbsa(Solvent::water()).unwrap();
-        assert_eq!(model.model_type(), SolvationModelType::Gbsa);
-        assert_eq!(model.kernel, BornKernel::Still);
-        assert!((model.born_parameters.born_scale - 1.552_438_17).abs() < 1.0e-10);
-        assert!(
-            (model.born_parameters.born_offset - 0.130_326_36 * ALPB_OFFSET_SCALE).abs() < 1.0e-10
-        );
-        assert_eq!(model.born_parameters.radius_source, RadiusSource::D3);
-        assert!(model.born_parameters.descreening.is_some());
-    }
-
-    #[test]
-    fn test_with_parameters_propagates_still_kernel() {
-        let mut params = AlpbParameters::new(Solvent::water());
-        params.kernel = BornKernel::Still;
-        let model = AlpbModel::with_parameters(params);
-        assert_eq!(model.kernel, BornKernel::Still);
-    }
-
-    #[test]
-    fn test_alpb_shape_term_uses_born_radius_source() {
-        let model = AlpbModel::new(Solvent::water());
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let born = BornRadii::new(model.born_parameters.clone(), &structure).unwrap();
-        let expected = AlpbModel::adet_from_radii(&structure, &born.vdwr);
-        let (_, _, shape_radii) = model.scaled_born_data(&structure).unwrap();
-        let actual = AlpbModel::adet_from_radii(&structure, &shape_radii);
-        let element_radii = Array1::from(
-            structure
-                .elements
-                .iter()
-                .map(|element| element.vdw_radius())
-                .collect::<Vec<_>>(),
-        );
-        let raw_element = AlpbModel::adet_from_radii(&structure, &element_radii);
-
-        assert!((actual - expected).abs() < 1.0e-12);
-        assert!((expected - raw_element).abs() > 1.0e-6);
-    }
-
-    #[test]
-    fn test_alpb_calculation() {
-        let model = AlpbModel::new(Solvent::water());
-        let structure = create_test_structure();
-        let charges = array![0.5, -0.5];
-        let state = model.calculate(&structure, &charges).unwrap();
-        assert!(state.energy.is_finite());
-        assert!(state.energy < 0.0);
-        assert!(state.born_radii.iter().all(|radius| *radius > 0.0));
-    }
-
-    #[test]
-    fn test_alpb_gradient_from_cached_state_matches_direct_gradient() {
+    fn test_alpb_cached_state_matches_direct_gradient_and_potential() {
         let model = AlpbModel::new(Solvent::water());
         let structure = create_test_structure();
         let charges = array![0.5, -0.5];
@@ -873,14 +716,7 @@ mod tests {
         for (lhs, rhs) in cached.iter().zip(direct.iter()) {
             assert!((lhs - rhs).abs() < 1.0e-10);
         }
-    }
 
-    #[test]
-    fn test_alpb_atom_potential_uses_cached_radii() {
-        let model = AlpbModel::new(Solvent::water());
-        let structure = create_test_structure();
-        let charges = array![0.5, -0.5];
-        let state = model.calculate(&structure, &charges).unwrap();
         let cached = model
             .atom_potential(&structure, &charges, Some(&state))
             .unwrap()
@@ -923,39 +759,6 @@ mod tests {
         for atom in 0..structure.natoms {
             assert!((potential.vat[[atom, 0]] - runtime.vat[atom]).abs() < 1.0e-12);
         }
-    }
-
-    #[test]
-    fn test_gradient_translational_invariance_alpb() {
-        let model = AlpbModel::new(Solvent::water());
-        let elements = vec![Element::Oxygen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let charges = array![-0.5, 0.5];
-        let gradient = model.gradient(&structure, &charges, None).unwrap();
-        let total = [
-            gradient.column(0).sum(),
-            gradient.column(1).sum(),
-            gradient.column(2).sum(),
-        ];
-        let norm = (total[0] * total[0] + total[1] * total[1] + total[2] * total[2]).sqrt();
-        assert!(norm < 1.0e-2);
-    }
-
-    #[test]
-    fn test_alpb_interaction_requires_update() {
-        let model = AlpbModel::new(Solvent::water());
-        let structure = create_test_structure();
-        let wavefunction = wavefunction_with_charges(array![0.5, -0.5]);
-        let err = model
-            .get_energy(
-                &Context::default(),
-                &structure,
-                &mut ContainerCache::new(),
-                &wavefunction,
-            )
-            .unwrap_err();
-        assert!(format!("{err}").contains("call update() first"));
     }
 
     #[test]

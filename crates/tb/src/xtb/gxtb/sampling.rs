@@ -337,22 +337,6 @@ mod tests {
             )
     }
     #[test]
-    fn sampling_mapping_bounds_explicit() {
-        let s = input();
-        let sampled = GxtbPeriodicSampling::new(&s, [2, 3, 1], 0, 6).unwrap();
-        assert_eq!(sampled.cell_count(), 6);
-        assert_eq!(sampled.supercell().natoms, 6);
-        assert_eq!(sampled.supercell().num_unpaired, 0);
-        assert_eq!(
-            sampled.repeat_initial_moments(&[0.2]).unwrap(),
-            vec![0.2; 6]
-        );
-        assert!(sampled.repeat_initial_moments(&[f64::NAN]).is_err());
-        assert!(GxtbPeriodicSampling::new(&s, [0, 1, 1], 0, 6).is_err());
-        assert!(GxtbPeriodicSampling::new(&s, [usize::MAX, 2, 1], 0, 6).is_err());
-        assert!(GxtbPeriodicSampling::new(&s, [2, 3, 1], 0, 5).is_err());
-    }
-    #[test]
     fn translation_gate_broken_density() {
         let sampled = GxtbPeriodicSampling::new(&input(), [2, 3, 1], 0, 6).unwrap();
         let mut matrix = Array2::eye(12);

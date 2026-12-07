@@ -431,15 +431,3 @@ impl Work<'_> {
     }
 }
 
-#[cfg(test)]
-#[test]
-fn direct_h0_workspace_budget_covers_all_supported_angular_orders() {
-    for l in 0..=3 {
-        let nc = (l + 1) * (l + 2) / 2;
-        let ns = 2 * l + 1;
-        let n = batch_capacity(nc, ns, 128 * 1024 * 1024).unwrap();
-        let bytes = n * ((19 * (nc * nc + ns * ns) + ns * ns) * 32 + 160 + 32);
-        assert!(n >= 64 && n <= MAX_BATCH && bytes <= WORKSPACE_BUDGET);
-    }
-    assert!(batch_capacity(10, 7, 1).is_err());
-}

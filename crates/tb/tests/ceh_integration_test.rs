@@ -116,44 +116,29 @@ fn assert_charges(actual: &[Real], expected: &[Real], label: &str) {
     }
 }
 
-#[test]
-fn neutral_molecules_satisfy_public_result_contract() {
-    for (label, structure) in [("H2", h2()), ("H2O", h2o()), ("CH4", ch4())] {
-        let result = run(&structure);
-        assert!(
-            result.energy.is_finite() && result.energy < 0.0,
-            "{label}: non-negative or non-finite energy {}",
-            result.energy
-        );
-        assert!(
-            result.charges.sum().abs() < CONSERVATION_TOLERANCE,
-            "{label}: charges do not conserve neutrality"
-        );
-        assert_eq!(result.charges.len(), structure.natoms, "{label}: charges");
-        assert_eq!(
-            result.wavefunction.qat[0].len(),
-            structure.natoms,
-            "{label}: wavefunction charges"
-        );
-    }
+fn dipole_norm(result: &tb::ceh::CehSinglepointResult) -> Real {
+    result
+        .dipole
+        .iter()
+        .map(|value| value * value)
+        .sum::<Real>()
+        .sqrt()
 }
 
 #[test]
-fn h2_charges_match_tblite_reference() {
-    assert_charges(run(&h2()).charges.as_slice().unwrap(), &[0.0, 0.0], "H2");
-}
+fn charges_and_dipoles_match_tblite_reference() {
+    let h2_result = run(&h2());
+    assert_charges(h2_result.charges.as_slice().unwrap(), &[0.0, 0.0], "H2");
+    assert!(dipole_norm(&h2_result) < CONSERVATION_TOLERANCE, "H2 dipole");
 
-#[test]
-fn lih_charges_match_tblite_reference() {
+    let lih_result = run(&lih());
     assert_charges(
-        run(&lih()).charges.as_slice().unwrap(),
+        lih_result.charges.as_slice().unwrap(),
         &[0.128_063_600_357_849_3, -0.128_063_600_357_849_7],
         "LiH",
     );
-}
+    assert!(dipole_norm(&lih_result) > 0.5, "LiH dipole");
 
-#[test]
-fn sih4_charges_match_tblite_reference() {
     assert_charges(
         run(&sih4()).charges.as_slice().unwrap(),
         &[
@@ -168,43 +153,36 @@ fn sih4_charges_match_tblite_reference() {
 }
 
 #[test]
-fn charged_public_results_conserve_requested_charge() {
-    for (label, charge, mut structure) in [("H2O+", 1.0, h2o()), ("CH4-", -1.0, ch4())] {
+fn public_results_conserve_requested_charge_and_spin() {
+    let open_shell = {
+        let mut structure = h2();
+        structure.num_unpaired = 2;
+        structure
+    };
+    let cases = [
+        ("H2O", 0.0, 0, h2o()),
+        ("CH4", 0.0, 0, ch4()),
+        ("H2O+", 1.0, 1, h2o()),
+        ("CH4-", -1.0, 1, ch4()),
+        ("H2 triplet", 0.0, 2, open_shell),
+    ];
+    for (label, charge, unpaired, mut structure) in cases {
         structure.total_charge = charge;
-        structure.num_unpaired = 1;
+        structure.num_unpaired = unpaired;
         let result = run(&structure);
         assert!(result.energy.is_finite(), "{label}: non-finite energy");
+        if charge == 0.0 && unpaired == 0 {
+            assert!(result.energy < 0.0, "{label}: non-negative energy");
+        }
+        assert_eq!(result.charges.len(), structure.natoms, "{label}: charges");
+        assert_eq!(
+            result.wavefunction.qat[0].len(),
+            structure.natoms,
+            "{label}: wavefunction charges"
+        );
         assert!(
             (result.charges.sum() - charge).abs() < CONSERVATION_TOLERANCE,
             "{label}: charges do not sum to {charge}"
         );
     }
-}
-
-#[test]
-fn open_shell_public_result_is_finite() {
-    let mut structure = h2();
-    structure.num_unpaired = 2;
-    assert!(run(&structure).energy.is_finite());
-}
-
-#[test]
-fn molecular_symmetry_is_visible_in_public_dipoles() {
-    let h2_result = run(&h2());
-    let h2_norm = h2_result
-        .dipole
-        .iter()
-        .map(|value| value * value)
-        .sum::<Real>()
-        .sqrt();
-    assert!(h2_norm < CONSERVATION_TOLERANCE, "H2 dipole {h2_norm}");
-
-    let lih_result = run(&lih());
-    let lih_norm = lih_result
-        .dipole
-        .iter()
-        .map(|value| value * value)
-        .sum::<Real>()
-        .sqrt();
-    assert!(lih_norm > 0.5, "LiH dipole {lih_norm}");
 }

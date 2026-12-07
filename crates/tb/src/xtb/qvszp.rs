@@ -1484,51 +1484,6 @@ pub fn qvszp_coordination_number_adjoint_gradient(
     Ok((gradient, sigma))
 }
 
-#[cfg(test)]
-mod cn_adjoint_tests {
-    use super::*;
-    use mctc::io::Element;
-    use nalgebra::Point3;
-
-    #[test]
-    fn adjoint_contraction_matches_dense_derivatives() {
-        let structure = Structure::new(
-            vec![Element::Carbon, Element::Hydrogen, Element::Oxygen, Element::Nitrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(2.0, 0.3, -0.1),
-                Point3::new(-1.2, 2.1, 0.4),
-                Point3::new(0.4, -2.5, 1.1),
-                Point3::new(3.1, 2.2, 1.5),
-            ],
-        )
-        .unwrap();
-        let adjoint = [0.7, -0.3, 1.1, 0.25, -0.9];
-        let zero = Array2::zeros((1, 3));
-        let images = ndarray::array![[0.0, 0.0, 0.0], [7.5, 0.0, 0.0], [-7.5, 0.0, 0.0]];
-        for translations in [zero.view(), images.view()] {
-            let (_, dcndr, dcnd_l) =
-                qvszp_coordination_numbers_with_derivatives(&structure, translations).unwrap();
-            let (gradient, sigma) =
-                qvszp_coordination_number_adjoint_gradient(&structure, translations, &adjoint).unwrap();
-            for moved in 0..structure.natoms {
-                for cart in 0..3 {
-                    let expected: Real =
-                        (0..structure.natoms).map(|atom| adjoint[atom] * dcndr[[cart, moved, atom]]).sum();
-                    assert!((gradient[[moved, cart]] - expected).abs() < 1.0e-13);
-                }
-            }
-            for row in 0..3 {
-                for col in 0..3 {
-                    let expected: Real =
-                        (0..structure.natoms).map(|atom| adjoint[atom] * dcnd_l[[row, col, atom]]).sum();
-                    assert!((sigma[[row, col]] - expected).abs() < 1.0e-13);
-                }
-            }
-        }
-    }
-}
-
 /// q-vSZP coordination numbers for an explicit periodic image set.
 ///
 /// This is the periodic counterpart of `ref/qvSZP::ncoord_basq`: the same

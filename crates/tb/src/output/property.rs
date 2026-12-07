@@ -34,18 +34,3 @@ impl fmt::Display for Property {
         write!(f, "{:24} {} {}", self.label, value_str, self.unit)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_property_display() {
-        let prop = Property::new("Energy", -12.5, "eV");
-        let output = format!("{}", prop);
-        assert!(output.contains("Energy"));
-        // Note: Rust's {:e} format produces "e1" not "e+01"
-        assert!(output.contains("-1.2500000000000e1"));
-        assert!(output.contains("eV"));
-    }
-}

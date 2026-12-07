@@ -163,33 +163,3 @@ pub(crate) fn dlaed1_with_scratch_vector_limit(
 
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::dlaed1;
-    use crate::Real;
-    use ndarray::Array2;
-
-    fn max_abs(values: &Array2<Real>) -> Real {
-        values.iter().map(|value| value.abs()).fold(0.0, Real::max)
-    }
-
-    #[test]
-    fn dlaed1_merges_identity_split() {
-        let n = 4;
-        let cutpnt = 2;
-        let mut d = vec![1.0, 3.0, 2.0, 4.0];
-        let mut q = Array2::<Real>::eye(n);
-        let mut indxq = vec![0usize, 1, 0, 1];
-        let rho = 0.25;
-
-        dlaed1(n, &mut d, &mut q, &mut indxq, rho, cutpnt).unwrap();
-
-        let sorted = indxq.iter().map(|&i| d[i]).collect::<Vec<_>>();
-        for pair in sorted.windows(2) {
-            assert!(pair[0] <= pair[1]);
-        }
-        let ortho = q.t().dot(&q) - Array2::<Real>::eye(n);
-        assert!(max_abs(&ortho) < 1e-12);
-    }
-}

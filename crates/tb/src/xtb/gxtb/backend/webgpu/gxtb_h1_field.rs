@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::super::validate_gxtb_h1_field_input_f32;
 use super::super::{GxtbH1FieldInputF32, GxtbH1FieldPairF32};
 use super::*;
 use crate::error::{Error, Result};
@@ -93,74 +91,6 @@ impl WebGpuContext {
         Ok(output_buffer)
     }
 
-    /// Evaluate the released static-H1 atom field and retain its vec4 buffer.
-    #[cfg(test)]
-    pub(super) fn gxtb_h1_anisotropy_field_buffer_f32(
-        &self,
-        input: &GxtbH1FieldInputF32,
-    ) -> Result<wgpu::Buffer> {
-        validate_gxtb_h1_field_input_f32(input)?;
-        if input.terms.is_empty() {
-            return self.create_storage(
-                "g-xTB static H1 zero field",
-                &vec![[0.0_f32; 4]; input.atom_count as usize],
-            );
-        }
-
-        let mut term_pairs = Vec::with_capacity(input.terms.len());
-        let mut pairs = Vec::with_capacity(input.terms.len());
-        let mut pair_geometry = Vec::with_capacity(input.terms.len());
-        for atom in 0..input.atom_count as usize {
-            let start = input.offsets[atom] as usize;
-            let end = input.offsets[atom + 1] as usize;
-            for term in &input.terms[start..end] {
-                let pair_index = to_u32(pairs.len(), "g-xTB static H1 direct pair index")?;
-                term_pairs.push(pair_index);
-                pairs.push(GxtbH1FieldPairF32 {
-                    atoms: [
-                        if term.sign < 0.0 {
-                            atom as u32
-                        } else {
-                            u32::MAX
-                        },
-                        u32::MAX,
-                    ],
-                    scale_reference: [term.pair_scale, term.reference_distance],
-                });
-                pair_geometry.push([
-                    term.displacement[0],
-                    term.displacement[1],
-                    term.displacement[2],
-                    0.0,
-                ]);
-            }
-        }
-        let params = GxtbH1FieldParamsGpu {
-            atom_count: input.atom_count,
-            term_count: to_u32(input.terms.len(), "g-xTB static H1 field term count")?,
-            pair_count: to_u32(pairs.len(), "g-xTB static H1 direct pair count")?,
-            reserved0: 0,
-            steepness: input.steepness,
-            reserved1: 0.0,
-            reserved2: 0.0,
-            reserved3: 0.0,
-        };
-        let offsets_buffer =
-            self.create_storage("g-xTB static H1 field offsets", &input.offsets)?;
-        let term_pairs_buffer =
-            self.create_storage("g-xTB static H1 field term pairs", &term_pairs)?;
-        let pairs_buffer = self.create_storage("g-xTB static H1 field pairs", &pairs)?;
-        let pair_geometry_buffer =
-            self.create_storage("g-xTB static H1 field pair geometry", &pair_geometry)?;
-        self.dispatch_gxtb_h1_anisotropy_field(
-            params,
-            &offsets_buffer,
-            &term_pairs_buffer,
-            &pairs_buffer,
-            &pair_geometry_buffer,
-        )
-    }
-
     pub(super) fn gxtb_h1_anisotropy_field_indexed_buffer_f32(
         &self,
         input: &GxtbH1FieldInputF32,
@@ -251,21 +181,4 @@ impl WebGpuContext {
         )
     }
 
-    /// Evaluate the separately named released static-H1 atom field on WebGPU.
-    #[cfg(test)]
-    pub(crate) fn gxtb_h1_anisotropy_field_f32(
-        &self,
-        input: &GxtbH1FieldInputF32,
-    ) -> Result<Vec<[f32; 3]>> {
-        let output_buffer = self.gxtb_h1_anisotropy_field_buffer_f32(input)?;
-        Ok(self
-            .readback::<[f32; 4]>(
-                &output_buffer,
-                input.atom_count as usize,
-                "g-xTB static H1 field output",
-            )?
-            .into_iter()
-            .map(|value| [value[0], value[1], value[2]])
-            .collect())
-    }
 }

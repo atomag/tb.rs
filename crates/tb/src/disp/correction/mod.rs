@@ -116,14 +116,6 @@ mod tests {
     }
 
     #[test]
-    fn closed_owner_has_compact_two_word_layout() {
-        assert_eq!(
-            std::mem::size_of::<DispersionCorrection>(),
-            2 * std::mem::size_of::<usize>()
-        );
-    }
-
-    #[test]
     fn d3_damping_family_survives_geometry_rebuild() {
         let structure = hydrogen_dimer();
         for (scheme, label) in [

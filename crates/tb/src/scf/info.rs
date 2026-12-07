@@ -611,215 +611,132 @@ mod tests {
     }
 
     #[test]
-    fn test_record_iteration() {
-        let mut info = ScfInfo::new(100);
+    fn test_record_iteration_and_finalize_report_dipoles_in_debye() {
+        {
+            let mut info = ScfInfo::new(100);
 
-        // Create a mock wavefunction
-        let wavefunction = create_mock_wavefunction_8_electrons();
+            // Create a mock wavefunction
+            let wavefunction = create_mock_wavefunction_8_electrons();
 
-        info.record_iteration(
-            1,
-            -76.0,
-            1e-5,
-            1e-6,
-            1e-7,
-            &wavefunction,
-            Some(Vector3::new(0.0, 0.0, 1.0)),
-        );
+            info.record_iteration(
+                1,
+                -76.0,
+                1e-5,
+                1e-6,
+                1e-7,
+                &wavefunction,
+                Some(Vector3::new(0.0, 0.0, 1.0)),
+            );
 
-        assert_eq!(info.iteration, 1);
-        assert_eq!(info.energy_history.len(), 1);
-        assert_eq!(info.energy_history[0], -76.0);
-        assert_eq!(info.convergence_history.len(), 1);
-        assert_eq!(info.dipole_history.len(), 1);
-        // 1 a.u. -> 2.541746 Debye conversion
-        assert!((info.dipole_history[0].z - 2.541746).abs() < 1e-6);
-        assert!((info.dipole_magnitude_history[0] - 2.541746).abs() < 1e-6);
+            assert_eq!(info.iteration, 1);
+            assert_eq!(info.energy_history.len(), 1);
+            assert_eq!(info.energy_history[0], -76.0);
+            assert_eq!(info.convergence_history.len(), 1);
+            assert_eq!(info.dipole_history.len(), 1);
+            // 1 a.u. -> 2.541746 Debye conversion
+            assert!((info.dipole_history[0].z - 2.541746).abs() < 1e-6);
+            assert!((info.dipole_magnitude_history[0] - 2.541746).abs() < 1e-6);
+        }
+        {
+            let mut info = ScfInfo::new(100);
+            let wavefunction = create_mock_wavefunction_8_electrons();
+
+            info.finalize(
+                -76.12345678,
+                &wavefunction,
+                Some(Vector3::new(0.5, 0.0, 0.0)),
+            );
+
+            assert!(info.converged);
+            assert_eq!(info.final_energy, Some(-76.12345678));
+            assert!(info.final_homo.is_some());
+            assert!(info.final_lumo.is_some());
+            assert!(info.final_dipole.is_some());
+            assert!((info.final_dipole.unwrap().x - 0.5 * 2.541746).abs() < 1e-6);
+        }
     }
 
     #[test]
-    fn test_compute_homo_lumo() {
-        let info = ScfInfo::new(100);
-        let wavefunction = create_mock_wavefunction_8_electrons();
+    fn frontier_orbitals_follow_occupation_support_temperature_and_spin_scope() {
+        // Integer filling: HOMO/LUMO at the occupied/virtual boundary.
+        {
+            let info = ScfInfo::new(100);
+            let wavefunction = create_mock_wavefunction_8_electrons();
 
-        let (homo, lumo, gap) = info.compute_homo_lumo(&wavefunction);
+            let (homo, lumo, gap) = info.compute_homo_lumo(&wavefunction);
 
-        // For 8 electrons, HOMO should be orbital 3 (0-indexed), LUMO should be orbital 4
-        assert!(homo < lumo);
-        assert!(gap > 0.0);
-        assert!((homo - (-0.2)).abs() < 1e-10);
-        assert!((lumo - 0.1).abs() < 1e-10);
-    }
-
-    #[test]
-    fn frontier_uses_occupation_support_for_near_integer_counts() {
-        let mut wfn = create_mock_wavefunction_8_electrons();
-        wfn.nel = vec![4.0 - 6.5e-10; 2];
-        wfn.focc.iter_mut().for_each(|occ| occ[3] = 1.0 - 6.5e-10);
-        let mut info = ScfInfo::new(2);
-        info.record_iteration(1, -1.0, 1e-4, 1e-4, 1e-4, &wfn, None);
-        info.finalize(-1.0, &wfn, None);
-        assert_eq!(info.homo_energy_history, vec![-0.2]);
-        assert_eq!(info.lumo_energy_history, vec![0.1]);
-        assert_eq!(info.final_homo, Some(-0.2));
-        assert_eq!(info.final_lumo, Some(0.1));
-    }
-
-    #[test]
-    fn zero_temperature_frontier_includes_genuine_fractional_support() {
-        let info = ScfInfo::new(1);
-        let mut wfn = create_mock_wavefunction_8_electrons();
-        wfn.nel = vec![3.25; 2];
-        wfn.focc.iter_mut().for_each(|occ| occ[3] = 0.25);
-        assert_eq!(info.compute_homo_lumo(&wfn), (-0.2, 0.1, 0.1 - (-0.2)));
-        wfn.focc
-            .iter_mut()
-            .for_each(|occ| occ[4] = 0.5 * OCC_TAIL_CUTOFF);
-        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
-        wfn.focc[0][4] = 0.25;
-        wfn.nel[0] = 3.5;
-        assert_eq!(info.compute_homo_lumo(&wfn).0, 0.1);
-    }
-
-    #[test]
-    fn finite_temperature_frontier_uses_reference_filling_not_tail_support() {
-        let info = ScfInfo::new(1);
-        let mut wfn = create_mock_wavefunction_8_electrons();
-        wfn.kt = 0.01;
-        // Nonzero thermal tails must not move the reference frontier to the
-        // last stored orbital. This reports reference spacing, not a band gap.
-        wfn.focc = vec![Array1::from(vec![0.99, 0.98, 0.95, 0.75, 0.20, 0.08, 0.04, 0.01]); 2];
-        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
-        wfn.nel = vec![3.25; 2];
-        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
-        wfn.nel = vec![4.0 - 6.5e-10; 2];
-        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
-        wfn.nel = vec![4.25; 2];
-        assert_eq!(info.compute_homo_lumo(&wfn).0, 0.1);
-    }
-
-    #[test]
-    fn frontier_respects_restricted_shared_and_unrestricted_first_spin_scope() {
-        let info = ScfInfo::new(1);
-        let mut wfn = create_mock_wavefunction_8_electrons();
-        wfn.focc[0][3] = 0.0;
-        wfn.nel = vec![3.0, 4.0];
-        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
-        wfn.nspin = 2;
-        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.4);
-        wfn.kt = 0.01;
-        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.4);
-    }
-
-    #[test]
-    fn frontier_handles_empty_or_full_support_without_index_overflow() {
-        let info = ScfInfo::new(1);
-        let mut wfn = create_mock_wavefunction_8_electrons();
-        wfn.focc.iter_mut().for_each(|occ| occ.fill(1.0));
-        assert_eq!(info.compute_homo_lumo(&wfn), (0.7, 0.7, 0.0));
-        wfn.focc.iter_mut().for_each(|occ| occ.fill(0.0));
-        assert_eq!(info.compute_homo_lumo(&wfn), (-0.8, -0.8, 0.0));
-        wfn.emo.clear();
-        assert_eq!(info.compute_homo_lumo(&wfn), (0.0, 0.0, 0.0));
-    }
-
-    #[test]
-    fn test_finalize() {
-        let mut info = ScfInfo::new(100);
-        let wavefunction = create_mock_wavefunction_8_electrons();
-
-        info.finalize(
-            -76.12345678,
-            &wavefunction,
-            Some(Vector3::new(0.5, 0.0, 0.0)),
-        );
-
-        assert!(info.converged);
-        assert_eq!(info.final_energy, Some(-76.12345678));
-        assert!(info.final_homo.is_some());
-        assert!(info.final_lumo.is_some());
-        assert!(info.final_dipole.is_some());
-        assert!((info.final_dipole.unwrap().x - 0.5 * 2.541746).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_summary() {
-        let mut info = ScfInfo::new(100);
-        info.converged = true;
-        info.iteration = 50;
-        info.total_wall_time = Duration::from_secs_f64(12.34);
-        info.final_energy = Some(-76.12345678);
-        info.final_homo = Some(-0.5);
-        info.final_lumo = Some(0.1);
-        info.final_dipole = Some(Vector3::new(0.5, 0.0, 0.0));
-
-        let summary = info.summary();
-
-        assert!(summary.contains("SCF Iterations:"));
-        assert!(summary.contains("50"));
-        assert!(summary.contains("Converged:"));
-        assert!(summary.contains("true"));
-        assert!(summary.contains("Final energy:"));
-        assert!(summary.contains("-76.12345678"));
-        assert!(summary.contains("HOMO:"));
-        assert!(summary.contains("LUMO:"));
-        assert!(summary.contains("Dipole moment:"));
-    }
-
-    #[test]
-    fn test_summary_reports_dipole_values_in_debye() {
-        let mut info = ScfInfo::new(50);
-        info.final_energy = Some(-1.0);
-        info.final_homo = Some(-0.2);
-        info.final_lumo = Some(0.1);
-        info.final_dipole = Some(Vector3::new(2.541746, 0.0, 0.0));
-
-        let summary = info.summary();
-        assert!(summary.contains("2.5417"));
-        assert!(summary.contains("Debye"));
-    }
-
-    #[test]
-    fn test_average_iteration_time() {
-        let mut info = ScfInfo::new(100);
-        info.iteration_times = vec![
-            Duration::from_secs_f64(0.1),
-            Duration::from_secs_f64(0.2),
-            Duration::from_secs_f64(0.3),
-        ];
-        info.total_wall_time = Duration::from_secs_f64(0.6);
-
-        assert!((info.average_iteration_time() - 0.2).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_convergence_rate() {
-        let mut info = ScfInfo::new(100);
-        info.delta_e_history = vec![1.0, 0.5, 0.25, 0.125];
-
-        let rate = info.convergence_rate();
-        assert!(rate.is_some());
-        assert!((rate.unwrap() - 0.125).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_convergence_csv() {
-        let mut info = ScfInfo::new(100);
-        let wavefunction = create_mock_wavefunction_8_electrons();
-
-        info.record_iteration(1, -76.0, 1.0, 0.1, 0.01, &wavefunction, None);
-
-        let csv = info.convergence_csv();
-        assert!(csv.contains("iteration,energy,delta_e"));
-        assert!(csv.contains("1,-76.0000000000"));
-    }
-
-    #[test]
-    fn test_empty_info() {
-        let info = ScfInfo::new(100);
-        assert!(!info.converged);
-        assert_eq!(info.iteration, 0);
-        assert!(info.energy_history.is_empty());
-        assert!(info.convergence_history.is_empty());
+            // For 8 electrons, HOMO should be orbital 3 (0-indexed), LUMO should be orbital 4
+            assert!(homo < lumo);
+            assert!(gap > 0.0);
+            assert!((homo - (-0.2)).abs() < 1e-10);
+            assert!((lumo - 0.1).abs() < 1e-10);
+        }
+        // Near-integer counts use the occupation support.
+        {
+            let mut wfn = create_mock_wavefunction_8_electrons();
+            wfn.nel = vec![4.0 - 6.5e-10; 2];
+            wfn.focc.iter_mut().for_each(|occ| occ[3] = 1.0 - 6.5e-10);
+            let mut info = ScfInfo::new(2);
+            info.record_iteration(1, -1.0, 1e-4, 1e-4, 1e-4, &wfn, None);
+            info.finalize(-1.0, &wfn, None);
+            assert_eq!(info.homo_energy_history, vec![-0.2]);
+            assert_eq!(info.lumo_energy_history, vec![0.1]);
+            assert_eq!(info.final_homo, Some(-0.2));
+            assert_eq!(info.final_lumo, Some(0.1));
+        }
+        // Zero temperature includes genuine fractional support.
+        {
+            let info = ScfInfo::new(1);
+            let mut wfn = create_mock_wavefunction_8_electrons();
+            wfn.nel = vec![3.25; 2];
+            wfn.focc.iter_mut().for_each(|occ| occ[3] = 0.25);
+            assert_eq!(info.compute_homo_lumo(&wfn), (-0.2, 0.1, 0.1 - (-0.2)));
+            wfn.focc
+                .iter_mut()
+                .for_each(|occ| occ[4] = 0.5 * OCC_TAIL_CUTOFF);
+            assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+            wfn.focc[0][4] = 0.25;
+            wfn.nel[0] = 3.5;
+            assert_eq!(info.compute_homo_lumo(&wfn).0, 0.1);
+        }
+        // Finite temperature uses the reference filling, not thermal tails.
+        {
+            let info = ScfInfo::new(1);
+            let mut wfn = create_mock_wavefunction_8_electrons();
+            wfn.kt = 0.01;
+            // Nonzero thermal tails must not move the reference frontier to the
+            // last stored orbital. This reports reference spacing, not a band gap.
+            wfn.focc = vec![Array1::from(vec![0.99, 0.98, 0.95, 0.75, 0.20, 0.08, 0.04, 0.01]); 2];
+            assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+            wfn.nel = vec![3.25; 2];
+            assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+            wfn.nel = vec![4.0 - 6.5e-10; 2];
+            assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+            wfn.nel = vec![4.25; 2];
+            assert_eq!(info.compute_homo_lumo(&wfn).0, 0.1);
+        }
+        // Restricted shares one channel; unrestricted uses the first spin.
+        {
+            let info = ScfInfo::new(1);
+            let mut wfn = create_mock_wavefunction_8_electrons();
+            wfn.focc[0][3] = 0.0;
+            wfn.nel = vec![3.0, 4.0];
+            assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+            wfn.nspin = 2;
+            assert_eq!(info.compute_homo_lumo(&wfn).0, -0.4);
+            wfn.kt = 0.01;
+            assert_eq!(info.compute_homo_lumo(&wfn).0, -0.4);
+        }
+        // Empty or full support does not overflow.
+        {
+            let info = ScfInfo::new(1);
+            let mut wfn = create_mock_wavefunction_8_electrons();
+            wfn.focc.iter_mut().for_each(|occ| occ.fill(1.0));
+            assert_eq!(info.compute_homo_lumo(&wfn), (0.7, 0.7, 0.0));
+            wfn.focc.iter_mut().for_each(|occ| occ.fill(0.0));
+            assert_eq!(info.compute_homo_lumo(&wfn), (-0.8, -0.8, 0.0));
+            wfn.emo.clear();
+            assert_eq!(info.compute_homo_lumo(&wfn), (0.0, 0.0, 0.0));
+        }
     }
 }

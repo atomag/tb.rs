@@ -7,31 +7,6 @@
 use crate::env::{Error, Real, Result};
 use crate::io::{Lattice, PeriodicBoundary, Structure};
 use ndarray::{Array2, ArrayView2};
-/// Thread-local counters for downstream allocation-contract tests.
-#[cfg(any(test, feature = "test-instrumentation"))]
-#[doc(hidden)]
-pub mod testing {
-    use std::cell::Cell;
-
-    thread_local! {
-        static CALLS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    /// Reset vector-materialization calls on the current test thread.
-    pub fn reset() {
-        CALLS.with(|calls| calls.set(0));
-    }
-
-    /// Number of vector-materialization calls since the last reset.
-    pub fn calls() -> usize {
-        CALLS.with(Cell::get)
-    }
-
-    pub(super) fn record() {
-        CALLS.with(|calls| calls.set(calls.get() + 1));
-    }
-}
-
 /// Cutoff type enumeration
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CutoffType {
@@ -343,9 +318,6 @@ pub fn lattice_translations_for_cutoff(
     structure: &Structure,
     cutoff: Real,
 ) -> Result<Vec<[Real; 3]>> {
-    #[cfg(any(test, feature = "test-instrumentation"))]
-    testing::record();
-
     let Some(lattice) = structure.lattice.as_ref() else {
         return Ok(vec![[0.0, 0.0, 0.0]]);
     };
@@ -596,243 +568,67 @@ mod tests {
     use ndarray::Array2;
 
     #[test]
-    fn test_cutoff_basic() {
-        let cutoff = Cutoff::default();
-        assert_eq!(cutoff.radius, 10.0);
-        assert_eq!(cutoff.kind, CutoffType::Shifted);
-        assert_eq!(cutoff.taper_radius, None);
+    fn cutoff_functions_switch_off_between_radii() {
+        let (r_on, r_off) = (10.0, 20.0);
+        assert!((crate::cutoff::smooth_cutoff(10.0, r_on, r_off) - 1.0).abs() < 1e-10);
+        assert!((crate::cutoff::smooth_cutoff(20.0, r_on, r_off) - 0.0).abs() < 1e-10);
+        let mid = crate::cutoff::smooth_cutoff(15.0, r_on, r_off);
+        assert!(mid > 0.0 && mid < 1.0);
+        assert_eq!(crate::cutoff::hard_cutoff(10.0, 10.0), 1.0);
+        assert_eq!(crate::cutoff::hard_cutoff(15.0, 10.0), 0.0);
 
-        let shifted = Cutoff::new(8.0, CutoffType::Shifted);
-        assert_eq!(shifted.radius, 8.0);
-        assert_eq!(shifted.kind, CutoffType::Shifted);
-
-        let tapered = Cutoff::with_taper(10.0, 8.0);
-        assert_eq!(tapered.radius, 10.0);
-        assert_eq!(tapered.kind, CutoffType::Tapered);
-        assert_eq!(tapered.taper_radius, Some(8.0));
-    }
-
-    #[test]
-    fn test_cutoff_evaluate() {
-        let cutoff = Cutoff::new(2.0, CutoffType::Shifted);
-        assert_eq!(cutoff.evaluate(0.0), 1.0);
-        assert_eq!(cutoff.evaluate(1.0), 1.0);
-        assert_eq!(cutoff.evaluate(2.0), 0.0);
-        assert_eq!(cutoff.evaluate(3.0), 0.0);
+        let shifted = Cutoff::new(2.0, CutoffType::Shifted);
+        assert_eq!(shifted.evaluate(1.0), 1.0);
+        assert_eq!(shifted.evaluate(2.0), 0.0);
+        assert_eq!(shifted.derivative(1.0), 0.0);
 
         let smooth = Cutoff::new(2.0, CutoffType::Smooth);
         assert!((smooth.evaluate(0.0) - 1.0).abs() < 1e-12);
         assert!(smooth.evaluate(1.0) > 0.0);
         assert_eq!(smooth.evaluate(2.0), 0.0);
-    }
-
-    #[test]
-    fn test_cutoff_derivative() {
-        let shifted = Cutoff::new(2.0, CutoffType::Shifted);
-        assert_eq!(shifted.derivative(0.0), 0.0);
-        assert_eq!(shifted.derivative(1.0), 0.0);
-        assert_eq!(shifted.derivative(2.0), 0.0);
-
-        let smooth = Cutoff::new(2.0, CutoffType::Smooth);
         assert_eq!(smooth.derivative(0.0), 0.0);
         assert!(smooth.derivative(1.0) < 0.0);
         assert_eq!(smooth.derivative(2.0), 0.0);
-    }
 
-    #[test]
-    fn test_tapered_cutoff() {
         let tapered = Cutoff::with_taper(2.0, 1.5);
-
-        assert_eq!(tapered.evaluate(0.0), 1.0);
         assert_eq!(tapered.evaluate(1.5), 1.0);
         assert!(tapered.evaluate(1.75) < 1.0);
         assert_eq!(tapered.evaluate(2.0), 0.0);
-
-        assert_eq!(tapered.derivative(0.0), 0.0);
         assert_eq!(tapered.derivative(1.5), 0.0);
         assert!(tapered.derivative(1.75) < 0.0);
         assert_eq!(tapered.derivative(2.0), 0.0);
     }
 
-    //========================================================================
-    // Lattice Point Generation Tests
-    //========================================================================
-
     #[test]
-    fn test_get_translations_cubic() {
-        // Simple cubic lattice with 5 Å lattice constant
-        let lattice =
-            Array2::from_shape_vec((3, 3), vec![5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0])
-                .unwrap();
-
-        // Need translations for 8 Å cutoff
-        let rep = get_translations(lattice.view(), 8.0);
-
-        // For cubic lattice with a=5, cutoff=8: need 2 repetitions (2*5=10 > 8)
-        assert_eq!(rep, [2, 2, 2]);
-    }
-
-    #[test]
-    fn test_crossproduct() {
-        let a = [1.0, 0.0, 0.0];
-        let b = [0.0, 1.0, 0.0];
-        let mut c = [0.0; 3];
-
-        crossproduct(&a, &b, &mut c);
-
-        assert!((c[0] - 0.0).abs() < 1e-10);
-        assert!((c[1] - 0.0).abs() < 1e-10);
-        assert!((c[2] - 1.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_matinv_3x3_cubic() {
-        let lattice =
-            Array2::from_shape_vec((3, 3), vec![5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0])
-                .unwrap();
-
-        let inv = matinv_3x3(lattice.view());
-
-        // Inverse of diagonal matrix should have 1/5 on diagonal
-        assert!((inv[[0, 0]] - 0.2).abs() < 1e-10);
-        assert!((inv[[1, 1]] - 0.2).abs() < 1e-10);
-        assert!((inv[[2, 2]] - 0.2).abs() < 1e-10);
-        assert!((inv[[0, 1]] - 0.0).abs() < 1e-10);
-        assert!((inv[[1, 0]] - 0.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_shift_back_abc() {
-        // Test values wrap correctly to [0, 1)
-        assert!((shift_back_abc(0.0) - 0.0).abs() < 1e-10);
-        assert!((shift_back_abc(0.5) - 0.5).abs() < 1e-10);
-        assert!((shift_back_abc(1.0) - 0.0).abs() < 1e-10);
-        assert!((shift_back_abc(1.5) - 0.5).abs() < 1e-10);
-        assert!((shift_back_abc(-0.5) - 0.5).abs() < 1e-10);
-        assert!((shift_back_abc(-1.0) - 0.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_get_lattice_points_origin() {
-        let lattice =
-            Array2::from_shape_vec((3, 3), vec![5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0])
-                .unwrap();
-
-        let rep = [1, 1, 1];
-        let points = get_lattice_points_rep_3d(lattice.view(), &rep, true).unwrap();
-
-        // With rep = [1,1,1], we have (2*1+1)^3 = 27 points including origin
-        assert_eq!(points.shape()[1], 27);
-
-        // Check that origin is present
-        let mut found_origin = false;
-        for i in 0..points.shape()[1] {
-            if points[[0, i]].abs() < 1e-10
-                && points[[1, i]].abs() < 1e-10
-                && points[[2, i]].abs() < 1e-10
-            {
-                found_origin = true;
-                break;
-            }
+    fn lattice_points_respect_periodicity_origin_flag_and_wrapping() {
+        let cubic = Lattice::new(Matrix3::new(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0));
+        // a = 5 with an 8 bohr cutoff needs two repetitions per periodic axis.
+        for (periodicity, count) in [
+            (PeriodicBoundary::None, 1),
+            (PeriodicBoundary::Chain, 5),
+            (PeriodicBoundary::Slab, 25),
+            (PeriodicBoundary::Bulk, 125),
+        ] {
+            let points =
+                lattice_translations_for_periodic_lattice(&cubic, periodicity, 8.0).unwrap();
+            assert_eq!(points.len(), count, "{periodicity:?}");
         }
-        assert!(found_origin, "Origin should be in lattice points");
-    }
 
-    #[test]
-    fn test_get_lattice_points_no_origin() {
-        let lattice =
-            Array2::from_shape_vec((3, 3), vec![5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0])
-                .unwrap();
+        let lattice = lattice_array(&cubic);
+        let is_origin =
+            |points: &Array2<Real>, i: usize| (0..3).all(|axis| points[[axis, i]].abs() < 1e-10);
+        let with_origin = get_lattice_points_rep_3d(lattice.view(), &[1, 1, 1], true).unwrap();
+        assert_eq!(with_origin.shape()[1], 27);
+        assert!((0..27).any(|i| is_origin(&with_origin, i)));
+        let without_origin = get_lattice_points_rep_3d(lattice.view(), &[1, 1, 1], false).unwrap();
+        assert_eq!(without_origin.shape()[1], 26);
+        assert!(!(0..26).any(|i| is_origin(&without_origin, i)));
 
-        let rep = [1, 1, 1];
-        let points = get_lattice_points_rep_3d(lattice.view(), &rep, false).unwrap();
-
-        // With rep = [1,1,1], no origin: 27 - 1 = 26 points
-        assert_eq!(points.shape()[1], 26);
-
-        // Check that origin is NOT present
-        let mut found_origin = false;
-        for i in 0..points.shape()[1] {
-            if points[[0, i]].abs() < 1e-10
-                && points[[1, i]].abs() < 1e-10
-                && points[[2, i]].abs() < 1e-10
-            {
-                found_origin = true;
-                break;
-            }
-        }
-        assert!(!found_origin, "Origin should NOT be in lattice points");
-    }
-
-    #[test]
-    fn test_get_lattice_points_cutoff_non_periodic() {
-        let lattice =
-            Array2::from_shape_vec((3, 3), vec![5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0])
-                .unwrap();
-
-        let periodic = [false, false, false];
-        let points = get_lattice_points_cutoff(&periodic, lattice.view(), 10.0).unwrap();
-
-        // Non-periodic should return just origin
-        assert_eq!(points.shape()[1], 1);
-        assert!((points[[0, 0]] - 0.0).abs() < 1e-10);
-        assert!((points[[1, 0]] - 0.0).abs() < 1e-10);
-        assert!((points[[2, 0]] - 0.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_get_lattice_points_cutoff_periodic() {
-        let lattice =
-            Array2::from_shape_vec((3, 3), vec![5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0])
-                .unwrap();
-
-        let periodic = [true, true, true];
-        let points = get_lattice_points_cutoff(&periodic, lattice.view(), 8.0).unwrap();
-
-        // Should have multiple points
-        assert!(points.shape()[1] > 1);
-    }
-
-    #[test]
-    fn lattice_translations_respect_periodic_dimensions() {
-        let lattice = Lattice::new(Matrix3::new(5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0));
-
-        let molecule =
-            lattice_translations_for_periodic_lattice(&lattice, PeriodicBoundary::None, 8.0)
-                .unwrap();
-        let chain =
-            lattice_translations_for_periodic_lattice(&lattice, PeriodicBoundary::Chain, 8.0)
-                .unwrap();
-        let slab = lattice_translations_for_periodic_lattice(&lattice, PeriodicBoundary::Slab, 8.0)
-            .unwrap();
-        let bulk = lattice_translations_for_periodic_lattice(&lattice, PeriodicBoundary::Bulk, 8.0)
-            .unwrap();
-
-        assert_eq!(molecule.len(), 1);
-        assert_eq!(chain.len(), 5);
-        assert_eq!(slab.len(), 25);
-        assert_eq!(bulk.len(), 125);
-    }
-
-    #[test]
-    fn test_wrap_to_central_cell() {
-        let lattice =
-            Array2::from_shape_vec((3, 3), vec![5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0])
-                .unwrap();
-
-        let periodic = [true, true, true];
-
-        // Create coordinates outside central cell
         let mut xyz = Array2::zeros((3, 2));
-        xyz[[0, 0]] = 7.0; // Should wrap to 2.0
-        xyz[[1, 0]] = -3.0; // Should wrap to 2.0
-        xyz[[2, 0]] = 5.0; // Should wrap to 0.0
-        xyz[[0, 1]] = 0.0;
-        xyz[[1, 1]] = 0.0;
-        xyz[[2, 1]] = 0.0;
-
-        wrap_to_central_cell(&mut xyz, lattice.view(), &periodic);
-
+        xyz[[0, 0]] = 7.0;
+        xyz[[1, 0]] = -3.0;
+        xyz[[2, 0]] = 5.0;
+        wrap_to_central_cell(&mut xyz, lattice.view(), &[true, true, true]);
         assert!((xyz[[0, 0]] - 2.0).abs() < 1e-10);
         assert!((xyz[[1, 0]] - 2.0).abs() < 1e-10);
         assert!((xyz[[2, 0]] - 0.0).abs() < 1e-10);

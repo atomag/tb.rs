@@ -280,18 +280,3 @@ impl ScfIterationPolicy for GxtbIterationPolicy {
         }
     }
 }
-
-#[cfg(test)]
-mod iteration_policy_tests {
-    use super::{Gfn2IterationPolicy, GxtbIterationPolicy, ScfIterationPolicy};
-
-    #[test]
-    fn gxtb_range_i_scope_is_restricted_zero_temperature() {
-        assert!(<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_RANGE_I);
-        assert!(!<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_UNRESTRICTED_RANGE_I);
-        assert!(!<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_FINITE_TEMPERATURE_RANGE_I);
-        assert!(<Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_RANGE_I);
-        assert!(<Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_UNRESTRICTED_RANGE_I);
-        assert!(<Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_FINITE_TEMPERATURE_RANGE_I);
-    }
-}

@@ -438,58 +438,58 @@ mod tests {
     use ndarray::Array2;
 
     #[test]
-    fn test_erf_count() {
-        // At r = r0, the count should be 0.5
-        let count = erf_count(7.5, 2.0, 2.0);
-        assert!((count - 0.5).abs() < 1e-10);
+    fn test_erf_count_and_h2_coordination_number() {
+        {
+            // At r = r0, the count should be 0.5
+            let count = erf_count(7.5, 2.0, 2.0);
+            assert!((count - 0.5).abs() < 1e-10);
 
-        // At r << r0, count should be close to 1
-        let count = erf_count(7.5, 0.1, 2.0);
-        assert!(count > 0.99);
+            // At r << r0, count should be close to 1
+            let count = erf_count(7.5, 0.1, 2.0);
+            assert!(count > 0.99);
 
-        // At r >> r0, count should be close to 0
-        let count = erf_count(7.5, 10.0, 2.0);
-        assert!(count < 0.01);
-    }
+            // At r >> r0, count should be close to 0
+            let count = erf_count(7.5, 10.0, 2.0);
+            assert!(count < 0.01);
+        }
+        {
+            // Test with a simple H2 molecule
+            let nat = 2;
+            let at = vec![1, 1]; // Hydrogen atoms
+            let xyz = Array2::from_shape_vec(
+                (3, 2),
+                vec![
+                    0.0, 0.0, // H1 x
+                    0.0, 0.0, // H2 x
+                    0.0, 1.4, // H1/H2 z (1.4 Bohr apart)
+                ],
+            )
+            .unwrap();
 
-    #[test]
-    fn test_coordination_number() {
-        // Test with a simple H2 molecule
-        let nat = 2;
-        let at = vec![1, 1]; // Hydrogen atoms
-        let xyz = Array2::from_shape_vec(
-            (3, 2),
-            vec![
-                0.0, 0.0, // H1 x
-                0.0, 0.0, // H2 x
-                0.0, 1.4, // H1/H2 z (1.4 Bohr apart)
-            ],
-        )
-        .unwrap();
+            let trans = Array2::zeros((3, 1)); // No periodic images
+            let cutoff = 50.0; // Large cutoff
 
-        let trans = Array2::zeros((3, 1)); // No periodic images
-        let cutoff = 50.0; // Large cutoff
+            // Covalent radius of H in Bohr (need array indexed by atomic number)
+            let rcov = vec![0.0, 1.05173450]; // Index 0 unused, 1 is H
+            let en = vec![0.0, 1.180463]; // Electronegativity, index 0 unused
 
-        // Covalent radius of H in Bohr (need array indexed by atomic number)
-        let rcov = vec![0.0, 1.05173450]; // Index 0 unused, 1 is H
-        let en = vec![0.0, 1.180463]; // Electronegativity, index 0 unused
+            let mut cn = Array1::zeros(nat);
 
-        let mut cn = Array1::zeros(nat);
+            get_coordination_number(
+                nat, &at, &xyz, &trans, cutoff, &rcov, &en, &mut cn, None, None,
+            );
 
-        get_coordination_number(
-            nat, &at, &xyz, &trans, cutoff, &rcov, &en, &mut cn, None, None,
-        );
-
-        // Each H should have a coordination number close to 1 (bonded to the other H)
-        assert!(
-            cn[0] > 0.5 && cn[0] < 1.5,
-            "CN for H1 should be ~1, got {}",
-            cn[0]
-        );
-        assert!(
-            cn[1] > 0.5 && cn[1] < 1.5,
-            "CN for H2 should be ~1, got {}",
-            cn[1]
-        );
+            // Each H should have a coordination number close to 1 (bonded to the other H)
+            assert!(
+                cn[0] > 0.5 && cn[0] < 1.5,
+                "CN for H1 should be ~1, got {}",
+                cn[0]
+            );
+            assert!(
+                cn[1] > 0.5 && cn[1] < 1.5,
+                "CN for H2 should be ~1, got {}",
+                cn[1]
+            );
+        }
     }
 }

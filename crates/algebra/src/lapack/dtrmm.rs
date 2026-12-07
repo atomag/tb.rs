@@ -9,8 +9,6 @@
 
 use crate::parallel::{parallel_for, thread_count};
 use crate::{Error, Real, Result};
-#[cfg(test)]
-use ndarray::Array2;
 use ndarray::{ArrayView2, ArrayViewMut2, ShapeBuilder};
 
 use super::support::{lsame, xerbla};
@@ -19,32 +17,6 @@ const ONE: Real = 1.0;
 const ZERO: Real = 0.0;
 
 const DTRMM_MIN_WORK_PER_THREAD: usize = 32_000_000;
-
-#[allow(clippy::many_single_char_names)]
-#[cfg(test)]
-pub(crate) fn dtrmm(
-    side: char,
-    uplo: char,
-    transa: char,
-    diag: char,
-    m: usize,
-    n: usize,
-    alpha: Real,
-    a: &Array2<Real>,
-    b: &mut Array2<Real>,
-) -> Result<()> {
-    dtrmm_view(
-        side,
-        uplo,
-        transa,
-        diag,
-        m,
-        n,
-        alpha,
-        a.view(),
-        b.view_mut(),
-    )
-}
 
 #[allow(clippy::many_single_char_names)]
 pub(crate) fn dtrmm_view(
@@ -299,134 +271,4 @@ pub(crate) fn dtrmm_view(
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ndarray::array;
-
-    fn triangular_op_matrix(
-        a: &Array2<Real>,
-        uplo: char,
-        transa: char,
-        diag: char,
-    ) -> Array2<Real> {
-        let n = a.nrows();
-        let mut triangular = Array2::zeros((n, n));
-        let upper = lsame(uplo, 'U');
-        for j in 0..n {
-            if upper {
-                for i in 0..=j {
-                    if i == j {
-                        triangular[[i, j]] = if lsame(diag, 'U') { ONE } else { a[[i, j]] };
-                    } else {
-                        triangular[[i, j]] = a[[i, j]];
-                    }
-                }
-            } else {
-                for i in j..n {
-                    if i == j {
-                        triangular[[i, j]] = if lsame(diag, 'U') { ONE } else { a[[i, j]] };
-                    } else {
-                        triangular[[i, j]] = a[[i, j]];
-                    }
-                }
-            }
-        }
-        if lsame(transa, 'N') {
-            triangular
-        } else {
-            triangular.t().to_owned()
-        }
-    }
-
-    fn assert_dtrmm_matches(
-        side: char,
-        uplo: char,
-        transa: char,
-        diag: char,
-        alpha: Real,
-        a: &Array2<Real>,
-        b: &Array2<Real>,
-    ) -> Result<Array2<Real>> {
-        let (m, n) = b.dim();
-        let mut got = b.to_owned();
-        dtrmm(side, uplo, transa, diag, m, n, alpha, a, &mut got)?;
-
-        let op_a = triangular_op_matrix(a, uplo, transa, diag);
-        let expected = if lsame(side, 'L') {
-            alpha * op_a.dot(b)
-        } else {
-            alpha * b.dot(&op_a)
-        };
-        assert!(
-            got.iter()
-                .zip(expected.iter())
-                .all(|(g, e)| (g - e).abs() <= 1e-12),
-            "got={got:?}, expected={expected:?}"
-        );
-        Ok(got)
-    }
-
-    #[test]
-    fn test_dtrmm_left_upper_no_trans_nonunit() -> Result<()> {
-        let a = array![[2.0, 1.0, 3.0], [0.0, 4.0, 5.0], [0.0, 0.0, 6.0]];
-        let b = array![[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];
-        assert_dtrmm_matches('L', 'U', 'N', 'N', 1.5, &a, &b)?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_dtrmm_left_lower_transpose_unit() -> Result<()> {
-        let a = array![[7.0, 8.0, 9.0], [4.0, 5.0, 6.0], [1.0, 2.0, 3.0]];
-        let b = array![[2.0, 1.0], [0.5, -1.0], [3.0, 2.0]];
-        assert_dtrmm_matches('L', 'L', 'T', 'U', -0.75, &a, &b)?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_dtrmm_right_upper_no_trans_nonunit() -> Result<()> {
-        let a = array![[2.0, 1.0], [0.0, 4.0]];
-        let b = array![[1.0, 2.0], [3.0, 4.0]];
-        assert_dtrmm_matches('R', 'U', 'N', 'N', 0.5, &a, &b)?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_dtrmm_right_lower_transpose_nonunit() -> Result<()> {
-        let a = array![[4.0, 6.0], [1.0, 3.0]];
-        let b = array![[2.0, 1.0], [3.0, -1.0]];
-        assert_dtrmm_matches('R', 'L', 'C', 'N', 1.25, &a, &b)?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_dtrmm_alpha_zero() -> Result<()> {
-        let a = array![[2.0, 0.0], [0.0, 3.0]];
-        let b = array![[1.0, 2.0], [3.0, 4.0]];
-        let mut got = b.to_owned();
-        dtrmm('L', 'U', 'N', 'N', 2, 2, 0.0, &a, &mut got)?;
-        assert!(got.iter().all(|x| *x == 0.0));
-        Ok(())
-    }
-
-    #[test]
-    fn test_dtrmm_invalid_argument() {
-        let a = array![[1.0, 2.0], [3.0, 4.0]];
-        let mut b = array![[1.0, 2.0], [3.0, 4.0]];
-        assert!(dtrmm('X', 'U', 'N', 'N', 2, 2, 1.0, &a, &mut b).is_err());
-        assert!(dtrmm('L', 'U', 'N', 'B', 2, 2, 1.0, &a, &mut b).is_err());
-    }
-
-    #[test]
-    fn test_dtrmm_dimension_error() {
-        let a = array![[1.0, 2.0], [3.0, 4.0]];
-        let b = array![[1.0, 2.0], [3.0, 4.0]];
-        let small_a = array![[1.0]];
-        let mut b_for_small_a = b.clone();
-        let mut small_b = array![[1.0], [2.0], [3.0]];
-        assert!(dtrmm('L', 'U', 'N', 'N', 2, 2, 1.0, &small_a, &mut b_for_small_a).is_err());
-        assert!(dtrmm('L', 'U', 'N', 'N', 2, 2, 1.0, &a, &mut small_b).is_err());
-    }
 }

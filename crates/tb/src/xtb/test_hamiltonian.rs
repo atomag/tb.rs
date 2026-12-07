@@ -183,28 +183,6 @@ fn fortran_reshape(nao: usize, data: &[Real]) -> Array2<Real> {
     matrix
 }
 
-fn make_h2() -> Structure {
-    Structure::new(
-        vec![Element::Hydrogen, Element::Hydrogen],
-        vec![
-            Point3::new(0.0, 0.0, -0.70252931147690),
-            Point3::new(0.0, 0.0, 0.70252931147690),
-        ],
-    )
-    .unwrap()
-}
-
-fn make_lih() -> Structure {
-    Structure::new(
-        vec![Element::Lithium, Element::Hydrogen],
-        vec![
-            Point3::new(0.0, 0.0, -1.50796743897235),
-            Point3::new(0.0, 0.0, 1.50796743897235),
-        ],
-    )
-    .unwrap()
-}
-
 fn make_s2() -> Structure {
     Structure::new(
         vec![Element::Sulfur, Element::Sulfur],
@@ -236,63 +214,15 @@ fn make_sih4() -> Structure {
     .unwrap()
 }
 
+/// tblite GFN2 H0 reference matrices: S2 covers d-d blocks and same-element
+/// scaling; SiH4 covers a non-collinear heteroatomic spd case.
 #[test]
-fn test_hamiltonian_h2() {
-    let nao = 2;
-    let hamiltonian = fortran_reshape(
-        nao,
-        &[
-            -3.91986875628795e-1,
-            -4.69784163992013e-1,
-            -4.69784163992013e-1,
-            -3.91986875628795e-1,
-        ],
-    );
-
-    let mol = make_h2();
-    test_hamiltonian_mol(&mol, &hamiltonian);
+fn test_hamiltonian_s2_and_sih4() {
+    check_hamiltonian_s2();
+    check_hamiltonian_sih4();
 }
 
-#[test]
-fn test_hamiltonian_lih() {
-    let nao = 5;
-    let hamiltonian = fortran_reshape(
-        nao,
-        &[
-            -1.85652592301171e-1,
-            0.00000000000000e+0,
-            0.00000000000000e+0,
-            0.00000000000000e+0,
-            -2.04060202125475e-1,
-            0.00000000000000e+0,
-            -7.93540995798542e-2,
-            0.00000000000000e+0,
-            0.00000000000000e+0,
-            0.00000000000000e+0,
-            0.00000000000000e+0,
-            0.00000000000000e+0,
-            -7.93540995798542e-2,
-            0.00000000000000e+0,
-            -2.64332069820779e-1,
-            0.00000000000000e+0,
-            0.00000000000000e+0,
-            0.00000000000000e+0,
-            -7.93540995798542e-2,
-            0.00000000000000e+0,
-            -2.04060202125475e-1,
-            0.00000000000000e+0,
-            -2.64332069820779e-1,
-            0.00000000000000e+0,
-            -3.91761150560104e-1,
-        ],
-    );
-
-    let mol = make_lih();
-    test_hamiltonian_mol(&mol, &hamiltonian);
-}
-
-#[test]
-fn test_hamiltonian_s2() {
+fn check_hamiltonian_s2() {
     let nao = 18;
     let hamiltonian = fortran_reshape(
         nao,
@@ -628,8 +558,7 @@ fn test_hamiltonian_s2() {
     test_hamiltonian_mol(&mol, &hamiltonian);
 }
 
-#[test]
-fn test_hamiltonian_sih4() {
+fn check_hamiltonian_sih4() {
     let nao = 13;
     let hamiltonian = fortran_reshape(
         nao,

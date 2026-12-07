@@ -336,170 +336,122 @@ fn fill_fermi_occupations(
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
+    use crate::electronic::get_occupation;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
     use ndarray::Array1;
 
+    /// One table over the occupation paths used by the SCF: closed/open shell
+    /// channels, zero and finite electronic temperature, fractional fillings,
+    /// degenerate frontiers and the selected-eigenvector helpers.
     #[test]
-    fn test_fermi_dirac_zero_temperature_step() {
-        assert!((fermi_dirac(-0.1, 0.0, 0.0) - 1.0).abs() < 1e-12);
-        assert!((fermi_dirac(0.1, 0.0, 0.0) - 0.0).abs() < 1e-12);
-        assert!((fermi_dirac(0.0, 0.0, 0.0) - 0.5).abs() < 1e-12);
-    }
+    fn fermi_occupations_cover_spin_temperature_and_fractional_filling() {
+        // Fermi-Dirac: zero-temperature step, finite-temperature midpoint, overflow guard.
+        for (energy, kt, expected) in [
+            (-0.1, 0.0, 1.0),
+            (0.1, 0.0, 0.0),
+            (0.0, 0.0, 0.5),
+            (0.0, 0.1, 0.5),
+            (1000.0, 0.01, 0.0),
+            (-1000.0, 0.01, 1.0),
+        ] {
+            assert!((fermi_dirac(energy, 0.0, kt) - expected).abs() < 1e-12);
+        }
 
-    #[test]
-    fn test_fermi_dirac_overflow_protection() {
-        assert_eq!(fermi_dirac(1000.0, 0.0, 0.01), 0.0);
-        assert_eq!(fermi_dirac(-1000.0, 0.0, 0.01), 1.0);
-    }
+        // Aufbau filling: zero electrons and tblite fractional HOMO rounding.
+        for (nel, expected_homo, expected_occ) in [
+            (0.0, 0, [0.0, 0.0, 0.0, 0.0]),
+            (1.2, 1, [1.0, 0.2, 0.0, 0.0]),
+            (1.8, 2, [1.0, 0.8, 0.0, 0.0]),
+        ] {
+            let (homo, occ) = get_aufbau_filling(nel, 4);
+            assert_eq!(homo, expected_homo, "nel={nel}");
+            for (actual, expected) in occ.iter().zip(expected_occ) {
+                assert!((actual - expected).abs() < 1e-12, "nel={nel}");
+            }
+        }
 
-    #[test]
-    fn test_get_aufbau_filling_zero_electrons() {
-        let (homo, occ) = get_aufbau_filling(0.0, 4);
-        assert_eq!(homo, 0);
-        assert!(occ.iter().all(|&x| x == 0.0));
-    }
+        // Closed- and open-shell channel split at zero temperature.
+        for (nuhf, nspin, alpha, beta) in [(0.0, 1, 5.0, 5.0), (2.0, 2, 6.0, 4.0)] {
+            let (nel, focc) = get_occupation(10, 10.0, nuhf, nspin);
+            assert_eq!(nel.len(), 2);
+            assert!((nel[0] - alpha).abs() < 1e-10 && (nel[1] - beta).abs() < 1e-10);
+            assert!((focc[0].sum() - alpha).abs() < 1e-10);
+            assert!((focc[1].sum() - beta).abs() < 1e-10);
+        }
 
-    #[test]
-    fn test_get_aufbau_filling_fractional_homo_rounding_matches_tblite() {
-        let (homo_low, occ_low) = get_aufbau_filling(1.2, 4);
-        assert_eq!(homo_low, 1);
-        assert!((occ_low[0] - 1.0).abs() < 1e-12);
-        assert!((occ_low[1] - 0.2).abs() < 1e-12);
-        assert!((occ_low[2] - 0.0).abs() < 1e-12);
-        assert!((occ_low[3] - 0.0).abs() < 1e-12);
-
-        let (homo_high, occ_high) = get_aufbau_filling(1.8, 4);
-        assert_eq!(homo_high, 2);
-        assert!((occ_high[0] - 1.0).abs() < 1e-12);
-        assert!((occ_high[1] - 0.8).abs() < 1e-12);
-        assert!((occ_high[2] - 0.0).abs() < 1e-12);
-        assert!((occ_high[3] - 0.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_get_fermi_filling_conserves_integer_target() {
+        // Finite temperature conserves the integer target, including a
+        // degenerate frontier, and ignores a mismatched output buffer.
         let energies = Array1::from(vec![-1.0, -0.5, -0.2, 0.1, 0.5, 1.0]);
         let (homo, occ, _) = get_fermi_filling(2.0, 0.01, &energies);
         assert_eq!(homo, 2);
-        let total: f64 = occ.iter().sum();
-        assert!((total - 2.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_get_fermi_filling_into_matches_allocating_wrapper() {
-        let energies = Array1::from(vec![-1.0, -0.5, -0.1, 0.2, 0.7]);
-        let (expected_homo, expected_occ, expected_fermi) = get_fermi_filling(2.5, 0.02, &energies);
-        let mut actual_occ = Array1::from_elem(energies.len(), -1.0);
-        let (actual_homo, actual_fermi) =
-            get_fermi_filling_into(2.5, 0.02, &energies, &mut actual_occ);
-
-        assert_eq!(actual_homo, expected_homo);
-        assert!((actual_fermi - expected_fermi).abs() < 1.0e-12);
-        assert_eq!(actual_occ, expected_occ);
-    }
-
-    #[test]
-    fn test_find_fermi_level_degenerate_frontier() {
-        let energies = Array1::from(vec![-1.0, -0.5, -0.5, -0.5, 0.0, 0.5]);
-        let fermi = find_fermi_level(&energies, 4, 0.01, None);
-        let total: f64 = energies.iter().map(|&e| fermi_dirac(e, fermi, 0.01)).sum();
+        assert!((occ.sum() - 2.0).abs() < 1e-10);
+        let degenerate = Array1::from(vec![-1.0, -0.5, -0.5, -0.5, 0.0, 0.5]);
+        let fermi = find_fermi_level(&degenerate, 4, 0.01, None);
+        let total: f64 = degenerate.iter().map(|&e| fermi_dirac(e, fermi, 0.01)).sum();
         assert!((total - 4.0).abs() < 1e-6);
-    }
+        let mut short = Array1::zeros(1);
+        assert!(find_fermi_level(&energies, 2, 0.01, Some(&mut short)).is_finite());
+        assert_eq!(short[0], 0.0);
 
-    #[test]
-    fn test_apply_fermi_occupation_keeps_zero_electron_spin_empty() {
-        let structure =
-            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.nuhf = 1.0;
-        wfn.initialize_occupation(1, 2);
-        wfn.emo[0] = Array1::from(vec![-0.5, 0.2]);
-        wfn.emo[1] = Array1::from(vec![-0.5, 0.2]);
+        // Selected-eigenvector helpers agree with the full filling.
+        let energies = Array1::from(vec![-1.0, -0.5, -0.1, 0.2, 0.7, 1.4]);
+        for index in 0..energies.len() {
+            let array = get_fermi_occupation_at(2.5, 0.02, &energies, index).unwrap();
+            let slice =
+                fermi_occupation_at_slice(2.5, 0.02, energies.as_slice().unwrap(), index).unwrap();
+            assert!((slice - array).abs() < 1.0e-14);
+        }
+        let mut occ = Array1::zeros(energies.len());
+        let _ = get_fermi_filling_into(2.0, 0.08, &energies, &mut occ);
+        let cutoff = 1.0e-4;
+        let expected = (2..=energies.len())
+            .find(|&count| count == energies.len() || occ[count - 1].abs() <= cutoff)
+            .unwrap();
+        let actual =
+            fermi_tail_selected_count(2.0, 0.08, energies.as_slice().unwrap(), 2, cutoff);
+        assert_eq!(actual, expected);
+        assert!(actual > 2);
 
-        apply_fermi_occupation(&mut wfn, 0.01);
-
-        assert!((wfn.focc[0].sum() - 1.0).abs() < 1e-8);
-        assert!(wfn.focc[0][0] > 0.999);
-        assert!(wfn.focc[1].iter().all(|&x| x.abs() < 1e-12));
-    }
-
-    #[test]
-    fn test_apply_fermi_occupation_rhf_writes_two_raw_channels() {
-        let structure = Structure::new(
+        // Wavefunction-level smearing: restricted He writes two equal raw
+        // channels, open-shell H keeps the empty beta channel empty, and zero
+        // temperature leaves the occupations untouched.
+        let he = Structure::new(
             vec![Element::from_symbol("He").unwrap()],
             vec![Point3::new(0.0, 0.0, 0.0)],
         )
         .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.initialize_occupation(2, 1);
-        wfn.emo[0] = Array1::from(vec![-0.5, 0.2]);
+        let h = Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        for (structure, nuhf, nel, nspin, kt) in [
+            (&he, 0.0, 2, 1, 0.01),
+            (&h, 1.0, 1, 2, 0.01),
+            (&h, 1.0, 1, 2, 0.0),
+        ] {
+            let basis = BasisSet::new_gfn2(structure).unwrap();
+            let mut wfn = ElectronicState::new(&basis, structure).unwrap();
+            wfn.nuhf = nuhf;
+            wfn.initialize_occupation(nel, nspin);
+            for emo in wfn.emo.iter_mut() {
+                *emo = Array1::from(vec![-0.5, 0.2]);
+            }
+            if kt == 0.0 {
+                wfn.focc[0] = Array1::from(vec![0.25, 0.75]);
+            }
+            let before = wfn.focc.clone();
 
-        apply_fermi_occupation(&mut wfn, 0.01);
+            apply_fermi_occupation(&mut wfn, kt);
 
-        assert_eq!(wfn.focc.len(), 2);
-        assert!((wfn.focc[0].sum() - 1.0).abs() < 1e-8);
-        assert!((wfn.focc[1].sum() - 1.0).abs() < 1e-8);
-        assert_eq!(wfn.focc[0], wfn.focc[1]);
-    }
-
-    #[test]
-    fn test_apply_fermi_occupation_zero_temperature_is_noop() {
-        let structure =
-            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.focc[0] = Array1::from(vec![0.25, 0.75]);
-        let before = wfn.focc[0].clone();
-
-        apply_fermi_occupation(&mut wfn, 0.0);
-
-        assert_eq!(wfn.focc[0], before);
-    }
-
-    #[test]
-    fn test_find_fermi_level_ignores_mismatched_occ_buffer() {
-        let energies = Array1::from(vec![-1.0, -0.5, 0.1]);
-        let mut occ = Array1::zeros(1);
-        let fermi = find_fermi_level(&energies, 2, 0.01, Some(&mut occ));
-        assert!(fermi.is_finite());
-        assert_eq!(occ[0], 0.0);
-    }
-
-    #[test]
-    fn test_fermi_occupation_at_slice_matches_array_helper() {
-        let energies = Array1::from(vec![-1.0, -0.5, -0.1, 0.2, 0.7]);
-
-        for index in 0..energies.len() {
-            let expected = get_fermi_occupation_at(2.5, 0.02, &energies, index).unwrap();
-            let actual =
-                fermi_occupation_at_slice(2.5, 0.02, energies.as_slice().unwrap(), index).unwrap();
-            assert!((actual - expected).abs() < 1.0e-14);
+            if kt == 0.0 {
+                assert_eq!(wfn.focc, before);
+            } else if nspin == 1 {
+                assert_eq!(wfn.focc.len(), 2);
+                assert!((wfn.focc[0].sum() - 1.0).abs() < 1e-8);
+                assert_eq!(wfn.focc[0], wfn.focc[1]);
+            } else {
+                assert!((wfn.focc[0].sum() - 1.0).abs() < 1e-8);
+                assert!(wfn.focc[0][0] > 0.999);
+                assert!(wfn.focc[1].iter().all(|&x| x.abs() < 1e-12));
+            }
         }
-    }
-
-    #[test]
-    fn test_fermi_tail_selected_count_matches_full_boundary_scan() {
-        let energies = Array1::from(vec![-1.0, -0.5, -0.1, 0.2, 0.7, 1.4]);
-        let mut occ = Array1::zeros(energies.len());
-        let _ = get_fermi_filling_into(2.0, 0.08, &energies, &mut occ);
-        let cutoff = 1.0e-4;
-        let initial_count = 2usize;
-        let expected = (initial_count..=energies.len())
-            .find(|&count| count == energies.len() || occ[count - 1].abs() <= cutoff)
-            .unwrap();
-
-        let actual = fermi_tail_selected_count(
-            2.0,
-            0.08,
-            energies.as_slice().unwrap(),
-            initial_count,
-            cutoff,
-        );
-
-        assert_eq!(actual, expected);
-        assert!(actual > initial_count);
     }
 }

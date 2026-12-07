@@ -458,115 +458,116 @@ mod density_energy_difference_tests {
     }
 
     #[test]
-    fn density_energy_acceptance_uses_interval_and_identical_monitor_reduction() {
-        let settings = input();
-        let estimate = DensityEnergyDifference {
-            delta: -1e-15,
-            uncertainty: 1e-18,
-            status: DensityEnergyDifferenceStatus::Resolved,
-            evaluations: 17,
-        };
-        let accepted = trah_step_acceptance_with_difference(settings, Some(estimate));
-        assert!(accepted.accept);
-        assert_eq!(accepted.actual_reduction, -estimate.delta);
-        let mut info = ScfInfo::new(2);
-        record_trah_step_monitor(&mut info, 1, 0, settings, accepted);
-        record_trah_step_monitor(&mut info, 1, 1, settings, accepted);
-        assert_eq!(info.trah_step_history.len(), 2);
-        for record in &info.trah_step_history {
-            assert_eq!(record.actual_reduction, -estimate.delta);
-            assert_eq!(record.ratio, accepted.ratio);
-        }
-        let ambiguous = DensityEnergyDifference {
-            delta: -TRAH_ACCEPT_MIN_RATIO * 1e-15,
-            uncertainty: 1e-18,
-            ..estimate
-        };
-        assert!(!trah_step_acceptance_with_difference(settings, Some(ambiguous)).accept);
-        for status in [
-            DensityEnergyDifferenceStatus::Unsupported,
-            DensityEnergyDifferenceStatus::Failed,
-            DensityEnergyDifferenceStatus::Unresolved,
-        ] {
+    fn density_energy_acceptance_interval_risk_and_model_quality() {
+        // A resolved interval is accepted and recorded identically in the monitor;
+        // ambiguous, unresolved or uphill differences are rejected.
+        {
+            let settings = input();
+            let estimate = DensityEnergyDifference {
+                delta: -1e-15,
+                uncertainty: 1e-18,
+                status: DensityEnergyDifferenceStatus::Resolved,
+                evaluations: 17,
+            };
+            let accepted = trah_step_acceptance_with_difference(settings, Some(estimate));
+            assert!(accepted.accept);
+            assert_eq!(accepted.actual_reduction, -estimate.delta);
+            let mut info = ScfInfo::new(2);
+            record_trah_step_monitor(&mut info, 1, 0, settings, accepted);
+            record_trah_step_monitor(&mut info, 1, 1, settings, accepted);
+            assert_eq!(info.trah_step_history.len(), 2);
+            for record in &info.trah_step_history {
+                assert_eq!(record.actual_reduction, -estimate.delta);
+                assert_eq!(record.ratio, accepted.ratio);
+            }
+            let ambiguous = DensityEnergyDifference {
+                delta: -TRAH_ACCEPT_MIN_RATIO * 1e-15,
+                uncertainty: 1e-18,
+                ..estimate
+            };
+            assert!(!trah_step_acceptance_with_difference(settings, Some(ambiguous)).accept);
+            for status in [
+                DensityEnergyDifferenceStatus::Unsupported,
+                DensityEnergyDifferenceStatus::Failed,
+                DensityEnergyDifferenceStatus::Unresolved,
+            ] {
+                assert!(
+                    !trah_step_acceptance_with_difference(
+                        settings,
+                        Some(DensityEnergyDifference { status, ..estimate })
+                    )
+                    .accept
+                );
+            }
             assert!(
                 !trah_step_acceptance_with_difference(
                     settings,
-                    Some(DensityEnergyDifference { status, ..estimate })
+                    Some(DensityEnergyDifference {
+                        delta: 1e-15,
+                        ..estimate
+                    })
                 )
                 .accept
             );
         }
-        assert!(
-            !trah_step_acceptance_with_difference(
+        // Tiny differences of either sign are at risk; large steps keep the direct ratio.
+        {
+            for delta in [-1e-14, 1e-14] {
+                assert!(trah_energy_difference_at_risk(TrahStepAcceptanceInput {
+                    trial_energy: -34.0 + delta,
+                    ..input()
+                }));
+            }
+            let large = TrahStepAcceptanceInput {
+                trial_energy: -34.001,
+                predicted_reduction: 0.001,
+                ..input()
+            };
+            assert!(!trah_energy_difference_at_risk(large));
+            let direct = trah_step_acceptance(large);
+            let wrapped = trah_step_acceptance_with_difference(large, None);
+            assert_eq!(direct.actual_reduction, wrapped.actual_reduction);
+            assert_eq!(direct.ratio, wrapped.ratio);
+            assert_eq!(direct.accept, wrapped.accept);
+            assert!(direct.accept);
+            assert_eq!(direct.next_trust_radius, large.trust_radius);
+            let overflow = trah_step_acceptance(TrahStepAcceptanceInput {
+                previous_energy: 1.0,
+                trial_energy: 0.0,
+                predicted_reduction: f64::MIN_POSITIVE * f64::EPSILON,
+                trust_radius_hit: true,
+                ..input()
+            });
+            assert!(overflow.accept && overflow.ratio == f64::INFINITY);
+            assert!(overflow.next_trust_radius > input().trust_radius);
+        }
+        // Model-quality ambiguity shrinks or holds the radius instead of rejecting.
+        {
+            let settings = TrahStepAcceptanceInput {
+                predicted_reduction: 1.0,
+                trust_radius_hit: true,
+                ..input()
+            };
+            let estimate = DensityEnergyDifference {
+                delta: -TRAH_POOR_MODEL_RATIO,
+                uncertainty: 0.01,
+                status: DensityEnergyDifferenceStatus::Resolved,
+                evaluations: 17,
+            };
+            let poor = trah_step_acceptance_with_difference(settings, Some(estimate));
+            assert!(poor.accept);
+            assert!(poor.next_trust_radius < settings.trust_radius);
+            let good = trah_step_acceptance_with_difference(
                 settings,
                 Some(DensityEnergyDifference {
-                    delta: 1e-15,
+                    delta: -TRAH_GOOD_MODEL_RATIO,
                     ..estimate
-                })
-            )
-            .accept
-        );
-    }
-
-    #[test]
-    fn density_energy_risk_detects_both_signs_and_preserves_large_direct_step() {
-        for delta in [-1e-14, 1e-14] {
-            assert!(trah_energy_difference_at_risk(TrahStepAcceptanceInput {
-                trial_energy: -34.0 + delta,
-                ..input()
-            }));
+                }),
+            );
+            assert!(good.accept);
+            assert_eq!(good.next_trust_radius, settings.trust_radius);
+            // Model-quality ambiguity is conservative radius control, not automatic rejection.
+            // Acceptance ambiguity remains rejected by the lower-bound acceptance threshold.
         }
-        let large = TrahStepAcceptanceInput {
-            trial_energy: -34.001,
-            predicted_reduction: 0.001,
-            ..input()
-        };
-        assert!(!trah_energy_difference_at_risk(large));
-        let direct = trah_step_acceptance(large);
-        let wrapped = trah_step_acceptance_with_difference(large, None);
-        assert_eq!(direct.actual_reduction, wrapped.actual_reduction);
-        assert_eq!(direct.ratio, wrapped.ratio);
-        assert_eq!(direct.accept, wrapped.accept);
-        assert!(direct.accept);
-        assert_eq!(direct.next_trust_radius, large.trust_radius);
-        assert!(!NoScfMethodHooks.supports_density_energy_difference());
-        let overflow = trah_step_acceptance(TrahStepAcceptanceInput {
-            previous_energy: 1.0,
-            trial_energy: 0.0,
-            predicted_reduction: f64::MIN_POSITIVE * f64::EPSILON,
-            trust_radius_hit: true,
-            ..input()
-        });
-        assert!(overflow.accept && overflow.ratio == f64::INFINITY);
-        assert!(overflow.next_trust_radius > input().trust_radius);
-    }
-
-    #[test]
-    fn empirical_model_quality_straddles_shrink_or_do_not_grow() {
-        let settings = TrahStepAcceptanceInput {
-            predicted_reduction: 1.0,
-            trust_radius_hit: true,
-            ..input()
-        };
-        let estimate = DensityEnergyDifference {
-            delta: -TRAH_POOR_MODEL_RATIO,
-            uncertainty: 0.01,
-            status: DensityEnergyDifferenceStatus::Resolved,
-            evaluations: 17,
-        };
-        let poor = trah_step_acceptance_with_difference(settings, Some(estimate));
-        assert!(poor.accept);
-        assert!(poor.next_trust_radius < settings.trust_radius);
-        let good = trah_step_acceptance_with_difference(
-            settings,
-            Some(DensityEnergyDifference {
-                delta: -TRAH_GOOD_MODEL_RATIO,
-                ..estimate
-            }),
-        );
-        assert!(good.accept);
-        assert_eq!(good.next_trust_radius, settings.trust_radius);
-        // Model-quality ambiguity is conservative radius control, not automatic rejection.
-        // Acceptance ambiguity remains rejected by the lower-bound acceptance threshold.
     }
 }

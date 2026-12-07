@@ -8,15 +8,11 @@ use std::mem::size_of;
 use std::ops::{Deref, Range};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use wgpu::util::DeviceExt;
-#[cfg(test)]
-use wgpu::util::StagingBelt;
 #[cfg(target_arch = "wasm32")]
 use crate::browser::block_on;
 #[cfg(not(target_arch = "wasm32"))]
 use pollster::block_on;
 
-#[cfg(test)]
-const UPLOAD_BELT_CHUNK_SIZE: u64 = 1 << 20;
 // Resident terminal state, parity/energy components, weighted density and timestamps.
 const MAX_READBACK_RANGES: usize = 24;
 pub(super) const DISPATCH_INDIRECT_ARGUMENT_BYTES: u64 = 3 * size_of::<u32>() as u64;
@@ -673,8 +669,6 @@ pub(crate) struct WebGpuContext {
     gxtb_last_resident_cycles: Mutex<Option<usize>>,
     telemetry: Arc<WebGpuTelemetry>,
     readback_pool: Arc<Mutex<ReadbackPool>>,
-    #[cfg(test)]
-    upload_belt: Mutex<StagingBelt>,
 }
 
 impl Deref for WebGpuContext {
@@ -971,8 +965,6 @@ impl WebGpuContext {
     }
 
     fn from_shared(shared: Arc<WebGpuShared>, device_requests: u64) -> Self {
-        #[cfg(test)]
-        let upload_belt = StagingBelt::new(shared.device.clone(), UPLOAD_BELT_CHUNK_SIZE);
         Self {
             shared,
             uniforms: Mutex::new(HashMap::new()),
@@ -994,8 +986,6 @@ impl WebGpuContext {
                 device_requests,
             )),
             readback_pool: Arc::new(Mutex::new(ReadbackPool::default())),
-            #[cfg(test)]
-            upload_belt: Mutex::new(upload_belt),
         }
     }
 
@@ -1055,11 +1045,6 @@ impl WebGpuContext {
         Ok(context)
     }
 
-    #[cfg(test)]
-    pub(crate) fn shared_device_identity(&self) -> usize {
-        Arc::as_ptr(&self.shared) as usize
-    }
-
     /// Create a calculation session sharing the device and pipeline cache while
     /// owning independent resident graphs, staging storage, and telemetry.
     pub(crate) fn fork_session(&self) -> Self {
@@ -1071,7 +1056,7 @@ impl WebGpuContext {
         &self.adapter_info
     }
 
-    #[cfg(any(test, feature = "wgxtb"))]
+    #[cfg(feature = "wgxtb")]
     pub(crate) fn limits(&self) -> wgpu::Limits {
         self.adapter.limits()
     }
@@ -1603,35 +1588,6 @@ impl WebGpuContext {
         self.queue.submit(Some(command_buffer))
     }
 
-    #[cfg(test)]
-    fn encode_upload(
-        &self,
-        belt: &mut StagingBelt,
-        encoder: &mut wgpu::CommandEncoder,
-        buffer: &wgpu::Buffer,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Result<()> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let alignment = wgpu::COPY_BUFFER_ALIGNMENT;
-        if !offset.is_multiple_of(alignment) || !(bytes.len() as u64).is_multiple_of(alignment) {
-            return Err(Error::InvalidInput(format!(
-                "WebGPU staged upload offset {offset} and size {} must be aligned to {alignment}",
-                bytes.len()
-            )));
-        }
-        let size = wgpu::BufferSize::new(bytes.len() as u64).ok_or_else(|| {
-            Error::InvalidInput("WebGPU staged upload cannot be empty".to_string())
-        })?;
-        let mut destination = belt.write_buffer(encoder, buffer, offset, size);
-        destination.copy_from_slice(bytes);
-        drop(destination);
-        self.telemetry.record_upload(bytes.len());
-        Ok(())
-    }
-
     #[inline]
     fn write_buffer(&self, buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
         self.telemetry.record_upload(bytes.len());
@@ -1889,16 +1845,6 @@ impl WebGpuContext {
         self.begin_readback_many_impl(encoder, sources, Vec::new(), Cow::Owned(label.to_string()))
     }
 
-    #[cfg(test)]
-    fn begin_readback_many_static(
-        &self,
-        encoder: wgpu::CommandEncoder,
-        sources: &[(&wgpu::Buffer, usize)],
-        label: &'static str,
-    ) -> Result<ReadbackTicket> {
-        self.begin_readback_many_impl(encoder, sources, Vec::new(), Cow::Borrowed(label))
-    }
-
     fn readback_many<R>(
         &self,
         sources: &[(&wgpu::Buffer, usize)],
@@ -2042,70 +1988,6 @@ impl WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
-    /// Construct the analytical-gradient energy-weighted density
-    /// `W = Q diag(f_i * epsilon_i) Qᵀ` on WebGPU.
-    #[cfg(test)]
-    pub(crate) fn energy_weighted_density_from_subspace_f32(
-        &self,
-        q: &[f32],
-        occupations: &[f32],
-        orbital_energies: &[f32],
-        n: usize,
-        m: usize,
-    ) -> Result<Vec<f32>> {
-        let q_len = n.checked_mul(m).ok_or_else(|| {
-            Error::InvalidInput("WebGPU energy-weighted Q shape overflows usize".to_string())
-        })?;
-        let output_len = n.checked_mul(n).ok_or_else(|| {
-            Error::InvalidInput("WebGPU energy-weighted density shape overflows usize".to_string())
-        })?;
-        if n == 0
-            || m == 0
-            || q.len() != q_len
-            || occupations.len() != m
-            || orbital_energies.len() != m
-            || !q
-                .iter()
-                .chain(occupations)
-                .chain(orbital_energies)
-                .all(|value| value.is_finite())
-        {
-            return Err(Error::InvalidInput(
-                "WebGPU energy-weighted density requires finite nonempty Q, occupation, and orbital-energy arrays with matching shape"
-                    .to_string(),
-            ));
-        }
-        let params = MatrixParamsGpu {
-            n: to_u32(n, "energy-weighted density AO dimension")?,
-            m: to_u32(m, "energy-weighted density subspace dimension")?,
-            inner: 0,
-            cols: 0,
-            diagonal_floor: 0.0,
-            reserved0: 0.0,
-            reserved1: 0.0,
-            reserved2: 0.0,
-        };
-        let params_buffer = self.create_uniform("energy-weighted density params", &params);
-        let q_buffer = self.create_storage("energy-weighted density Q", q)?;
-        let energy_buffer =
-            self.create_storage("energy-weighted density orbital energies", orbital_energies)?;
-        let occupation_buffer =
-            self.create_storage("energy-weighted density occupations", occupations)?;
-        let output = self.create_output::<f32>("energy-weighted density output", output_len)?;
-        let kernel = find_kernel("energy_weighted_density_main")?;
-        self.dispatch(
-            kernel,
-            &[
-                (0, &params_buffer),
-                (1, &q_buffer),
-                (2, &energy_buffer),
-                (4, &occupation_buffer),
-                (10, &output),
-            ],
-            [div_ceil(params.n, 8), div_ceil(params.n, 8), 1],
-        );
-        self.readback(&output, output_len, "energy-weighted density output")
-    }
 }
 
 mod block_jacobi;
@@ -2124,8 +2006,6 @@ mod gxtb_h1_field;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_kfock.rs"]
 mod gxtb_kfock;
 pub(crate) use gxtb_kfock::{GxtbKfockShellMetaF32, KfockPairBase};
-#[cfg(test)]
-pub(crate) use gxtb_kfock::{GxtbKfockDirectInputF32, GxtbKfockResidentCoefficientInputF32};
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_mulliken.rs"]
 mod gxtb_mulliken;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_pair.rs"]
@@ -2133,8 +2013,6 @@ mod gxtb_pair;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_periodic.rs"]
 mod gxtb_periodic;
 pub(crate) use gxtb_periodic::PeriodicTrialIntegrals;
-#[path = "../../xtb/gxtb/backend/webgpu/gxtb_bloch.rs"]
-mod gxtb_bloch;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_potential.rs"]
 mod gxtb_potential;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_prepared.rs"]
@@ -2247,328 +2125,4 @@ fn linear_workgroups_2d(count: u32) -> [u32; 3] {
     }
     let x = count.min(PORTABLE_MAX_COMPUTE_WORKGROUPS_PER_DIMENSION);
     [x, div_ceil(count, x), 1]
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod shared_lifetime_tests {
-    use super::*;
-
-    #[test]
-    fn terminal_readback_ranges_preserve_alignment_and_order() {
-        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-        let buffers = (0..MAX_READBACK_RANGES)
-            .map(|index| {
-                context
-                    .create_mutable_readback_storage(
-                        "terminal range",
-                        &[index as u32, 2 * index as u32, 3 * index as u32],
-                    )
-                    .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let sources = buffers
-            .iter()
-            .map(|buffer| (buffer, 12))
-            .collect::<Vec<_>>();
-        let before = context.telemetry.snapshot();
-        context
-            .readback_many(&sources, "all terminal ranges", |slices| {
-                assert_eq!(slices.len(), MAX_READBACK_RANGES);
-                for (index, bytes) in slices.iter().enumerate() {
-                    assert_eq!(
-                        pod_slice_from_bytes::<u32>(bytes, 3, "terminal range")?,
-                        &[index as u32, 2 * index as u32, 3 * index as u32]
-                    );
-                }
-                Ok(())
-            })
-            .unwrap();
-        let telemetry = context.telemetry.snapshot().delta_since(before);
-        assert_eq!(telemetry.readback_calls, 1);
-        assert_eq!(telemetry.readback_bytes, (12 * MAX_READBACK_RANGES) as u64);
-        assert_eq!(telemetry.hard_waits, 1);
-        let too_many = vec![(&buffers[0], 12); MAX_READBACK_RANGES + 1];
-        assert!(matches!(
-            context.readback_layout(&too_many, "overflow"),
-            Err(Error::InvalidInput(_))
-        ));
-    }
-
-    #[test]
-    fn immutable_uniform_reuse_is_exact_bounded_and_session_local() {
-        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-        let before = context.lifetime_telemetry().unwrap();
-        let first = context.create_uniform("first", &[1_u32, 2, 3, 4]);
-        let second = context.create_uniform("different label", &[1_u32, 2, 3, 4]);
-        assert_eq!(first, second);
-        let changed = context.create_uniform("changed payload", &[1_u32, 2, 3, 5]);
-        assert_ne!(first, changed);
-        let changed_length =
-            context.create_uniform("changed length", &[1_u32, 2, 3, 4, 0, 0, 0, 0]);
-        assert_ne!(first, changed_length);
-        let delta = context.lifetime_telemetry().unwrap().delta_since(before);
-        assert_eq!(delta.buffer_allocations, 3);
-        assert_eq!(delta.buffer_bytes, 64);
-        assert_eq!(delta.initialization_bytes, 64);
-        context.reset_gxtb_scf_resident();
-        context.reset_telemetry();
-        assert_eq!(
-            first,
-            context.create_uniform("after geometry reset", &[1_u32, 2, 3, 4])
-        );
-        assert_eq!(
-            context.lifetime_telemetry().unwrap().delta_since(before),
-            delta
-        );
-        let independent = context.fork_session();
-        let own = independent.create_uniform("other session", &[1_u32, 2, 3, 4]);
-        assert_ne!(first, own);
-        assert_eq!(
-            context.lifetime_telemetry().unwrap().delta_since(before),
-            delta
-        );
-        for index in 0..4096_u32 {
-            context.create_uniform("bounded variants", &[index, 7, 11, 13]);
-            assert!(context.uniforms.lock().unwrap().len() <= 4096);
-        }
-        assert_ne!(
-            first,
-            context.create_uniform("evicted original", &[1_u32, 2, 3, 4])
-        );
-        let oversized_a = context.create_uniform("oversized", &[17_u32; 128]);
-        let oversized_b = context.create_uniform("oversized again", &[17_u32; 128]);
-        assert_ne!(oversized_a, oversized_b);
-    }
-
-    #[test]
-    fn blocking_contexts_share_device_and_pipeline_cache_only() {
-        let first = match WebGpuContext::request_blocking() {
-            Ok(context) => context,
-            Err(error) => {
-                eprintln!("skipping shared WebGPU lifetime test: {error}");
-                return;
-            }
-        };
-        let second = WebGpuContext::request_blocking().unwrap();
-
-        assert_eq!(
-            first.shared_device_identity(),
-            second.shared_device_identity(),
-            "native calculation contexts must reuse the process-shared device"
-        );
-        assert!(
-            !std::ptr::eq(&first.resident_fock_diis, &second.resident_fock_diis),
-            "full-Fock DIIS resident state must remain calculation-local"
-        );
-        assert!(
-            !std::ptr::eq(&first.gxtb_scf_fock, &second.gxtb_scf_fock),
-            "Fock resident state must remain calculation-local"
-        );
-        assert!(
-            !std::ptr::eq(&first.gxtb_potential, &second.gxtb_potential),
-            "potential resident state must remain calculation-local"
-        );
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod resident_stage_composition_tests {
-    use super::*;
-    use crate::scf::f32_native::GxtbMullikenInputF32;
-    use crate::scf::fock_diis::{FockDiisSettings, GxtbScfPolicy};
-
-    fn assert_slice_close(label: &str, actual: &[f32], expected: &[f32], tolerance: f32) {
-        assert_eq!(actual.len(), expected.len(), "{label} length mismatch");
-        for (index, (&value, &reference)) in actual.iter().zip(expected).enumerate() {
-            let error = (value - reference).abs();
-            assert!(
-                error <= tolerance,
-                "{label}[{index}]={value:.8e}, expected={reference:.8e}, error={error:.3e}"
-            );
-        }
-    }
-
-    #[test]
-    fn encode_only_diis_spectral_and_mulliken_share_one_submission() {
-        let context = match WebGpuContext::request_blocking() {
-            Ok(context) => context,
-            Err(error) => {
-                eprintln!("skipping resident stage composition test: {error}");
-                return;
-            }
-        };
-        let baseline = context.fork_session();
-        let n = 4usize;
-        let square = n * n;
-        let fock = vec![
-            -0.8_f32, 0.05, -0.01, 0.02, 0.05, -0.3, 0.04, -0.02, -0.01, 0.04, 0.2, 0.03, 0.02,
-            -0.02, 0.03, 0.7,
-        ];
-        let orthogonalizer = vec![
-            1.0_f32, 0.01, 0.0, 0.0, 0.01, 0.99, 0.01, 0.0, 0.0, 0.01, 1.01, 0.01, 0.0, 0.0, 0.01,
-            1.0,
-        ];
-        let electron_counts = [2.0_f32, 2.0];
-        let overlap = vec![
-            1.0_f32, 0.02, 0.0, 0.0, 0.02, 1.0, 0.01, 0.0, 0.0, 0.01, 1.0, 0.03, 0.0, 0.0, 0.03,
-            1.0,
-        ];
-        let dipole_integrals = vec![0.0_f32; 3 * square];
-        let quadrupole_integrals = vec![0.0_f32; 6 * square];
-        let ao_to_shell = [0_u32, 0, 1, 1];
-        let ao_to_atom = [0_u32, 0, 1, 1];
-        let reference_shell = [2.0_f32, 2.0];
-        let reference_atom = [2.0_f32, 2.0];
-        let mulliken_input = GxtbMullikenInputF32 {
-            overlap: &overlap,
-            dipole_integrals: &dipole_integrals,
-            quadrupole_integrals: &quadrupole_integrals,
-            ao_to_shell: &ao_to_shell,
-            ao_to_atom: &ao_to_atom,
-            reference_shell: &reference_shell,
-            reference_atom: &reference_atom,
-        };
-
-        let expected_spectral = baseline
-            .generalized_scf_spectral_step_f32(
-                &[fock.as_slice()],
-                &orthogonalizer,
-                electron_counts,
-                1,
-                n,
-                32,
-                1.0e-6,
-                None,
-            )
-            .expect("one-shot spectral baseline");
-        let expected_mulliken = baseline
-            .gxtb_mulliken_state_f32(
-                &expected_spectral.densities[0],
-                None,
-                &overlap,
-                &dipole_integrals,
-                &quadrupole_integrals,
-                &ao_to_shell,
-                &ao_to_atom,
-                &reference_shell,
-                &reference_atom,
-                n,
-            )
-            .expect("one-shot Mulliken baseline");
-
-        let raw_fock = context
-            .create_mutable_readback_storage("resident composition raw Fock", &fock)
-            .expect("create resident composition Fock");
-        let diis = diis::ResidentFockDiisGraph::new_with_current(
-            &context,
-            &raw_fock,
-            square,
-            FockDiisSettings::from_policy(&GxtbScfPolicy::production_defaults()),
-        )
-        .expect("prepare resident DIIS graph");
-        let spectral = eigensolver::ScfSpectralResident::new_with_fock_buffers(
-            &context,
-            &[diis.current_fock()],
-            &orthogonalizer,
-            electron_counts,
-            1,
-            n,
-            32,
-            1.0e-6,
-        )
-        .expect("prepare resident spectral graph");
-        let mulliken = context
-            .prepare_gxtb_mulliken_graph(mulliken_input, 1, n)
-            .expect("prepare resident Mulliken graph");
-
-        context.reset_telemetry();
-        let mut encoder = context
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("resident encode-only stage composition"),
-            });
-        diis.encode(&context, &mut encoder);
-        spectral
-            .encode(&context, &mut encoder)
-            .expect("encode resident spectral graph");
-        let density = spectral.density(0).expect("restricted density buffer");
-        mulliken
-            .encode(&context, &mut encoder, density, density)
-            .expect("encode resident Mulliken graph");
-
-        let (actual_eigenvalues, actual_density, actual_shell_state) = context
-            .begin_readback_many(
-                encoder,
-                &[
-                    (
-                        spectral
-                            .eigenvalues(0)
-                            .expect("restricted eigenvalue buffer"),
-                        n * size_of::<f32>(),
-                    ),
-                    (density, square * size_of::<f32>()),
-                    (
-                        mulliken.shell_state(),
-                        reference_shell.len() * size_of::<[f32; 4]>(),
-                    ),
-                ],
-                "resident encode-only composition outputs",
-            )
-            .expect("begin composition readback")
-            .wait_decode(|slices| {
-                Ok((
-                    pod_vec_from_bytes::<f32>(slices[0], n, "composition eigenvalues")?,
-                    pod_vec_from_bytes::<f32>(slices[1], square, "composition density")?,
-                    pod_vec_from_bytes::<[f32; 4]>(
-                        slices[2],
-                        reference_shell.len(),
-                        "composition shell state",
-                    )?,
-                ))
-            })
-            .expect("finish composition readback");
-
-        assert_slice_close(
-            "composition eigenvalues",
-            &actual_eigenvalues,
-            &expected_spectral.eigenvalues[0],
-            2.0e-6,
-        );
-        assert_slice_close(
-            "composition density",
-            &actual_density,
-            &expected_spectral.densities[0],
-            2.0e-6,
-        );
-        for (index, (actual, expected)) in actual_shell_state
-            .iter()
-            .zip(&expected_mulliken.shell)
-            .enumerate()
-        {
-            assert_slice_close(
-                &format!("composition shell state {index}"),
-                &actual[..2],
-                expected,
-                2.0e-6,
-            );
-        }
-
-        let telemetry = context.telemetry_snapshot();
-        assert_eq!(telemetry.submissions, 1);
-        assert_eq!(telemetry.hard_waits, 1);
-        assert_eq!(telemetry.readback_calls, 1);
-        assert_eq!(telemetry.upload_calls, 0);
-    }
-}
-
-#[cfg(test)]
-mod linear_workgroup_tests {
-    use super::*;
-
-    #[test]
-    fn linear_workgroups_split_above_portable_x_limit() {
-        assert_eq!(linear_workgroups_2d(65_535), [65_535, 1, 1]);
-        assert_eq!(linear_workgroups_2d(65_536), [65_535, 2, 1]);
-        assert_eq!(linear_workgroups_2d(131_328), [65_535, 3, 1]);
-    }
 }

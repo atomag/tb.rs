@@ -212,111 +212,99 @@ mod tests {
     use ndarray::array;
 
     #[test]
-    fn kdiis_coefficients_minimize_orthogonal_gradient_errors() {
-        let mut history = KdiisHistory::new(
-            2,
-            KdiisSettings {
-                max_vectors: 4,
-                ..KdiisSettings::default()
-            },
-        );
-        history
-            .push_candidate(array![10.0, 0.0], array![1.0, 0.0])
-            .unwrap();
-        history
-            .push_candidate(array![0.0, 20.0], array![0.0, 1.0])
-            .unwrap();
-
-        let coeffs = history.solve_coefficients().unwrap();
-        let candidate = history.extrapolate_candidate().unwrap();
-
-        assert_eq!(history.len(), 2);
-        assert!((coeffs[0] - 0.5).abs() < 1.0e-14);
-        assert!((coeffs[1] - 0.5).abs() < 1.0e-14);
-        assert_eq!(candidate, array![5.0, 10.0]);
-    }
-
-    #[test]
-    fn kdiis_history_keeps_only_newest_vectors() {
-        let mut history = KdiisHistory::new(
-            2,
-            KdiisSettings {
-                max_vectors: 2,
-                ..KdiisSettings::default()
-            },
-        );
-        history
-            .push_candidate(array![100.0, 100.0], array![-1.0, -1.0])
-            .unwrap();
-        history
-            .push_candidate(array![4.0, 0.0], array![1.0, 0.0])
-            .unwrap();
-        history
-            .push_candidate(array![0.0, 6.0], array![0.0, 1.0])
-            .unwrap();
-
-        let candidate = history.extrapolate_candidate().unwrap();
-
-        assert_eq!(history.len(), 2);
-        assert_eq!(candidate, array![2.0, 3.0]);
-    }
-
-    #[test]
-    fn kdiis_rejects_wrong_candidate_dimension() {
-        let mut history = KdiisHistory::new(2, KdiisSettings::default());
-
-        let error = history
-            .push_candidate(array![1.0, 2.0, 3.0], array![0.0, 0.0])
-            .unwrap_err()
-            .to_string();
-
-        assert!(error.contains("candidate dimension"));
-    }
-
-    #[test]
-    fn kdiis_controller_uses_perturbative_step_before_history_is_ready() {
-        use crate::scf::orbital_rotation::OrbitalRotationProblem;
-        use ndarray::Array2;
-
-        let fock = array![[0.0, 0.2], [0.2, 1.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 1.0]];
-        let occupations = vec![array![2.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+    fn kdiis_history_extrapolates_minimal_error_combination_of_newest_vectors() {
+        {
+            let mut history = KdiisHistory::new(
+                2,
+                KdiisSettings {
+                    max_vectors: 4,
+                    ..KdiisSettings::default()
+                },
+            );
+            history
+                .push_candidate(array![10.0, 0.0], array![1.0, 0.0])
                 .unwrap();
-        let mut controller = KdiisOrbitalController::new(ScfKdiisSettings {
-            enabled: true,
-            max_rotation_norm: 1.0,
-            ..ScfKdiisSettings::default()
-        });
+            history
+                .push_candidate(array![0.0, 20.0], array![0.0, 1.0])
+                .unwrap();
 
-        let step = controller.proposed_step(&problem).unwrap().unwrap();
+            let coeffs = history.solve_coefficients().unwrap();
+            let candidate = history.extrapolate_candidate().unwrap();
 
-        assert_eq!(step.len(), 1);
-        assert!((step[0] + 0.2).abs() < 1.0e-14);
+            assert_eq!(history.len(), 2);
+            assert!((coeffs[0] - 0.5).abs() < 1.0e-14);
+            assert!((coeffs[1] - 0.5).abs() < 1.0e-14);
+            assert_eq!(candidate, array![5.0, 10.0]);
+        }
+        {
+            let mut history = KdiisHistory::new(
+                2,
+                KdiisSettings {
+                    max_vectors: 2,
+                    ..KdiisSettings::default()
+                },
+            );
+            history
+                .push_candidate(array![100.0, 100.0], array![-1.0, -1.0])
+                .unwrap();
+            history
+                .push_candidate(array![4.0, 0.0], array![1.0, 0.0])
+                .unwrap();
+            history
+                .push_candidate(array![0.0, 6.0], array![0.0, 1.0])
+                .unwrap();
+
+            let candidate = history.extrapolate_candidate().unwrap();
+
+            assert_eq!(history.len(), 2);
+            assert_eq!(candidate, array![2.0, 3.0]);
+        }
     }
 
     #[test]
-    fn kdiis_controller_falls_back_when_coefficient_guard_rejects_extrapolation() {
-        use crate::scf::orbital_rotation::OrbitalRotationProblem;
-        use ndarray::Array2;
+    fn kdiis_controller_starts_perturbative_and_falls_back_on_coefficient_guard() {
+        {
+            use crate::scf::orbital_rotation::OrbitalRotationProblem;
+            use ndarray::Array2;
 
-        let fock = array![[0.0, 0.2], [0.2, 1.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 1.0]];
-        let occupations = vec![array![2.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let mut controller = KdiisOrbitalController::new(ScfKdiisSettings {
-            enabled: true,
-            max_rotation_norm: 1.0,
-            coefficient_cap: 0.5,
-            ..ScfKdiisSettings::default()
-        });
+            let fock = array![[0.0, 0.2], [0.2, 1.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 1.0]];
+            let occupations = vec![array![2.0, 0.0]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let mut controller = KdiisOrbitalController::new(ScfKdiisSettings {
+                enabled: true,
+                max_rotation_norm: 1.0,
+                ..ScfKdiisSettings::default()
+            });
 
-        assert!(controller.proposed_step(&problem).unwrap().is_some());
-        assert!(controller.proposed_step(&problem).unwrap().is_none());
+            let step = controller.proposed_step(&problem).unwrap().unwrap();
+
+            assert_eq!(step.len(), 1);
+            assert!((step[0] + 0.2).abs() < 1.0e-14);
+        }
+        {
+            use crate::scf::orbital_rotation::OrbitalRotationProblem;
+            use ndarray::Array2;
+
+            let fock = array![[0.0, 0.2], [0.2, 1.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 1.0]];
+            let occupations = vec![array![2.0, 0.0]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let mut controller = KdiisOrbitalController::new(ScfKdiisSettings {
+                enabled: true,
+                max_rotation_norm: 1.0,
+                coefficient_cap: 0.5,
+                ..ScfKdiisSettings::default()
+            });
+
+            assert!(controller.proposed_step(&problem).unwrap().is_some());
+            assert!(controller.proposed_step(&problem).unwrap().is_none());
+        }
     }
 }

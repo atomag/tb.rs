@@ -29,6 +29,21 @@ fn singlepoint(
     xtb_singlepoint(mol, &calc, &mut wfn, settings)
 }
 
+/// tblite atomic reference energies over Z=1..86 for neutral, cation and anion.
+#[test]
+fn test_e_pse() {
+    check_e_pse_neutral();
+    check_e_pse_cation();
+    check_e_pse_anion();
+}
+
+/// tblite molecular reference energies: MB16-43 01 (zero guess) and LiO (EEQ guess).
+#[test]
+fn test_e_molecules() {
+    check_e_mb01();
+    check_e_lio_eeq_guess();
+}
+
 /// MB01 molecule (mindless01 from MB16-43)
 /// Coordinates in Bohr
 fn make_mb01() -> Structure {
@@ -130,8 +145,7 @@ fn make_atom(izp: u8, xyz: [Real; 3], uhf: usize, charge: Real) -> Structure {
     structure
 }
 
-#[test]
-fn test_e_pse() {
+fn check_e_pse_neutral() {
     let xyz = [0.0, 0.0, 0.0];
     let uhf = [
         1_usize, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
@@ -260,8 +274,7 @@ fn test_e_pse() {
     }
 }
 
-#[test]
-fn test_e_pse_cation() {
+fn check_e_pse_cation() {
     let xyz = [0.0, 0.0, 0.0];
     let uhf = [
         0_usize, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
@@ -394,8 +407,7 @@ fn test_e_pse_cation() {
     }
 }
 
-#[test]
-fn test_e_pse_anion() {
+fn check_e_pse_anion() {
     let xyz = [0.0, 0.0, 0.0];
     let uhf = [
         0_usize, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
@@ -528,8 +540,7 @@ fn test_e_pse_anion() {
     }
 }
 
-#[test]
-fn test_e_mb01() {
+fn check_e_mb01() {
     let mol = make_mb01();
     let r#ref = -30.348902328491_f64;
 
@@ -651,8 +662,7 @@ fn test_g_mb02() {
     }
 }
 
-#[test]
-fn test_convergence() {
+fn check_e_lio_eeq_guess() {
     let num = [3_u8, 8_u8];
     let xyz = [
         [0.00000000000000, 0.00000000000000, 1.50105302628963],

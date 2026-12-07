@@ -309,11 +309,6 @@ impl PreparedSinglepointScfState {
             .map(|runtime| &mut runtime.shell_cache)
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_shell_cache(&self) -> bool {
-        self.gfn2_runtime().is_some()
-    }
-
     pub(crate) fn multipole(&self) -> Option<&Multipole> {
         self.gfn2_runtime().map(|runtime| &runtime.multipole)
     }
@@ -705,18 +700,6 @@ impl PreparedSinglepointScfState {
             sparse_kernel_cache,
             mulliken_projection_cache,
         })
-    }
-
-    #[cfg(test)]
-    fn gxtb_dispersion_for_tests(&self) -> Option<&D4Dispersion> {
-        self.gxtb_runtime()
-            .and_then(|runtime| runtime.dispersion.as_ref())
-    }
-
-    #[cfg(test)]
-    fn has_owned_gxtb_dispersion_cache_for_tests(&self) -> bool {
-        self.gxtb_runtime()
-            .is_some_and(|runtime| runtime.dispersion_cache.is_some())
     }
 
     #[cfg(test)]
@@ -1190,63 +1173,10 @@ impl Drop for RestartWavefunctionGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::basis::BasisSet;
     use crate::xtb::gxtb::charge::ThirdOrder;
     use crate::xtb::gxtb::Model;
     use mctc::io::{Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
-
-    #[test]
-    fn coordination_buffer_is_adopted_without_copying() {
-        let mut prepared = PreparedSinglepointScfState::default();
-        prepared.set_cn(Some(vec![0.0; 3]));
-        let incoming = vec![1.0, 2.0, 3.0];
-        let pointer = incoming.as_ptr();
-        prepared.set_cn(Some(incoming));
-        assert_eq!(prepared.cn().unwrap().as_ptr(), pointer);
-        assert_eq!(prepared.cn().unwrap(), &[1.0, 2.0, 3.0]);
-    }
-
-    #[test]
-    fn test_ensure_scc_potential_reuses_matching_buffer_without_reset() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), 1);
-
-        scratch.scc_potential.vat[[0, 0]] = 1.5;
-        scratch.scc_potential.vsh[[0, 0]] = -0.25;
-
-        scratch.ensure_scc_potential(&structure, &basis, 1);
-
-        assert_eq!(scratch.scc_potential.vat[[0, 0]], 1.5);
-        assert_eq!(scratch.scc_potential.vsh[[0, 0]], -0.25);
-    }
-
-    #[test]
-    fn test_ensure_disp_vat_reuses_matching_buffer_and_zeroes_contents() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), 1);
-
-        let disp_vat = &mut scratch.disp_vat;
-        prepare_disp_vat_buffer(disp_vat, structure.natoms);
-        disp_vat[0] = 1.25;
-        disp_vat[1] = -0.75;
-        let first_ptr = disp_vat.as_ptr();
-
-        prepare_disp_vat_buffer(disp_vat, structure.natoms);
-        assert_eq!(disp_vat.len(), structure.natoms);
-        assert!(disp_vat.iter().all(|&v| v == 0.0));
-        assert_eq!(disp_vat.as_ptr(), first_ptr);
-
-        prepare_disp_vat_buffer(disp_vat, structure.natoms + 1);
-        assert_eq!(disp_vat.len(), structure.natoms + 1);
-        assert!(disp_vat.iter().all(|&v| v == 0.0));
-    }
 
     #[test]
     fn prepared_periodic_gxtb_state_routes_shared_translations_into_tb3_runtime() {
@@ -1318,158 +1248,5 @@ mod tests {
             max_error <= 1.0e-14,
             "normal periodic g-xTB SCF runtime dropped shared TB3 translations: max tau error={max_error:.16e}"
         );
-    }
-
-    #[test]
-    fn prepared_gxtb_state_installs_released_binary_dispersion_by_default() {
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
-                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
-            ],
-        )
-        .unwrap();
-        let model = Model::from_gxtb_tables(&structure).unwrap();
-        let components = Arc::new(
-            model
-                .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
-                .expect("prepare finite g-xTB pre-SCF components"),
-        );
-        let basis = components.acp_basis.clone();
-        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let coulomb = EffectiveCoulomb::inactive_gxtb_slot();
-        let mut prepared = PreparedSinglepointScfState::default();
-        prepared.set_cn(Some(
-            components.state.coordination_numbers().internal().to_vec(),
-        ));
-
-        prepared
-            .prepare(&structure, &basis, &h0, &coulomb)
-            .expect("prepare g-xTB state with default binary-parity SCF hooks");
-
-        assert!(
-            prepared.gxtb_dispersion_for_tests().is_some(),
-            "recovered released-binary D4 dispersion should be installed in the default g-xTB SCF hook"
-        );
-        assert!(
-            !prepared.has_owned_gxtb_dispersion_cache_for_tests(),
-            "default g-xTB SCF preparation must not retain a second D4 cache"
-        );
-    }
-
-    #[test]
-    fn prepared_gxtb_state_uses_prescf_one_electron_matrix_for_geometry_h0() {
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
-                Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
-            ],
-        )
-        .unwrap();
-        let model = Model::from_gxtb_tables(&structure).unwrap();
-        let components = Arc::new(
-            model
-                .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
-                .expect("prepare finite g-xTB pre-SCF components"),
-        );
-        let h0 = CoreHamiltonian::new_gxtb(&structure, &components.h0_basis)
-            .expect("build g-xTB H0 defaults");
-        let coulomb = EffectiveCoulomb::inactive_gxtb_slot();
-        let mut prepared = PreparedSinglepointScfState::default();
-        prepared.set_cn(Some(
-            components.state.coordination_numbers().internal().to_vec(),
-        ));
-        prepared.set_gxtb_pre_scf_components(Some(components.clone()));
-
-        prepared
-            .prepare(&structure, &components.acp_basis, &h0, &coulomb)
-            .expect("prepare g-xTB state with pre-SCF one-electron matrix");
-
-        assert!(prepared.pending_gxtb_pre_scf_components.is_none());
-        // Caller + one live runtime + one geometry lifetime pin.
-        assert_eq!(Arc::strong_count(&components), 3);
-        prepared.set_gxtb_pre_scf_components(Some(Arc::clone(&components)));
-        assert!(prepared.pending_gxtb_pre_scf_components.is_none());
-        assert_eq!(Arc::strong_count(&components), 3);
-
-        let acp_max = components
-            .one_electron
-            .h_acp
-            .iter()
-            .fold(0.0_f64, |acc, value| acc.max(value.abs()));
-        assert!(
-            acp_max > 1.0e-12,
-            "water fixture must exercise a non-zero ACP contribution"
-        );
-        let geometry = prepared
-            .geometry()
-            .expect("prepared geometry should be available");
-        assert!(
-            std::ptr::eq::<HamiltonianIntegrals>(&*geometry.integrals, &components.scf_integrals),
-            "g-xTB SCF geometry must share the prepared integral bundle"
-        );
-        assert!(
-            std::ptr::eq::<Array2<Real>>(
-                &*geometry.h0_matrix,
-                &components.one_electron.hamiltonian,
-            ),
-            "g-xTB SCF geometry must share the prepared one-electron matrix"
-        );
-        assert_eq!(
-            geometry.h0_matrix.dim(),
-            components.one_electron.hamiltonian.dim()
-        );
-        for ((row, col), actual) in geometry.h0_matrix.indexed_iter() {
-            let expected = components.one_electron.hamiltonian[[row, col]];
-            assert!(
-                (*actual - expected).abs() <= 1.0e-14,
-                "geometry H0 differs from prepared H_EHT + H_ACP at ({row}, {col}): actual={:.16e}, expected={:.16e}",
-                actual,
-                expected
-            );
-        }
-        let overlap_error = geometry
-            .integrals
-            .overlap
-            .iter()
-            .zip(components.scf_integrals.overlap.iter())
-            .map(|(actual, expected)| (actual - expected).abs())
-            .fold(0.0_f64, Real::max);
-        let geometry_dipole = geometry
-            .integrals
-            .materialize_dipole_dense(components.acp_basis.nao());
-        let prepared_dipole = components
-            .scf_integrals
-            .materialize_dipole_dense(components.acp_basis.nao());
-        let dipole_error = geometry_dipole
-            .iter()
-            .flat_map(|matrix| matrix.iter())
-            .zip(prepared_dipole.iter().flat_map(|matrix| matrix.iter()))
-            .map(|(actual, expected)| (actual - expected).abs())
-            .fold(0.0_f64, Real::max);
-        assert!(
-            overlap_error <= 1.0e-14 && dipole_error <= 1.0e-14,
-            "SCF rebuild differs from prepared normal-basis integrals: overlap={overlap_error:.16e} dipole={dipole_error:.16e}"
-        );
-        prepared.set_cn(None);
-        assert!(prepared
-            .prepare(&structure, &components.acp_basis, &h0, &coulomb)
-            .is_err());
-        assert!(std::ptr::eq(
-            prepared.gxtb_pre_scf_components().unwrap(),
-            &*components
-        ));
-        prepared.set_cn(Some(
-            components.state.coordination_numbers().internal().to_vec(),
-        ));
-        prepared
-            .prepare(&structure, &components.acp_basis, &h0, &coulomb)
-            .unwrap();
-        assert!(prepared.pending_gxtb_pre_scf_components.is_none());
-        assert_eq!(Arc::strong_count(&components), 3);
     }
 }

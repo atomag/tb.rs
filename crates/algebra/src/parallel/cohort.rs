@@ -291,23 +291,25 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// Every index runs exactly once (including zero workers and repeated
+    /// dispatches), and a nested region runs all of its indices serially.
     #[test]
     fn cohort_visits_each_worker_exactly_once() {
-        for worker_count in [1usize, 2, 3, 5, 8, 64] {
+        for worker_count in [0usize, 1, 2, 3, 5, 8, 64] {
             let counts = (0..worker_count)
                 .map(|_| AtomicUsize::new(0))
                 .collect::<Vec<_>>();
+            let total = AtomicUsize::new(0);
             cohort().run(worker_count, &|worker| {
                 counts[worker].fetch_add(1, Ordering::Relaxed);
+                total.fetch_add(1, Ordering::Relaxed);
             });
             for count in &counts {
                 assert_eq!(count.load(Ordering::Relaxed), 1);
             }
+            assert_eq!(total.load(Ordering::Relaxed), worker_count);
         }
-    }
 
-    #[test]
-    fn cohort_is_reusable_across_many_dispatches() {
         let total = AtomicUsize::new(0);
         for _ in 0..2000 {
             cohort().run(4, &|_| {
@@ -315,10 +317,7 @@ mod tests {
             });
         }
         assert_eq!(total.load(Ordering::Relaxed), 8000);
-    }
 
-    #[test]
-    fn cohort_serializes_nested_regions() {
         let observed = (0..4).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>();
         cohort().run(4, &|outer| {
             cohort().run(3, &|_| {

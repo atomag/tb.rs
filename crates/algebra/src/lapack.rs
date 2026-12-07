@@ -1,18 +1,10 @@
 //! LAPACK-oriented matrix operations.
 
-#[cfg(test)]
-mod allocator_integration_tests;
 mod daxpy;
 mod dcopy;
 mod ddot;
 mod dense_factor;
 mod dgemm;
-#[cfg(test)]
-mod dgemv;
-#[cfg(test)]
-mod dger;
-#[cfg(test)]
-mod dlacpy;
 mod dlae2;
 mod dlaed0;
 mod dlaed1;
@@ -38,18 +30,10 @@ mod dlarfb;
 mod dlarfg;
 mod dlarft;
 mod dlarft_lvl2;
-#[cfg(test)]
-mod dlarrc;
 mod dlartg;
 mod dlascl;
-#[cfg(test)]
-mod dlaset;
-#[cfg(test)]
-mod dlasr;
 mod dlasrt;
 mod dlassq;
-#[cfg(test)]
-mod dlasv2;
 mod dlatrd;
 mod dnrm2;
 mod dorm2l;
@@ -57,26 +41,18 @@ mod dorm2r;
 mod dormql;
 mod dormqr;
 mod dormtr;
-#[cfg(test)]
-mod drot;
 mod dscal;
 mod dstedc;
 mod dstemr;
 mod dsteqr;
 mod dsterf;
-#[cfg(test)]
-mod dswap;
 mod dsyevr;
 mod dsygst;
 mod dsymv;
 mod dsyr2;
-#[cfg(test)]
-mod dsyr2k;
 mod dsytd2;
 mod dsytrd;
 mod dtrmm;
-#[cfg(test)]
-mod dtrmv;
 mod idamax;
 mod iladlc;
 mod iladlr;
@@ -1200,45 +1176,6 @@ pub(crate) fn copy_symmetric_from_upper_into(source: &Array2<Real>, target: &mut
 
 pub(crate) use dense_factor::cholesky_upper_in_place;
 
-#[cfg(test)]
-pub(crate) fn cholesky_lower_in_place(matrix: &mut Array2<Real>) -> Result<()> {
-    if matrix.nrows() != matrix.ncols() {
-        return Err(Error::InvalidInput(
-            "potrf: matrix must be square".to_string(),
-        ));
-    }
-
-    let n = matrix.nrows();
-    for j in 0..n {
-        let mut diag = matrix[[j, j]];
-        for k in 0..j {
-            let ljk = matrix[[j, k]];
-            diag -= ljk * ljk;
-        }
-        if !diag.is_finite() || diag <= 0.0 {
-            return Err(Error::Numerical(format!(
-                "potrf: overlap matrix is not SPD at column {}",
-                j
-            )));
-        }
-        let diag = diag.sqrt();
-        matrix[[j, j]] = diag;
-
-        for row in (j + 1)..n {
-            let mut value = matrix[[row, j]];
-            for k in 0..j {
-                value -= matrix[[row, k]] * matrix[[j, k]];
-            }
-            matrix[[row, j]] = value / diag;
-        }
-        for col in (j + 1)..n {
-            matrix[[j, col]] = 0.0;
-        }
-    }
-
-    Ok(())
-}
-
 #[allow(dead_code)]
 pub(crate) fn solve_left_triangular(
     triangular: &Array2<Real>,
@@ -1924,10 +1861,7 @@ pub fn generalized_eigenvalues(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::lapack::dsygst::{
-        dsygs2_itype1_upper_in_place, dsygst_itype1_upper_in_place, DSYGST_BLOCK_SIZE,
-    };
-    use ndarray::array;
+    use ndarray::{array, s, ArrayView2};
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
 
@@ -1999,93 +1933,316 @@ pub(crate) mod tests {
         (allocations, result)
     }
 
-    #[test]
-    fn test_eigenvalues_eigenvectors() {
-        // Test with a simple symmetric matrix
-        let matrix = array![[2.0, 0.0], [0.0, 5.0]];
-        let (vals, vecs) = eigenvalues_eigenvectors(&matrix).unwrap();
-
-        assert!((vals[0] - 2.0).abs() < 1e-12);
-        assert!((vals[1] - 5.0).abs() < 1e-12);
-
-        // Check eigenvectors form orthogonal matrix
-        let identity = vecs.t().dot(&vecs);
-        assert!((identity[[0, 0]] - 1.0).abs() < 1e-12);
-        assert!((identity[[1, 1]] - 1.0).abs() < 1e-12);
-        assert!(identity[[0, 1]].abs() < 1e-12);
-        assert!(identity[[1, 0]].abs() < 1e-12);
+    /// Uniform entries in `[-0.5, 0.5)` from a xorshift stream.
+    fn uniform(rows: usize, cols: usize, seed: u64) -> Array2<Real> {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        Array2::from_shape_fn((rows, cols), |_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as Real / (1u64 << 53) as Real - 0.5
+        })
     }
 
-    #[test]
-    fn test_eigenvalues_eigenvectors_uses_upper_triangle() {
-        let dirty = array![[3.0, 0.25], [999.0, 4.0]];
-        let clean = array![[3.0, 0.25], [0.25, 4.0]];
-
-        let (vals_dirty, vecs_dirty) = eigenvalues_eigenvectors(&dirty).unwrap();
-        let (vals_clean, vecs_clean) = eigenvalues_eigenvectors(&clean).unwrap();
-
-        for i in 0..vals_dirty.len() {
-            assert!((vals_dirty[i] - vals_clean[i]).abs() < 1e-12);
+    /// Symmetric matrix with a spread diagonal, so its spectrum is not clustered.
+    fn spread_symmetric(n: usize, seed: u64) -> Array2<Real> {
+        let raw = uniform(n, n, seed);
+        let mut a = &raw + &raw.t();
+        for i in 0..n {
+            a[[i, i]] += 2.0 * i as Real / n.max(1) as Real;
         }
-        for i in 0..vecs_dirty.nrows() {
-            for j in 0..vecs_dirty.ncols() {
-                assert!((vecs_dirty[[i, j]] - vecs_clean[[i, j]]).abs() < 1e-10);
+        a
+    }
+
+    /// Banded, well-conditioned SPD overlap.
+    fn spd_overlap(n: usize) -> Array2<Real> {
+        Array2::from_shape_fn((n, n), |(i, j)| {
+            if i == j {
+                1.0
+            } else {
+                0.35 * (-(0.45 * i.abs_diff(j) as Real)).exp()
+            }
+        })
+    }
+
+    /// Orthonormal DCT-II basis, columns as vectors.
+    fn orthonormal_basis(n: usize) -> Array2<Real> {
+        Array2::from_shape_fn((n, n), |(i, j)| {
+            let factor = if j == 0 {
+                (1.0 / n as Real).sqrt()
+            } else {
+                (2.0 / n as Real).sqrt()
+            };
+            factor * (std::f64::consts::PI * (i as Real + 0.5) * j as Real / n as Real).cos()
+        })
+    }
+
+    fn block_diagonal(block: &Array2<Real>, copies: usize) -> Array2<Real> {
+        let m = block.nrows();
+        let mut out = Array2::zeros((m * copies, m * copies));
+        for c in 0..copies {
+            out.slice_mut(s![c * m..(c + 1) * m, c * m..(c + 1) * m])
+                .assign(block);
+        }
+        out
+    }
+
+    /// Copy of `a` whose strict lower triangle holds garbage the solvers must ignore.
+    fn dirty_lower(a: &Array2<Real>) -> Array2<Real> {
+        let mut out = a.clone();
+        for i in 0..a.nrows() {
+            for j in 0..i {
+                out[[i, j]] = 1.0e4 + i as Real - 0.5 * j as Real;
             }
         }
+        out
+    }
+
+    fn max_abs(a: ArrayView2<'_, Real>) -> Real {
+        a.iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    fn identity_error(a: &Array2<Real>) -> Real {
+        max_abs((a - &Array2::<Real>::eye(a.nrows())).view())
+    }
+
+    /// Water g-xTB cycle-4 Fock/overlap. Its standard-form tridiagonal has a
+    /// numerically deflated block whose fourth eigenvector is occupied.
+    fn water_pencil() -> (Array2<Real>, Array2<Real>) {
+        let h = array![
+            [
+                -1.02491710741178643e0,
+                7.09269962363531198e-16,
+                -5.11239005372017552e-2,
+                -2.44267199219299599e-16,
+                -5.95525981749701838e-1,
+                -5.95525981749701394e-1
+            ],
+            [
+                7.09269962363531198e-16,
+                -4.18242335640915286e-1,
+                -2.61106810377127084e-16,
+                -3.23442246751307000e-15,
+                -3.05964088613193574e-1,
+                3.05964088613194019e-1
+            ],
+            [
+                -5.11239005372017552e-2,
+                -2.61106810377127084e-16,
+                -4.21087278931590925e-1,
+                4.11201245195291420e-15,
+                -2.64891512532193341e-1,
+                -2.64891512532193341e-1
+            ],
+            [
+                -2.44267199219299599e-16,
+                -3.23442246751307000e-15,
+                4.11201245195291420e-15,
+                -4.15084535132855148e-1,
+                -2.91921440834590043e-16,
+                2.40433336666369537e-15
+            ],
+            [
+                -5.95525981749701838e-1,
+                -3.05964088613193574e-1,
+                -2.64891512532193341e-1,
+                -2.91921440834590043e-16,
+                -4.79837230036898266e-1,
+                -2.61883439802687024e-1
+            ],
+            [
+                -5.95525981749701394e-1,
+                3.05964088613194019e-1,
+                -2.64891512532193341e-1,
+                2.40433336666369537e-15,
+                -2.61883439802687024e-1,
+                -4.79837230036899154e-1
+            ],
+        ];
+        let s = array![
+            [
+                1.00000000000000022e0,
+                0.0,
+                0.0,
+                0.0,
+                4.78657946399821732e-1,
+                4.78657946399821732e-1
+            ],
+            [
+                0.0,
+                9.99999999999999889e-1,
+                0.0,
+                0.0,
+                3.64989066019446418e-1,
+                -3.64989066019446418e-1
+            ],
+            [
+                0.0,
+                0.0,
+                9.99999999999999889e-1,
+                0.0,
+                2.82606701152412543e-1,
+                2.82606701152412543e-1
+            ],
+            [0.0, 0.0, 0.0, 9.99999999999999889e-1, 0.0, 0.0],
+            [
+                4.78657946399821732e-1,
+                3.64989066019446418e-1,
+                2.82606701152412543e-1,
+                0.0,
+                9.99999999999999889e-1,
+                2.07113370728639806e-1
+            ],
+            [
+                4.78657946399821732e-1,
+                -3.64989066019446418e-1,
+                2.82606701152412543e-1,
+                0.0,
+                2.07113370728639806e-1,
+                9.99999999999999889e-1
+            ],
+        ];
+        (h, s)
+    }
+
+    struct Pencil {
+        label: &'static str,
+        h: Array2<Real>,
+        s: Array2<Real>,
+        /// Bound on the normalized residual, on `|CᵀSC - I|`, and on the
+        /// relative SYGVR/SYGVD eigenvalue disagreement.
+        tolerance: Real,
+    }
+
+    /// Pencils covering n = 1, clustered and fully degenerate spectra, split
+    /// (block-diagonal) problems, an ill-conditioned overlap, and orders that
+    /// cross the DSYGST/DSYTRD/DSTEDC blocking, the congruence panel (128),
+    /// and the parallel kernel thresholds.
+    fn generalized_pencils() -> Vec<Pencil> {
+        let mut pencils = vec![
+            Pencil {
+                label: "n=1",
+                h: array![[-0.3]],
+                s: array![[2.0]],
+                tolerance: 1.0e-12,
+            },
+            Pencil {
+                label: "2x2",
+                h: array![[1.0, 0.5], [0.5, 2.0]],
+                s: array![[1.0, 0.2], [0.2, 1.0]],
+                tolerance: 1.0e-12,
+            },
+            Pencil {
+                label: "clustered 3x3",
+                h: array![
+                    [1.0000000000, 1.0e-6, 0.0],
+                    [1.0e-6, 1.0000000001, 0.0],
+                    [0.0, 0.0, 2.0],
+                ],
+                s: array![[1.0, 1.0e-8, 0.0], [1.0e-8, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                tolerance: 1.0e-12,
+            },
+            Pencil {
+                label: "water",
+                h: water_pencil().0,
+                s: water_pencil().1,
+                tolerance: 1.0e-12,
+            },
+            Pencil {
+                label: "degenerate n=30",
+                h: 0.7 * &spd_overlap(30),
+                s: spd_overlap(30),
+                tolerance: 1.0e-12,
+            },
+            Pencil {
+                label: "split n=60",
+                h: block_diagonal(&spread_symmetric(30, 3), 2),
+                s: block_diagonal(&spd_overlap(30), 2),
+                tolerance: 1.0e-12,
+            },
+        ];
+        {
+            let n = 60;
+            let q = orthonormal_basis(n);
+            let decay = Array1::from_shape_fn(n, |j| 10f64.powf(-8.0 * j as Real / (n - 1) as Real));
+            let s = q.dot(&Array2::from_diag(&decay)).dot(&q.t());
+            let s = (&s + &s.t()) * 0.5;
+            pencils.push(Pencil {
+                label: "overlap condition 1e8",
+                h: spread_symmetric(n, 9),
+                s,
+                tolerance: 1.0e-8,
+            });
+        }
+        for n in [40, 128, 169, 400] {
+            pencils.push(Pencil {
+                label: "dense",
+                h: spread_symmetric(n, n as u64),
+                s: spd_overlap(n),
+                tolerance: 1.0e-12,
+            });
+        }
+        pencils
+    }
+
+    /// `max|HC - SCΛ| / (max(|H|, |S| |Λ|) |C|)` and `max|CᵀSC - I|`.
+    fn generalized_errors(
+        h: &Array2<Real>,
+        s: &Array2<Real>,
+        values: &Array1<Real>,
+        vectors: ArrayView2<'_, Real>,
+    ) -> (Real, Real) {
+        let m = vectors.ncols();
+        let lambda = Array2::from_diag(&values.slice(s![..m]).to_owned());
+        let residual = h.dot(&vectors) - s.dot(&vectors).dot(&lambda);
+        let lambda_max = values.slice(s![..m]).iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+        let scale = max_abs(h.view()).max(max_abs(s.view()) * lambda_max) * max_abs(vectors).max(1.0);
+        let metric = vectors.t().dot(&s.dot(&vectors));
+        (max_abs(residual.view()) / scale.max(Real::MIN_POSITIVE), identity_error(&metric))
+    }
+
+    fn projector(vectors: ArrayView2<'_, Real>) -> Array2<Real> {
+        vectors.dot(&vectors.t())
     }
 
     #[test]
-    fn test_gemm_wrapper() {
-        let a = array![[2.0, 0.0], [0.0, 2.0]];
-        let b = array![[1.0], [1.0]];
-        let result = crate::blas::gemm(&a, &b).unwrap();
-        assert_eq!(result[[0, 0]], 2.0);
-        assert_eq!(result[[1, 0]], 2.0);
-    }
-
-    #[test]
-    fn test_getrf_getrs_getri() {
-        let a = array![[4.0, 3.0], [6.0, 3.0]];
-        let (factors, pivots) = getrf(&a).unwrap();
-        assert_eq!(factors.dim().0, 2);
-        assert_eq!(pivots, vec![2, 2]);
-
-        let b = array![[10.0], [12.0]];
-        let x = getrs(&factors, &b, &Array1::from(pivots.clone()), "N").unwrap();
-        assert!((x[[0, 0]] - 1.0).abs() < 1e-12);
-        assert!((x[[1, 0]] - 2.0).abs() < 1e-12);
-
-        let bt = array![[16.0], [9.0]];
-        let xt = getrs(&factors, &bt, &Array1::from(pivots.clone()), "T").unwrap();
-        assert!((xt[[0, 0]] - 1.0).abs() < 1e-12);
-        assert!((xt[[1, 0]] - 2.0).abs() < 1e-12);
-
-        let xc = getrs(&factors, &bt, &Array1::from(pivots.clone()), "C").unwrap();
-        assert_eq!(xc, xt);
-
-        let inv = getri(&factors, &Array1::from(pivots)).unwrap();
-        let identity = a.dot(&inv);
-        assert!((identity[[0, 0]] - 1.0).abs() < 1e-9);
-        assert!((identity[[1, 1]] - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn test_getri_inverts_supplied_lu_factors_with_pivots() {
-        let a = array![[0.0, 2.0, 1.0], [1.0, -2.0, -3.0], [-1.0, 1.0, 2.0]];
-        let (factors, pivots) = getrf(&a).unwrap();
-        let pivot_array = Array1::from(pivots);
-        let inv = getri(&factors, &pivot_array).unwrap();
-        let identity = a.dot(&inv);
-
-        for row in 0..a.nrows() {
-            for col in 0..a.ncols() {
-                let expected = if row == col { 1.0 } else { 0.0 };
-                assert!(
-                    (identity[[row, col]] - expected).abs() < 1.0e-12,
-                    "A * getri(LU(A)) mismatch at ({row}, {col}): got {}, expected {expected}",
-                    identity[[row, col]]
-                );
+    fn lu_factor_solve_and_inverse_match_dense_algebra() {
+        // A 2x2 with known pivots, a 3x3 with a zero leading pivot, the empty
+        // matrix, and an order past the DGETRF block size (64).
+        let large = {
+            let n = 150;
+            let mut a = uniform(n, n, 11);
+            for i in 0..n {
+                a[[i, i]] += 4.0;
             }
+            a
+        };
+        let cases = [
+            (array![[4.0, 3.0], [6.0, 3.0]], 1.0e-12),
+            (
+                array![[0.0, 2.0, 1.0], [1.0, -2.0, -3.0], [-1.0, 1.0, 2.0]],
+                1.0e-12,
+            ),
+            (Array2::zeros((0, 0)), 1.0e-12),
+            (large, 1.0e-10),
+        ];
+        for (a, tolerance) in &cases {
+            let n = a.nrows();
+            let (factors, pivots) = getrf(a).unwrap();
+            assert_eq!(factors.dim(), (n, n));
+            if n == 2 {
+                assert_eq!(pivots, vec![2, 2]);
+            }
+            let pivots = Array1::from(pivots);
+            let expected = Array2::from_shape_fn((n, 3), |(i, j)| 1.0 + 0.5 * i as Real - j as Real);
+            for (trans, op) in [("N", a.to_owned()), ("T", a.t().to_owned()), ("C", a.t().to_owned())] {
+                let solved = getrs(&factors, &op.dot(&expected), &pivots, trans).unwrap();
+                let error = max_abs((&solved - &expected).view());
+                assert!(error < *tolerance, "n={n} trans={trans}: |X - X*| = {error:e}");
+            }
+            let inverse = getri(&factors, &pivots).unwrap();
+            let error = identity_error(&a.dot(&inverse));
+            assert!(error < *tolerance, "n={n}: |A getri(LU(A)) - I| = {error:e}");
         }
     }
 
@@ -2133,380 +2290,69 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_solve_linear_matrix() {
-        let a = array![[2.0, 0.0], [0.0, 2.0]];
-        let b = array![[2.0, 4.0], [6.0, 8.0]];
-        let x = solve_linear_matrix(&a, &b).unwrap();
-        assert!((x[[0, 0]] - 1.0).abs() < 1e-12);
-        assert!((x[[0, 1]] - 2.0).abs() < 1e-12);
-        assert!((x[[1, 0]] - 3.0).abs() < 1e-12);
-        assert!((x[[1, 1]] - 4.0).abs() < 1e-12);
-    }
+    fn dense_linear_solves_and_inverse() {
+        let diagonal = array![[2.0, 0.0], [0.0, 2.0]];
+        let x = solve_linear_matrix(&diagonal, &array![[2.0, 4.0], [6.0, 8.0]]).unwrap();
+        assert!(max_abs((&x - &array![[1.0, 2.0], [3.0, 4.0]]).view()) < 1e-12);
 
-    #[test]
-    fn test_generalized_eigenvalue() {
-        let h = array![[1.0, 0.5], [0.5, 2.0]];
-        let s = array![[1.0, 0.2], [0.2, 1.0]];
-        let (_vals, vecs) = solve_generalized_eigenvalue(&h, &s).unwrap();
-        assert_eq!(vecs.nrows(), 2);
-        assert_eq!(vecs.ncols(), 2);
-    }
-
-    #[test]
-    fn test_cholesky_upper_in_place() {
-        let mut s = array![[4.0, 2.0], [2.0, 5.0]];
-        cholesky_upper_in_place(&mut s).unwrap();
-
-        assert!((s[[0, 0]] - 2.0).abs() < 1e-12);
-        assert!((s[[0, 1]] - 1.0).abs() < 1e-12);
-        assert!((s[[1, 1]] - 2.0).abs() < 1e-12);
-        assert_eq!(s[[1, 0]], 0.0);
-    }
-
-    #[test]
-    fn test_solve_left_upper_triangular() {
-        let upper = array![[2.0, 1.0], [0.0, 3.0]];
-        let rhs = array![[5.0], [6.0]];
-        let solved = solve_left_upper_triangular(&upper, &rhs, false).unwrap();
-
-        assert!((solved[[0, 0]] - 1.5).abs() < 1e-12);
-        assert!((solved[[1, 0]] - 2.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_solve_left_lower_triangular_transposed() {
-        let lower = array![[2.0, 0.0], [1.0, 3.0]];
-        let rhs = array![[5.0], [6.0]];
-        let solved = solve_left_triangular(&lower, &rhs, false, true).unwrap();
-
-        assert!((solved[[0, 0]] - 1.5).abs() < 1e-12);
-        assert!((solved[[1, 0]] - 2.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_solve_left_upper_triangular_in_place_matches_allocating_path() {
-        let upper = array![[2.0, 1.0], [0.0, 3.0]];
-        let rhs = array![[5.0], [6.0]];
-        let expected = solve_left_upper_triangular(&upper, &rhs, false).unwrap();
-        let mut inplace = rhs.clone();
-        solve_left_triangular_in_place(&upper, inplace.view_mut(), true, false).unwrap();
-
-        for i in 0..expected.nrows() {
-            for j in 0..expected.ncols() {
-                assert!((expected[[i, j]] - inplace[[i, j]]).abs() < 1e-12);
-            }
-        }
-    }
-
-    #[test]
-    fn test_solve_right_upper_triangular_in_place_matches_reference() {
-        let upper = array![[2.0, 1.0], [0.0, 4.0]];
-        let mut rhs = array![[5.0, 9.0], [6.0, 8.0]];
-        solve_right_upper_triangular_in_place(rhs.view_mut(), &upper, false).unwrap();
-
-        let u = to_matrix(&upper);
-        let expected = to_matrix(&array![[5.0, 9.0], [6.0, 8.0]]) * u.try_inverse().unwrap();
-        let expected = to_array2(expected);
-
-        for i in 0..rhs.nrows() {
-            for j in 0..rhs.ncols() {
-                assert!((rhs[[i, j]] - expected[[i, j]]).abs() < 1e-12);
-            }
-        }
-    }
-
-    #[test]
-    fn test_reduce_generalized_to_standard_matches_reference_formula() {
-        let h = array![[1.2, 0.3], [0.3, 2.1]];
-        let mut s = array![[1.5, 0.2], [0.2, 1.1]];
-        cholesky_upper_in_place(&mut s).unwrap();
-        let reduced = reduce_generalized_to_standard(&h, &s).unwrap();
-
-        let u = to_matrix(&s);
-        let hmat = to_matrix(&h);
-        let u_inv = u.try_inverse().unwrap();
-        let reference = u_inv.transpose() * hmat * u_inv;
-        let reference = to_array2(reference);
-
-        for i in 0..reduced.nrows() {
-            for j in 0..reduced.ncols() {
-                assert!(
-                    (reduced[[i, j]] - reference[[i, j]]).abs() < 1e-10,
-                    "mismatch at ({i},{j}): {} vs {}",
-                    reduced[[i, j]],
-                    reference[[i, j]]
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_reduce_generalized_to_standard_in_place_matches_allocating_path() {
-        let mut h = array![[1.2, 0.3], [0.3, 2.1]];
-        let mut s = array![[1.5, 0.2], [0.2, 1.1]];
-        cholesky_upper_in_place(&mut s).unwrap();
-        let expected = reduce_generalized_to_standard(&h, &s).unwrap();
-        reduce_generalized_to_standard_in_place(&mut h, &s).unwrap();
-
-        for col in 0..h.ncols() {
-            for row in 0..=col {
-                assert!((h[[row, col]] - expected[[row, col]]).abs() < 1e-12);
-            }
-        }
-    }
-
-    #[test]
-    fn test_reduce_generalized_to_standard_in_place_leaves_lower_triangle_unspecified() {
-        let mut h = array![[1.2, 0.3, -0.2], [99.0, 2.1, 0.4], [77.0, 66.0, 1.8]];
-        let mut s = array![[1.5, 0.2, -0.1], [-11.0, 1.1, 0.15], [-22.0, -33.0, 1.4]];
-        cholesky_upper_in_place(&mut s).unwrap();
-        let expected = reduce_generalized_to_standard(
-            &array![[1.2, 0.3, -0.2], [0.3, 2.1, 0.4], [-0.2, 0.4, 1.8]],
-            &s,
-        )
-        .unwrap();
-        reduce_generalized_to_standard_in_place(&mut h, &s).unwrap();
-
-        for col in 0..h.ncols() {
-            for row in 0..=col {
-                assert!(
-                    (h[[row, col]] - expected[[row, col]]).abs() < 1e-12,
-                    "upper-triangle mismatch at ({row},{col}): {} vs {}",
-                    h[[row, col]],
-                    expected[[row, col]]
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_reduce_generalized_to_standard_in_place_does_not_allocate() {
-        let mut h = array![[1.2, 0.3, -0.2], [0.3, 2.1, 0.4], [-0.2, 0.4, 1.8]];
-        let mut s = array![[1.5, 0.2, -0.1], [0.2, 1.1, 0.15], [-0.1, 0.15, 1.4]];
-        cholesky_upper_in_place(&mut s).unwrap();
-
-        let (allocations, ()) = count_allocations(|| {
-            reduce_generalized_to_standard_in_place(&mut h, &s).unwrap();
-        });
-
-        assert_eq!(
-            allocations, 0,
-            "reduce_generalized_to_standard_in_place should not allocate a dense temporary"
-        );
-    }
-
-    #[test]
-    fn test_dsygs2_itype1_upper_in_place_matches_reference_formula() {
-        let n = 12usize;
-        let mut h = Array2::zeros((n, n));
-        let mut s = Array2::zeros((n, n));
-
+        let n = 40;
+        let mut a = uniform(n, n, 21);
         for i in 0..n {
-            for j in i..n {
-                let hval = if i == j {
-                    4.0 + 0.17 * i as Real
-                } else {
-                    (((i + 2) * (j + 3)) as Real).sin() * 0.05
-                        + (((i + j + 1) as Real) * 0.09).cos() * 0.03
-                };
-                let sval = if i == j {
-                    1.4 + 0.06 * i as Real
-                } else {
-                    (((i + 4) * (j + 1)) as Real).cos() * 0.008
-                };
-                h[[i, j]] = hval;
-                h[[j, i]] = hval;
-                s[[i, j]] = sval;
-                s[[j, i]] = sval;
-            }
+            a[[i, i]] += 4.0;
         }
+        let expected = Array2::from_shape_fn((n, 2), |(i, j)| (i as Real * 0.3 - 1.0) * (j + 1) as Real);
+        let x = solve_linear_matrix(&a, &a.dot(&expected)).unwrap();
+        assert!(max_abs((&x - &expected).view()) < 1e-11);
+        let column = expected.column(0).to_owned();
+        let x = solve_linear(&a, &a.dot(&column)).unwrap();
+        assert!((&x - &column).iter().all(|v| v.abs() < 1e-11));
+        assert!(identity_error(&a.dot(&invert(&a).unwrap())) < 1e-11);
 
-        cholesky_upper_in_place(&mut s).unwrap();
-        let expected = reduce_generalized_to_standard(&h, &s).unwrap();
-        dsygs2_itype1_upper_in_place(&mut h, &s).unwrap();
-        for col in 0..h.ncols() {
-            for row in (col + 1)..h.nrows() {
-                h[[row, col]] = h[[col, row]];
-            }
-        }
-
-        for i in 0..n {
-            for j in 0..n {
-                assert!(
-                    (h[[i, j]] - expected[[i, j]]).abs() < 1.0e-10,
-                    "dsygs2 mismatch at ({i},{j}): {} vs {}",
-                    h[[i, j]],
-                    expected[[i, j]]
-                );
-            }
-        }
+        let singular = Array2::<Real>::zeros((3, 3));
+        assert!(invert(&singular).is_err());
+        assert!(solve_linear(&singular, &Array1::ones(3)).is_err());
+        assert!(solve_linear_matrix(&Array2::zeros((2, 3)), &Array2::zeros((2, 1))).is_err());
     }
 
     #[test]
-    fn test_dsygst_itype1_upper_in_place_matches_reference_across_block_boundaries() {
-        for &n in &[
-            DSYGST_BLOCK_SIZE,
-            DSYGST_BLOCK_SIZE + 1,
-            2 * DSYGST_BLOCK_SIZE,
-        ] {
-            let mut h = Array2::zeros((n, n));
-            let mut s = Array2::zeros((n, n));
-
+    fn symmetric_eigensolver_uses_upper_triangle_and_diagonalizes() {
+        // Distinct, repeated (degenerate) and empty spectra, small and larger orders.
+        let q = orthonormal_basis(6);
+        let degenerate = q
+            .dot(&Array2::from_diag(&array![1.0, 1.0, 1.0, 2.0, 2.0, 3.0]))
+            .dot(&q.t());
+        let degenerate = (&degenerate + &degenerate.t()) * 0.5;
+        let cases = [
+            Array2::zeros((0, 0)),
+            array![[-0.7]],
+            array![[2.0, 0.0], [0.0, 5.0]],
+            array![[3.0, 0.25], [0.25, 4.0]],
+            degenerate,
+            spread_symmetric(12, 5),
+            spread_symmetric(70, 6),
+        ];
+        for clean in &cases {
+            let n = clean.nrows();
+            let (values, vectors) = eigenvalues_eigenvectors(clean).unwrap();
+            let (dirty_values, dirty_vectors) = eigenvalues_eigenvectors(&dirty_lower(clean)).unwrap();
+            assert_eq!((values.len(), vectors.dim()), (n, (n, n)));
             for i in 0..n {
-                for j in i..n {
-                    let hval = if i == j {
-                        6.0 + 0.11 * i as Real
-                    } else {
-                        (((i + 1) * (j + 5)) as Real).sin() * 0.03
-                            + (((i + j + 7) as Real) * 0.07).cos() * 0.02
-                    };
-                    let sval = if i == j {
-                        1.2 + 0.03 * i as Real
-                    } else {
-                        (((i + 6) * (j + 2)) as Real).cos() * 0.005
-                    };
-                    h[[i, j]] = hval;
-                    h[[j, i]] = hval;
-                    s[[i, j]] = sval;
-                    s[[j, i]] = sval;
-                }
+                assert!((dirty_values[i] - values[i]).abs() < 1e-12);
             }
+            assert!(max_abs((&dirty_vectors - &vectors).view()) < 1e-10);
+            assert!((&eigenvalues(clean).unwrap() - &values).iter().all(|v| v.abs() < 1e-12));
+            assert!(values.iter().zip(values.iter().skip(1)).all(|(a, b)| a <= b));
 
-            cholesky_upper_in_place(&mut s).unwrap();
-            let expected = reduce_generalized_to_standard(&h, &s).unwrap();
-            dsygst_itype1_upper_in_place(&mut h, &s).unwrap();
-            for col in 0..h.ncols() {
-                for row in (col + 1)..h.nrows() {
-                    h[[row, col]] = h[[col, row]];
-                }
-            }
-
-            for i in 0..n {
-                for j in 0..n {
-                    assert!(
-                        (h[[i, j]] - expected[[i, j]]).abs() < 1.0e-10,
-                        "dsygst n={n} mismatch at ({i},{j}): {} vs {}",
-                        h[[i, j]],
-                        expected[[i, j]]
-                    );
-                }
-            }
+            let residual = clean.dot(&vectors) - vectors.dot(&Array2::from_diag(&values));
+            let error = max_abs(residual.view()) / max_abs(clean.view()).max(1.0);
+            assert!(error < 1e-12, "n={n}: residual {error:e}");
+            let error = identity_error(&vectors.t().dot(&vectors));
+            assert!(error < 1e-12, "n={n}: orthonormality {error:e}");
         }
-    }
-
-    #[test]
-    fn test_explicit_generalized_algorithms_match() {
-        let h = array![[1.0, 0.5], [0.5, 2.0]];
-        let s = array![[1.0, 0.2], [0.2, 1.0]];
-
-        let (vals_vr, vecs_vr) = solve_generalized_eigenvalue_sygvr(&h, &s).unwrap();
-        let (vals_vd, vecs_vd) = solve_generalized_eigenvalue_sygvd(&h, &s).unwrap();
-
-        assert_eq!(vals_vr.len(), vals_vd.len());
-        for i in 0..vals_vr.len() {
-            assert!((vals_vr[i] - vals_vd[i]).abs() < 1e-12);
-        }
-        for i in 0..vecs_vr.nrows() {
-            for j in 0..vecs_vr.ncols() {
-                assert!((vecs_vr[[i, j]].abs() - vecs_vd[[i, j]].abs()).abs() < 1e-10);
-            }
-        }
-    }
-
-    #[test]
-    fn test_standard_eigensolver_has_small_residual_on_reduced_generalized_case() {
-        let n = 12usize;
-        let mut h = Array2::zeros((n, n));
-        let mut s = Array2::zeros((n, n));
-
-        for i in 0..n {
-            for j in i..n {
-                let hval = if i == j {
-                    5.0 + 0.23 * i as Real
-                } else {
-                    (((i + 1) * (j + 2)) as Real).sin() * 0.07
-                        + (((i + j + 4) as Real) * 0.13).cos() * 0.03
-                };
-                h[[i, j]] = hval;
-                h[[j, i]] = hval;
-
-                let sval = if i == j {
-                    1.5 + 0.04 * i as Real
-                } else {
-                    (((i + 3) * (j + 1)) as Real).cos() * 0.01
-                };
-                s[[i, j]] = sval;
-                s[[j, i]] = sval;
-            }
-        }
-
-        let mut u = s.clone();
-        cholesky_upper_in_place(&mut u).unwrap();
-        let reduced = reduce_generalized_to_standard(&h, &u).unwrap();
-        let (evals, vecs) = eigenvalues_eigenvectors(&reduced).unwrap();
-        let lambda = Array2::from_diag(&evals);
-        let residual = reduced.dot(&vecs) - vecs.dot(&lambda);
-        let residual_norm = residual.iter().map(|v| v * v).sum::<Real>().sqrt();
-        let reduced_norm = reduced.iter().map(|v| v * v).sum::<Real>().sqrt();
-        let rel_residual = residual_norm / reduced_norm.max(1.0);
-
-        assert!(
-            rel_residual < 1.0e-8,
-            "standard eigensolver residual too large: {rel_residual:.3e}"
-        );
-    }
-
-    #[test]
-    fn test_dsyevr_full_spectrum_vectors_matches_symmetric_reference() {
-        let n = 6usize;
-        let mut a = Array2::zeros((n, n));
-        for i in 0..n {
-            for j in i..n {
-                let value = if i == j {
-                    2.0 + 0.31 * i as Real
-                } else {
-                    (((i + 2) * (j + 5)) as Real).sin() * 0.12
-                        + (((i + j + 3) as Real) * 0.19).cos() * 0.04
-                };
-                a[[i, j]] = value;
-                a[[j, i]] = value;
-            }
-        }
-
-        let (expected_values, expected_vectors) = symmetric_eigenpairs_upper_pure_rust(&a).unwrap();
-        let mut work = a.clone();
-        let (m, actual_values, actual_vectors) = dsyevr::dsyevr('V', 'A', 'U', &mut work).unwrap();
-
-        assert_eq!(m, n);
-        for i in 0..n {
-            assert!(
-                (actual_values[i] - expected_values[i]).abs() < 1.0e-10,
-                "eigenvalue {i} mismatch: {} vs {}",
-                actual_values[i],
-                expected_values[i]
-            );
-        }
-
-        let lambda = Array2::from_diag(&actual_values);
-        let residual = a.dot(&actual_vectors) - actual_vectors.dot(&lambda);
-        let residual_norm = residual.iter().map(|v| v * v).sum::<Real>().sqrt();
-        let a_norm = a.iter().map(|v| v * v).sum::<Real>().sqrt();
-        assert!(
-            residual_norm / a_norm.max(1.0) < 1.0e-10,
-            "DSYEVR residual too large"
-        );
-
-        let ortho = actual_vectors.t().dot(&actual_vectors) - Array2::<Real>::eye(n);
-        let ortho_max = ortho.iter().map(|v| v.abs()).fold(0.0_f64, Real::max);
-        assert!(ortho_max < 1.0e-10, "DSYEVR vectors not orthonormal");
-
-        for j in 0..n {
-            let dot = actual_vectors.column(j).dot(&expected_vectors.column(j));
-            assert!(
-                dot.abs() > 1.0 - 1.0e-8,
-                "eigenvector {j} differs from reference beyond sign"
-            );
-        }
+        let expected = [2.0, 5.0];
+        let (values, _) = eigenvalues_eigenvectors(&cases[2]).unwrap();
+        assert!((0..2).all(|i| (values[i] - expected[i]).abs() < 1e-12));
+        assert!(eigenvalues_eigenvectors(&Array2::zeros((2, 3))).is_err());
     }
 
     #[test]
@@ -2556,49 +2402,191 @@ pub(crate) mod tests {
         );
     }
 
+    /// Both generalized algorithms, through every allocating entry point, on
+    /// inputs whose strict lower triangles are garbage.
     #[test]
-    fn test_generalized_sygvr_residual_stays_small_on_dense_spd_case() {
-        let n = 12usize;
-        let mut h = Array2::zeros((n, n));
-        let mut s = Array2::zeros((n, n));
+    fn generalized_eigensolvers_satisfy_the_pencil_for_every_algorithm() {
+        use GeneralizedEigenAlgorithm::{Sygvd, Sygvr};
+        for pencil in generalized_pencils() {
+            let (h, s) = (&pencil.h, &pencil.s);
+            let n = h.nrows();
+            let (h_dirty, s_dirty) = (dirty_lower(h), dirty_lower(s));
+            let mut solutions = Vec::new();
+            for algorithm in [Sygvr, Sygvd] {
+                let (values, vectors) =
+                    solve_generalized_eigenvalue_with_algorithm(&h_dirty, &s_dirty, algorithm).unwrap();
+                assert_eq!((values.len(), vectors.dim()), (n, (n, n)));
+                assert!(values.iter().zip(values.iter().skip(1)).all(|(a, b)| a <= b));
+                let (residual, metric) = generalized_errors(h, s, &values, vectors.view());
+                assert!(
+                    residual < pencil.tolerance && metric < pencil.tolerance,
+                    "{} n={n} {algorithm:?}: residual {residual:e}, |CᵀSC - I| {metric:e}",
+                    pencil.label
+                );
 
-        for i in 0..n {
-            for j in i..n {
-                let hval = if i == j {
-                    5.0 + 0.23 * i as Real
-                } else {
-                    (((i + 1) * (j + 2)) as Real).sin() * 0.07
-                        + (((i + j + 4) as Real) * 0.13).cos() * 0.03
-                };
-                h[[i, j]] = hval;
-                h[[j, i]] = hval;
-
-                let sval = if i == j {
-                    1.5 + 0.04 * i as Real
-                } else {
-                    (((i + 3) * (j + 1)) as Real).cos() * 0.01
-                };
-                s[[i, j]] = sval;
-                s[[j, i]] = sval;
+                let mut solver = GeneralizedEigenSolver::new(n, algorithm).unwrap();
+                let mut into_values = Array1::zeros(n);
+                let mut into_vectors = Array2::zeros((n, n));
+                solver
+                    .solve_into(&h_dirty, &s_dirty, &mut into_values, &mut into_vectors)
+                    .unwrap();
+                assert!((&into_values - &values).iter().all(|v| v.abs() < 1e-12));
+                assert!(max_abs((&into_vectors - &vectors).view()) < 1e-10);
+                solutions.push(values);
             }
+            let scale = solutions[0].iter().fold(1.0_f64, |a, v| a.max(v.abs()));
+            let agreement = (&solutions[0] - &solutions[1]).iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+            assert!(
+                agreement < pencil.tolerance * scale,
+                "{} n={n}: SYGVR and SYGVD eigenvalues differ by {agreement:e}",
+                pencil.label
+            );
         }
 
-        let (evals, vecs) = solve_generalized_eigenvalue_sygvr(&h, &s).unwrap();
-        let lambda = Array2::from_diag(&evals);
-        let residual = h.dot(&vecs) - s.dot(&vecs.dot(&lambda));
-        let residual_norm = residual.iter().map(|v| v * v).sum::<Real>().sqrt();
-        let h_norm = h.iter().map(|v| v * v).sum::<Real>().sqrt();
-        let rel_residual = residual_norm / h_norm.max(1.0);
-
-        assert!(
-            rel_residual < 1.0e-8,
-            "generalized sygvr residual too large: {rel_residual:.3e}"
-        );
+        let (h, s) = (array![[1.0, 0.5], [0.5, 2.0]], array![[1.0, 0.2], [0.2, 1.0]]);
+        let (reference, _) = solve_generalized_eigenvalue_sygvr(&h, &s).unwrap();
+        for values in [
+            solve_generalized_eigenvalue(&h, &s).unwrap().0,
+            solve_generalized_eigenvalue_sygvd(&h, &s).unwrap().0,
+            generalized_eigenvalues(&h, &s).unwrap(),
+        ] {
+            assert!((&values - &reference).iter().all(|v| v.abs() < 1e-12));
+        }
+        let indefinite = array![[1.0, 0.0], [0.0, -1.0]];
+        for algorithm in [Sygvr, Sygvd] {
+            assert!(solve_generalized_eigenvalue_with_algorithm(&h, &indefinite, algorithm).is_err());
+        }
     }
 
-    #[cfg(feature = "portable-math")]
+    /// The prepared-overlap entry points agree with the allocating solve:
+    /// all values, the occupied projector of the leading vectors, zeroed
+    /// unrequested columns, and the SYGVD-only selected/workspace/standard
+    /// variants. Cases include a split pencil whose index range crosses the
+    /// block boundary and the water pencil with a deflated occupied block.
     #[test]
-    fn forced_portable_hermitian_eigensolver_is_faer() {
-        assert_eq!(hermitian_eigensolver_name(), "faer");
+    fn prepared_generalized_solves_match_the_allocating_solve() {
+        use GeneralizedEigenAlgorithm::{Sygvd, Sygvr};
+        let (water_h, water_s) = water_pencil();
+        let small_h = array![
+            [1.0, 0.5, 0.1, -0.2],
+            [0.5, 2.0, 0.2, 0.1],
+            [0.1, 0.2, 3.0, 0.3],
+            [-0.2, 0.1, 0.3, 4.0],
+        ];
+        let small_s = array![
+            [1.0, 0.2, 0.0, 0.0],
+            [0.2, 1.0, 0.1, 0.0],
+            [0.0, 0.1, 1.0, 0.1],
+            [0.0, 0.0, 0.1, 1.0],
+        ];
+        // The split case is checked for SYGVR's index range too once DSYEVR's
+        // `Index` path handles split tridiagonals: it currently returns
+        // duplicated, non-orthogonal vectors there (the `All` and value-range
+        // paths are correct).
+        let cases = [
+            (small_h, small_s, 2, true),
+            (water_h, water_s, 4, true),
+            (
+                block_diagonal(&spread_symmetric(30, 3), 2),
+                block_diagonal(&spd_overlap(30), 2),
+                20,
+                false,
+            ),
+            (spread_symmetric(169, 4), spd_overlap(169), 84, true),
+        ];
+        for (h, s, iu, sygvr_index_range) in &cases {
+            let (n, iu) = (h.nrows(), *iu);
+            let h_dirty = dirty_lower(h);
+            for algorithm in [Sygvr, Sygvd] {
+                let label = format!("n={n} iu={iu} {algorithm:?}");
+                let mut solver = GeneralizedEigenSolver::new(n, algorithm).unwrap();
+                let (values, vectors) = solver.solve(h, s).unwrap();
+                let occupied = projector(vectors.slice(s![.., ..iu]));
+                let vector_tail_tolerance = if algorithm == Sygvd { 1e-14 } else { 0.0 };
+                let check = |what: &str, got_values: &Array1<Real>, got: ArrayView2<'_, Real>, count: usize| {
+                    let value_error = (0..count)
+                        .map(|i| (got_values[i] - values[i]).abs())
+                        .fold(0.0_f64, Real::max);
+                    assert!(value_error < 1e-12, "{label} {what}: eigenvalue error {value_error:e}");
+                    let error = max_abs((&projector(got.slice(s![.., ..iu])) - &occupied).view());
+                    assert!(error < 1e-10, "{label} {what}: occupied projector error {error:e}");
+                };
+
+                let mut fresh = GeneralizedEigenSolver::new(n, algorithm).unwrap();
+                let (mut w, mut c) = (Array1::zeros(n), Array2::zeros((n, n)));
+                assert!(fresh.solve_into_prepared_in_place(&mut h.clone(), &mut w, &mut c).is_err());
+
+                solver.prepare_overlap(&dirty_lower(s)).unwrap();
+                let mut work = h_dirty.clone();
+                solver.solve_into_prepared_in_place(&mut work, &mut w, &mut c).unwrap();
+                check("solve_into_prepared_in_place", &w, c.view(), n);
+
+                let mut work = h_dirty.clone();
+                solver.solve_values_into_prepared_in_place(&mut work, &mut w).unwrap();
+                check("solve_values_into_prepared_in_place", &w, work.view(), n);
+
+                if algorithm == Sygvd || *sygvr_index_range {
+                    let mut work = h_dirty.clone();
+                    w.fill(0.0);
+                    solver.solve_values_up_to_prepared_in_place(&mut work, &mut w, iu).unwrap();
+                    match algorithm {
+                        Sygvd => check("solve_values_up_to_prepared_in_place", &w, work.view(), n),
+                        Sygvr => {
+                            check("solve_values_up_to_prepared_in_place", &w, work.view(), iu);
+                            assert!(w.slice(s![iu..]).iter().all(|v| v.is_infinite()));
+                        }
+                    }
+                    assert!(
+                        work.slice(s![.., iu..]).iter().all(|v| v.abs() <= vector_tail_tolerance),
+                        "{label}: unrequested vectors must be zero"
+                    );
+                }
+
+                if algorithm == Sygvr {
+                    assert!(solver.release_preparation_storage().is_err());
+                    assert!(GeneralizedEigenExecutionWorkspace::new(n, Sygvr).is_err());
+                    continue;
+                }
+
+                let x = solver.prepared_congruence_matrix().unwrap().clone();
+                assert!(identity_error(&x.t().dot(&s.dot(&x))) < 1e-10, "{label}: XᵀSX != I");
+
+                let grown = (iu + 1).min(n);
+                let mut calls = 0usize;
+                let mut selector = |seen: &[Real], initial: usize| {
+                    calls += 1;
+                    assert_eq!((seen.len(), initial), (n, iu));
+                    assert!(seen.windows(2).all(|w| w[0] <= w[1]));
+                    grown
+                };
+                let mut work = h_dirty.clone();
+                let accepted = solver
+                    .solve_values_up_to_selected_prepared_in_place(&mut work, &mut w, iu, &mut selector)
+                    .unwrap();
+                assert_eq!((calls, accepted), (1, grown));
+                check("selected", &w, work.view(), n);
+                assert!(work.slice(s![.., grown..]).iter().all(|v| v.abs() < 1e-14));
+
+                let mut work = h_dirty.clone();
+                solver.reduce_prepared_symmetric_in_place(&mut work).unwrap();
+                solver.solve_standard_values_into_prepared_in_place(&mut work, &mut w).unwrap();
+                check("standard", &w, work.view(), n);
+
+                let mut work = h_dirty.clone();
+                solver.reduce_prepared_symmetric_in_place(&mut work).unwrap();
+                solver.solve_standard_values_up_to_prepared_in_place(&mut work, &mut w, iu).unwrap();
+                check("standard up to", &w, work.view(), n);
+
+                let mut detached = GeneralizedEigenSolver::new(n, Sygvd).unwrap();
+                detached.prepare_overlap(s).unwrap();
+                detached.release_preparation_storage().unwrap();
+                let mut workspace = GeneralizedEigenExecutionWorkspace::new(n, Sygvd).unwrap();
+                let mut work = h_dirty.clone();
+                detached
+                    .solve_values_up_to_prepared_in_place_with_workspace(&mut work, &mut w, iu, &mut workspace)
+                    .unwrap();
+                check("released storage + external workspace", &w, work.view(), n);
+            }
+        }
     }
 }

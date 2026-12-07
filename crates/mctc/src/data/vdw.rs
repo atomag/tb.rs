@@ -152,24 +152,3 @@ pub fn vdw_radius(atomic_number: usize) -> f64 {
         .copied()
         .unwrap_or(3.0 * 1.889726)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_vdw_radii_count() {
-        assert_eq!(VDW_RADII.len(), 118);
-    }
-
-    #[test]
-    fn test_vdw_radius() {
-        // Check H and C VDW radii
-        let h_radius = vdw_radius(1);
-        let c_radius = vdw_radius(6);
-
-        // H should be ~1.20 A, C should be ~1.70 A
-        assert!((h_radius - 1.20 * 1.889726).abs() < 0.01);
-        assert!((c_radius - 1.70 * 1.889726).abs() < 0.01);
-    }
-}

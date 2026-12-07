@@ -417,25 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn test_make_local_header() {
-        let header = make_local_header(b"test.npy");
-        assert_eq!(header.len(), 30 + 8); // 30 + "test.npy".len()
-        assert_eq!(&header[0..4], &ZIP_LOCAL_SIG.to_le_bytes());
-        assert_eq!(u16::from_le_bytes([header[6], header[7]]), 0);
-        assert_eq!(u32::from_le_bytes(header[14..18].try_into().unwrap()), 0);
-        assert_eq!(u32::from_le_bytes(header[18..22].try_into().unwrap()), 0);
-        assert_eq!(u32::from_le_bytes(header[22..26].try_into().unwrap()), 0);
-    }
-
-    #[test]
-    fn test_make_footer() {
-        let footer = make_footer(1, 200, 120);
-        assert_eq!(footer.len(), 22);
-        assert_eq!(&footer[0..4], &ZIP_FOOTER_SIG.to_le_bytes());
-    }
-
-    #[test]
-    fn test_save_npz_archive_writes_multiple_entries() {
+    fn npz_archive_roundtrips_with_consistent_zip_records() {
         let path = temp_path("multi-entry.npz");
         let entries = vec![
             NpzArray::f64("tblite0_kt", vec![0.01], vec![1]),
@@ -494,68 +476,21 @@ mod tests {
         }
         assert_eq!(offset, central_offset + central_size);
 
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn test_save_npz_archive_streams_and_patches_local_header() {
-        let path = temp_path("streaming-patched-header.npz");
-        save_npz_archive(
-            &path,
-            &[NpzArray::f64("values", vec![1.0, 2.0, 3.0], vec![3])],
-        )
-        .unwrap();
-
-        let archive = std::fs::read(&path).unwrap();
+        // Streamed local headers are patched afterwards; external zip readers
+        // require their CRC and sizes to match the central directory.
         assert_eq!(&archive[0..4], &ZIP_LOCAL_SIG.to_le_bytes());
-        let bit_flag = u16::from_le_bytes([archive[6], archive[7]]);
-        assert_eq!(bit_flag, 0);
-        let local_crc = u32::from_le_bytes(archive[14..18].try_into().unwrap());
-        let local_compressed = u32::from_le_bytes(archive[18..22].try_into().unwrap());
-        let local_uncompressed = u32::from_le_bytes(archive[22..26].try_into().unwrap());
-        assert_ne!(local_crc, 0);
-        assert_eq!(local_compressed, local_uncompressed);
-        assert!(local_uncompressed > 24);
-
-        let footer_offset = archive
-            .windows(4)
-            .rposition(|bytes| bytes == ZIP_FOOTER_SIG.to_le_bytes())
-            .unwrap();
-        let central_offset = u32::from_le_bytes([
-            archive[footer_offset + 16],
-            archive[footer_offset + 17],
-            archive[footer_offset + 18],
-            archive[footer_offset + 19],
-        ]) as usize;
+        assert_eq!(u16::from_le_bytes([archive[6], archive[7]]), 0);
+        assert_ne!(u32::from_le_bytes(archive[14..18].try_into().unwrap()), 0);
+        assert_eq!(archive[18..22], archive[22..26]);
         assert_eq!(
-            &archive[central_offset..central_offset + 4],
-            &ZIP_GLOBAL_SIG.to_le_bytes()
+            archive[central_offset + 16..central_offset + 28],
+            archive[14..26]
         );
+        assert_eq!(crc32_hash(b"hello", 0), 0x3610a686);
         assert_eq!(
-            u32::from_le_bytes(
-                archive[central_offset + 16..central_offset + 20]
-                    .try_into()
-                    .unwrap()
-            ),
-            local_crc
+            crc32_hash(b" world", crc32_hash(b"hello", 0)),
+            crc32_hash(b"hello world", 0)
         );
-        assert_eq!(
-            u32::from_le_bytes(
-                archive[central_offset + 20..central_offset + 24]
-                    .try_into()
-                    .unwrap()
-            ),
-            local_compressed
-        );
-        assert_eq!(
-            u32::from_le_bytes(
-                archive[central_offset + 24..central_offset + 28]
-                    .try_into()
-                    .unwrap()
-            ),
-            local_uncompressed
-        );
-        assert_eq!(load_npz_rdp(&path, "values").unwrap(), vec![1.0, 2.0, 3.0]);
 
         let _ = std::fs::remove_file(&path);
     }

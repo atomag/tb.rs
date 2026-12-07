@@ -1172,34 +1172,11 @@ fn packed_from_full_upper(full: &[f32], n: usize) -> Vec<f32> {
 const FULL_UPPER_BLOCK_SIZE: usize = 32;
 
 #[cfg(test)]
-const FULL_UPPER_SYTRI2X_BLOCK_SIZE: usize = 16;
-
-#[cfg(test)]
 fn invert_full_upper_f32(matrix: &[f32], n: usize, context: &str) -> Result<Vec<f32>> {
     let mut factors = full_upper_from_packed(matrix, n);
     let pivot = sytrf_full_upper_blocked_f32(&mut factors, n, FULL_UPPER_BLOCK_SIZE)
         .map_err(|err| Error::Linalg(format!("{context} factorization failed: {err}")))?;
     sytri_full_upper_f32(&mut factors, n, &pivot)
-        .map_err(|err| Error::Linalg(format!("{context} inverse failed: {err}")))?;
-    Ok(factors)
-}
-
-#[cfg(test)]
-fn invert_full_upper_sytri2x_f32(matrix: &[f32], n: usize, context: &str) -> Result<Vec<f32>> {
-    invert_full_upper_sytri2x_block_f32(matrix, n, context, FULL_UPPER_SYTRI2X_BLOCK_SIZE)
-}
-
-#[cfg(test)]
-fn invert_full_upper_sytri2x_block_f32(
-    matrix: &[f32],
-    n: usize,
-    context: &str,
-    block_size: usize,
-) -> Result<Vec<f32>> {
-    let mut factors = full_upper_from_packed(matrix, n);
-    let pivot = sytrf_full_upper_blocked_f32(&mut factors, n, FULL_UPPER_BLOCK_SIZE)
-        .map_err(|err| Error::Linalg(format!("{context} factorization failed: {err}")))?;
-    sytri2x_full_upper_f32(&mut factors, n, &pivot, block_size)
         .map_err(|err| Error::Linalg(format!("{context} inverse failed: {err}")))?;
     Ok(factors)
 }
@@ -1215,27 +1192,6 @@ fn solve_full_upper_f32_owned(
         .map_err(|err| Error::Linalg(format!("{context} factorization failed: {err}")))?;
     sytrs_full_upper_f32(&matrix, n, &pivot, rhs)
         .map_err(|err| Error::Linalg(format!("{context} solve failed: {err}")))
-}
-
-#[cfg(test)]
-fn axpy_full_upper_in_place(target: &mut [f32], source: &[f32], n: usize, alpha: f32) {
-    debug_assert_eq!(target.len(), n * n);
-    debug_assert_eq!(source.len(), n * n);
-    const COLUMN_TILE: usize = 32;
-    let mut col_block = 0usize;
-    while col_block < n {
-        let col_end = (col_block + COLUMN_TILE).min(n);
-        for col in col_block..col_end {
-            let start = full_upper_index(n, 0, col);
-            let len = col + 1;
-            saxpy_prefix(
-                alpha,
-                &source[start..start + len],
-                &mut target[start..start + len],
-            );
-        }
-        col_block = col_end;
-    }
 }
 
 #[cfg(test)]
@@ -1946,970 +1902,6 @@ fn sytri_full_upper_f32(a: &mut [f32], n: usize, ipiv: &[i32]) -> Result<()> {
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-fn sytri2x_full_upper_f32(a: &mut [f32], n: usize, ipiv: &[i32], block_size: usize) -> Result<()> {
-    if a.len() != n * n || ipiv.len() != n {
-        return Err(Error::InvalidInput(
-            "sytri2x: inconsistent full inverse dimensions".to_string(),
-        ));
-    }
-    if n == 0 {
-        return Ok(());
-    }
-
-    for info in (1..=n).rev() {
-        if ipiv[info - 1] > 0 && a[full_upper_index(n, info - 1, info - 1)] == 0.0 {
-            return Err(Error::Numerical(format!(
-                "sytri2x: zero diagonal block at {info}"
-            )));
-        }
-    }
-
-    let mut d_offdiag = vec![0.0_f32; n];
-    syconv_full_upper_convert(a, n, ipiv, &mut d_offdiag);
-    strtri_unit_upper_blocked(a, n, block_size);
-
-    let mut invd0 = vec![0.0_f32; n];
-    let mut invd1 = vec![0.0_f32; n];
-    let mut k = 0usize;
-    while k < n {
-        if ipiv[k] > 0 {
-            invd0[k] = 1.0 / a[full_upper_index(n, k, k)];
-            invd1[k] = 0.0;
-            k += 1;
-        } else {
-            let t = d_offdiag[k + 1];
-            let ak = a[full_upper_index(n, k, k)] / t;
-            let akp1 = a[full_upper_index(n, k + 1, k + 1)] / t;
-            let akkp1 = d_offdiag[k + 1] / t;
-            let d = t * (ak * akp1 - 1.0);
-            invd0[k] = akp1 / d;
-            invd1[k] = -akkp1 / d;
-            invd0[k + 1] = -akkp1 / d;
-            invd1[k + 1] = ak / d;
-            k += 2;
-        }
-    }
-
-    let nb = block_size.max(1).min(n);
-    let max_panel = (nb + 1).min(n);
-    let mut u11 = vec![0.0_f32; max_panel * max_panel];
-    let mut panel_row0 = vec![0.0_f32; max_panel];
-    let mut panel_row1 = vec![0.0_f32; max_panel];
-
-    let mut cut = n;
-    while cut > 0 {
-        let mut nnb = nb.min(cut);
-        if cut > nnb {
-            let negative_pivots = ipiv[cut - nnb..cut]
-                .iter()
-                .filter(|&&pivot| pivot < 0)
-                .count();
-            if negative_pivots % 2 == 1 {
-                nnb += 1;
-            }
-        }
-        cut -= nnb;
-
-        for col in 0..nnb {
-            for row in 0..nnb {
-                u11[col * max_panel + row] = if row == col {
-                    1.0
-                } else if row < col {
-                    a[full_upper_index(n, cut + row, cut + col)]
-                } else {
-                    0.0
-                };
-            }
-        }
-
-        apply_inverse_d_to_block(&mut u11, max_panel, nnb, nnb, ipiv, &invd0, &invd1, cut);
-
-        strmm_ut_panel(a, n, cut, nnb, nnb, &mut u11, max_panel);
-        for col in 0..nnb {
-            for row in 0..=col {
-                a[full_upper_index(n, cut + row, cut + col)] = u11[col * max_panel + row];
-            }
-        }
-
-        apply_inverse_d_to_full_upper_panel_and_accumulate_product(
-            a,
-            n,
-            cut,
-            nnb,
-            ipiv,
-            &invd0,
-            &invd1,
-            &mut panel_row0,
-            &mut panel_row1,
-        );
-        strmm_ut_full_upper_panel_direct(a, n, cut, nnb);
-    }
-
-    let mut i = 1usize;
-    while i <= n {
-        if ipiv[i - 1] > 0 {
-            let ip = ipiv[i - 1] as usize;
-            if i < ip {
-                syswapr_full_upper_f32(a, n, i - 1, ip - 1);
-            } else if i > ip {
-                syswapr_full_upper_f32(a, n, ip - 1, i - 1);
-            }
-        } else {
-            let ip = (-ipiv[i - 1]) as usize;
-            i += 1;
-            if i - 1 < ip {
-                syswapr_full_upper_f32(a, n, i - 2, ip - 1);
-            } else if i - 1 > ip {
-                syswapr_full_upper_f32(a, n, ip - 1, i - 2);
-            }
-        }
-        i += 1;
-    }
-
-    Ok(())
-}
-
-#[cfg(test)]
-fn syconv_full_upper_convert(a: &mut [f32], n: usize, ipiv: &[i32], e: &mut [f32]) {
-    debug_assert_eq!(a.len(), n * n);
-    debug_assert_eq!(ipiv.len(), n);
-    debug_assert_eq!(e.len(), n);
-    e.fill(0.0);
-
-    let mut i = n;
-    while i > 1 {
-        if ipiv[i - 1] < 0 {
-            e[i - 1] = a[full_upper_index(n, i - 2, i - 1)];
-            a[full_upper_index(n, i - 2, i - 1)] = 0.0;
-            i -= 1;
-        }
-        i -= 1;
-    }
-
-    i = n;
-    while i >= 1 {
-        if ipiv[i - 1] > 0 {
-            let ip = ipiv[i - 1] as usize;
-            if i < n {
-                for col in i..n {
-                    a.swap(
-                        full_upper_index(n, ip - 1, col),
-                        full_upper_index(n, i - 1, col),
-                    );
-                }
-            }
-        } else {
-            let ip = (-ipiv[i - 1]) as usize;
-            if i < n {
-                for col in i..n {
-                    a.swap(
-                        full_upper_index(n, ip - 1, col),
-                        full_upper_index(n, i - 2, col),
-                    );
-                }
-            }
-            i -= 1;
-        }
-        if i == 1 {
-            break;
-        }
-        i -= 1;
-    }
-}
-
-#[cfg(test)]
-fn trtri_unit_full_upper_f32(a: &mut [f32], n: usize) {
-    debug_assert_eq!(a.len(), n * n);
-    for col in 0..n {
-        let col_base = col * n;
-        for row in 0..col {
-            let mut value = a[col_base + row];
-            for inner in (row + 1)..col {
-                value += a[inner * n + row] * a[col_base + inner];
-            }
-            a[col_base + row] = -value;
-        }
-    }
-}
-
-#[cfg(test)]
-fn strtri_unit_upper_blocked(a: &mut [f32], n: usize, block_size: usize) {
-    debug_assert_eq!(a.len(), n * n);
-    let nb = block_size.max(1).min(n.max(1));
-    if n == 0 {
-        return;
-    }
-    if nb <= 1 || nb >= n {
-        trtri_unit_full_upper_f32(a, n);
-        return;
-    }
-
-    let mut start = 0usize;
-    while start < n {
-        let cols = (n - start).min(nb);
-        if start > 0 {
-            strtri_unit_upper_panel_direct(a, n, start, cols);
-        }
-        strtri_unit_upper_block(a, n, start, cols);
-        start += cols;
-    }
-}
-
-#[cfg(test)]
-fn strtri_unit_upper_block(a: &mut [f32], n: usize, offset: usize, size: usize) {
-    for col in 0..size {
-        let matrix_col = offset + col;
-        let col_base = matrix_col * n + offset;
-        for row in 0..col {
-            let mut value = a[col_base + row];
-            for inner in (row + 1)..col {
-                value += a[(offset + inner) * n + offset + row] * a[col_base + inner];
-            }
-            a[col_base + row] = -value;
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strtri_unit_upper_panel_direct(a: &mut [f32], n: usize, start: usize, cols: usize) {
-    strmm_un_full_upper_panel(a, n, start, cols);
-    strsm_ru_full_upper_panel(a, n, start, cols, -1.0);
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strmm_un_full_upper_panel(a: &mut [f32], n: usize, rows: usize, cols: usize) {
-    assert!(a.len() >= n * n);
-    assert!(rows <= n);
-    assert!(rows + cols <= n);
-
-    for col in 0..cols {
-        let target_base = (rows + col) * n;
-        let (previous_columns, current_and_tail) = a.split_at_mut(target_base);
-        let current = &mut current_and_tail[..rows];
-        for inner in 1..rows {
-            let scale = current[inner];
-            if scale != 0.0 {
-                let source = inner * n;
-                saxpy_contiguous(
-                    scale,
-                    &previous_columns[source..source + inner],
-                    &mut current[..inner],
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strsm_ru_full_upper_panel(a: &mut [f32], n: usize, rows: usize, cols: usize, alpha: f32) {
-    assert!(a.len() >= n * n);
-    assert!(rows <= n);
-    assert!(rows + cols <= n);
-
-    for col in 0..cols {
-        let current_base = (rows + col) * n;
-        let (previous_columns, current_and_tail) = a.split_at_mut(current_base);
-        let (current, panel_tail) = current_and_tail.split_at_mut(rows);
-        scale_contiguous(current, alpha);
-        let u_col = &panel_tail[..col];
-        for prev in 0..col {
-            let scale = u_col[prev];
-            if scale != 0.0 {
-                let previous_base = (rows + prev) * n;
-                saxpy_contiguous(
-                    -scale,
-                    &previous_columns[previous_base..previous_base + rows],
-                    current,
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strmm_un_panel(
-    a: &[f32],
-    n: usize,
-    offset: usize,
-    rows: usize,
-    cols: usize,
-    block: &mut [f32],
-    leading_dim: usize,
-) {
-    for col in 0..cols {
-        let block_base = col * leading_dim;
-        for inner in 1..rows {
-            let scale = block[block_base + inner];
-            if scale == 0.0 {
-                continue;
-            }
-            let a_start = full_upper_index(n, offset, offset + inner);
-            saxpy_contiguous(
-                scale,
-                &a[a_start..a_start + inner],
-                &mut block[block_base..block_base + inner],
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strmm_un_triangular_panel(
-    a: &[f32],
-    n: usize,
-    offset: usize,
-    k0: usize,
-    k1: usize,
-    cols: usize,
-    block: &mut [f32],
-    leading_dim: usize,
-) {
-    let mut col = 0usize;
-    while col < cols {
-        let block_base = col * leading_dim;
-        let mut k = k0 + 1;
-        while k < k1 {
-            let scale = block[block_base + k];
-            if scale != 0.0 {
-                let a_base = (offset + k) * n + offset + k0;
-                let mut row = k0;
-                while row < k {
-                    block[block_base + row] += scale * a[a_base + row - k0];
-                    row += 1;
-                }
-            }
-            k += 1;
-        }
-        col += 1;
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strmm_un_panel_packed_source_mr4_nr4_kc16(
-    a: &[f32],
-    n: usize,
-    offset: usize,
-    rows: usize,
-    cols: usize,
-    block: &mut [f32],
-    leading_dim: usize,
-) {
-    assert!(offset + rows <= n);
-    assert!(a.len() >= n * n);
-    assert!(block.len() >= leading_dim * cols);
-    assert!(leading_dim >= rows);
-
-    const KC: usize = 16;
-    if rows <= 1 || cols == 0 {
-        return;
-    }
-
-    let mut bpack = vec![0.0_f32; KC * cols];
-    let mut k0 = 1usize;
-    while k0 < rows {
-        let k1 = (k0 + KC).min(rows);
-        let depth = k1 - k0;
-        strmm_un_pack_source_panel(k0, depth, cols, block, leading_dim, &mut bpack);
-
-        let mut col = 0usize;
-        while col + 4 <= cols {
-            let mut row = 0usize;
-            while row + 4 <= k0 {
-                strmm_un_packed_prefix_kernel_4x4(
-                    a,
-                    n,
-                    offset,
-                    row,
-                    k0,
-                    depth,
-                    col,
-                    cols,
-                    &bpack,
-                    block,
-                    leading_dim,
-                );
-                row += 4;
-            }
-            while row < k0 {
-                strmm_un_packed_prefix_row_4(
-                    a,
-                    n,
-                    offset,
-                    row,
-                    k0,
-                    depth,
-                    col,
-                    cols,
-                    &bpack,
-                    block,
-                    leading_dim,
-                );
-                row += 1;
-            }
-            col += 4;
-        }
-        while col < cols {
-            let mut row = 0usize;
-            while row < k0 {
-                strmm_un_packed_prefix_row_1(
-                    a,
-                    n,
-                    offset,
-                    row,
-                    k0,
-                    depth,
-                    col,
-                    cols,
-                    &bpack,
-                    block,
-                    leading_dim,
-                );
-                row += 1;
-            }
-            col += 1;
-        }
-
-        strmm_un_triangular_panel(a, n, offset, k0, k1, cols, block, leading_dim);
-        k0 = k1;
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strmm_un_pack_source_panel(
-    k0: usize,
-    depth: usize,
-    cols: usize,
-    block: &[f32],
-    leading_dim: usize,
-    bpack: &mut [f32],
-) {
-    assert!(bpack.len() >= depth * cols);
-    let mut rel = 0usize;
-    while rel < depth {
-        let source_row = k0 + rel;
-        let target = rel * cols;
-        let mut col = 0usize;
-        while col < cols {
-            bpack[target + col] = block[col * leading_dim + source_row];
-            col += 1;
-        }
-        rel += 1;
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn strmm_un_packed_prefix_kernel_4x4(
-    a: &[f32],
-    n: usize,
-    offset: usize,
-    row: usize,
-    k0: usize,
-    depth: usize,
-    col: usize,
-    cols: usize,
-    bpack: &[f32],
-    block: &mut [f32],
-    leading_dim: usize,
-) {
-    let col0 = col * leading_dim;
-    let col1 = col0 + leading_dim;
-    let col2 = col1 + leading_dim;
-    let col3 = col2 + leading_dim;
-
-    let mut c00 = block[col0 + row];
-    let mut c10 = block[col0 + row + 1];
-    let mut c20 = block[col0 + row + 2];
-    let mut c30 = block[col0 + row + 3];
-
-    let mut c01 = block[col1 + row];
-    let mut c11 = block[col1 + row + 1];
-    let mut c21 = block[col1 + row + 2];
-    let mut c31 = block[col1 + row + 3];
-
-    let mut c02 = block[col2 + row];
-    let mut c12 = block[col2 + row + 1];
-    let mut c22 = block[col2 + row + 2];
-    let mut c32 = block[col2 + row + 3];
-
-    let mut c03 = block[col3 + row];
-    let mut c13 = block[col3 + row + 1];
-    let mut c23 = block[col3 + row + 2];
-    let mut c33 = block[col3 + row + 3];
-
-    let mut rel = 0usize;
-    while rel < depth {
-        let a_base = (offset + k0 + rel) * n + offset + row;
-        let a_values = &a[a_base..a_base + 4];
-        let b_base = rel * cols + col;
-        let b_values = &bpack[b_base..b_base + 4];
-
-        let a0 = a_values[0];
-        let a1 = a_values[1];
-        let a2 = a_values[2];
-        let a3 = a_values[3];
-        let b0 = b_values[0];
-        let b1 = b_values[1];
-        let b2 = b_values[2];
-        let b3 = b_values[3];
-
-        c00 += a0 * b0;
-        c10 += a1 * b0;
-        c20 += a2 * b0;
-        c30 += a3 * b0;
-
-        c01 += a0 * b1;
-        c11 += a1 * b1;
-        c21 += a2 * b1;
-        c31 += a3 * b1;
-
-        c02 += a0 * b2;
-        c12 += a1 * b2;
-        c22 += a2 * b2;
-        c32 += a3 * b2;
-
-        c03 += a0 * b3;
-        c13 += a1 * b3;
-        c23 += a2 * b3;
-        c33 += a3 * b3;
-
-        rel += 1;
-    }
-
-    block[col0 + row] = c00;
-    block[col0 + row + 1] = c10;
-    block[col0 + row + 2] = c20;
-    block[col0 + row + 3] = c30;
-
-    block[col1 + row] = c01;
-    block[col1 + row + 1] = c11;
-    block[col1 + row + 2] = c21;
-    block[col1 + row + 3] = c31;
-
-    block[col2 + row] = c02;
-    block[col2 + row + 1] = c12;
-    block[col2 + row + 2] = c22;
-    block[col2 + row + 3] = c32;
-
-    block[col3 + row] = c03;
-    block[col3 + row + 1] = c13;
-    block[col3 + row + 2] = c23;
-    block[col3 + row + 3] = c33;
-}
-
-#[cfg(test)]
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn strmm_un_packed_prefix_row_4(
-    a: &[f32],
-    n: usize,
-    offset: usize,
-    row: usize,
-    k0: usize,
-    depth: usize,
-    col: usize,
-    cols: usize,
-    bpack: &[f32],
-    block: &mut [f32],
-    leading_dim: usize,
-) {
-    let col0 = col * leading_dim;
-    let col1 = col0 + leading_dim;
-    let col2 = col1 + leading_dim;
-    let col3 = col2 + leading_dim;
-
-    let mut c0 = block[col0 + row];
-    let mut c1 = block[col1 + row];
-    let mut c2 = block[col2 + row];
-    let mut c3 = block[col3 + row];
-
-    let mut rel = 0usize;
-    while rel < depth {
-        let a_value = a[(offset + k0 + rel) * n + offset + row];
-        let b_base = rel * cols + col;
-        let b_values = &bpack[b_base..b_base + 4];
-        c0 += a_value * b_values[0];
-        c1 += a_value * b_values[1];
-        c2 += a_value * b_values[2];
-        c3 += a_value * b_values[3];
-        rel += 1;
-    }
-
-    block[col0 + row] = c0;
-    block[col1 + row] = c1;
-    block[col2 + row] = c2;
-    block[col3 + row] = c3;
-}
-
-#[cfg(test)]
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn strmm_un_packed_prefix_row_1(
-    a: &[f32],
-    n: usize,
-    offset: usize,
-    row: usize,
-    k0: usize,
-    depth: usize,
-    col: usize,
-    cols: usize,
-    bpack: &[f32],
-    block: &mut [f32],
-    leading_dim: usize,
-) {
-    let base = col * leading_dim;
-    let mut value = block[base + row];
-    let mut rel = 0usize;
-    while rel < depth {
-        value += a[(offset + k0 + rel) * n + offset + row] * bpack[rel * cols + col];
-        rel += 1;
-    }
-    block[base + row] = value;
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strsm_ru_panel(
-    a: &[f32],
-    n: usize,
-    offset: usize,
-    cols: usize,
-    block: &mut [f32],
-    leading_dim: usize,
-    rows: usize,
-    alpha: f32,
-) {
-    for col in 0..cols {
-        let current_base = col * leading_dim;
-        scale_contiguous(&mut block[current_base..current_base + rows], alpha);
-        let u_start = full_upper_index(n, offset, offset + col);
-        let u_col = &a[u_start..u_start + col];
-        for prev in 0..col {
-            let scale = u_col[prev];
-            if scale == 0.0 {
-                continue;
-            }
-            let prev_base = prev * leading_dim;
-            let (previous, current_and_tail) = block.split_at_mut(current_base);
-            let current = &mut current_and_tail[..rows];
-            let previous = &previous[prev_base..prev_base + rows];
-            saxpy_contiguous(-scale, previous, current);
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn sgemm_tn_upper(
-    a: &[f32],
-    n: usize,
-    cut: usize,
-    cols: usize,
-    right: &[f32],
-    right_ld: usize,
-    product: &mut [f32],
-    product_ld: usize,
-) {
-    for col in 0..cols {
-        let right_col = &right[col * right_ld..col * right_ld + cut];
-        for row in 0..=col {
-            let left_start = full_upper_index(n, 0, cut + row);
-            let left_col = &a[left_start..left_start + cut];
-            product[col * product_ld + row] = sdot_unrolled(left_col, right_col);
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn sgemm_tn_upper_add_to_self_full_upper(
-    a: &mut [f32],
-    n: usize,
-    cut: usize,
-    cols: usize,
-    right: &[f32],
-    right_ld: usize,
-) {
-    debug_assert_eq!(a.len(), n * n);
-    for col in 0..cols {
-        let right_col = &right[col * right_ld..col * right_ld + cut];
-        for row in 0..=col {
-            let left_start = full_upper_index(n, 0, cut + row);
-            let sum = {
-                let left_col = &a[left_start..left_start + cut];
-                sdot_unrolled(left_col, right_col)
-            };
-            a[full_upper_index(n, cut + row, cut + col)] += sum;
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn sdot_unrolled(left: &[f32], right: &[f32]) -> f32 {
-    debug_assert_eq!(left.len(), right.len());
-    let len = left.len();
-    let mut sum0 = 0.0_f32;
-    let mut sum1 = 0.0_f32;
-    let mut sum2 = 0.0_f32;
-    let mut sum3 = 0.0_f32;
-    let mut sum4 = 0.0_f32;
-    let mut sum5 = 0.0_f32;
-    let mut sum6 = 0.0_f32;
-    let mut sum7 = 0.0_f32;
-    let mut idx = 0usize;
-    let left_ptr = left.as_ptr();
-    let right_ptr = right.as_ptr();
-    unsafe {
-        while idx + 8 <= len {
-            sum0 += *left_ptr.add(idx) * *right_ptr.add(idx);
-            sum1 += *left_ptr.add(idx + 1) * *right_ptr.add(idx + 1);
-            sum2 += *left_ptr.add(idx + 2) * *right_ptr.add(idx + 2);
-            sum3 += *left_ptr.add(idx + 3) * *right_ptr.add(idx + 3);
-            sum4 += *left_ptr.add(idx + 4) * *right_ptr.add(idx + 4);
-            sum5 += *left_ptr.add(idx + 5) * *right_ptr.add(idx + 5);
-            sum6 += *left_ptr.add(idx + 6) * *right_ptr.add(idx + 6);
-            sum7 += *left_ptr.add(idx + 7) * *right_ptr.add(idx + 7);
-            idx += 8;
-        }
-    }
-    let mut sum = ((sum0 + sum1) + (sum2 + sum3)) + ((sum4 + sum5) + (sum6 + sum7));
-    while idx < len {
-        unsafe {
-            sum += *left_ptr.add(idx) * *right_ptr.add(idx);
-        }
-        idx += 1;
-    }
-    sum
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn scale_contiguous(values: &mut [f32], scale: f32) {
-    if scale == 1.0 {
-        return;
-    }
-    let len = values.len();
-    let ptr = values.as_mut_ptr();
-    let mut idx = 0usize;
-    unsafe {
-        while idx + 8 <= len {
-            *ptr.add(idx) *= scale;
-            *ptr.add(idx + 1) *= scale;
-            *ptr.add(idx + 2) *= scale;
-            *ptr.add(idx + 3) *= scale;
-            *ptr.add(idx + 4) *= scale;
-            *ptr.add(idx + 5) *= scale;
-            *ptr.add(idx + 6) *= scale;
-            *ptr.add(idx + 7) *= scale;
-            idx += 8;
-        }
-        while idx < len {
-            *ptr.add(idx) *= scale;
-            idx += 1;
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn saxpy_contiguous(alpha: f32, x: &[f32], y: &mut [f32]) {
-    debug_assert_eq!(x.len(), y.len());
-    let len = x.len();
-    let x_ptr = x.as_ptr();
-    let y_ptr = y.as_mut_ptr();
-    let mut idx = 0usize;
-    unsafe {
-        while idx + 8 <= len {
-            *y_ptr.add(idx) += alpha * *x_ptr.add(idx);
-            *y_ptr.add(idx + 1) += alpha * *x_ptr.add(idx + 1);
-            *y_ptr.add(idx + 2) += alpha * *x_ptr.add(idx + 2);
-            *y_ptr.add(idx + 3) += alpha * *x_ptr.add(idx + 3);
-            *y_ptr.add(idx + 4) += alpha * *x_ptr.add(idx + 4);
-            *y_ptr.add(idx + 5) += alpha * *x_ptr.add(idx + 5);
-            *y_ptr.add(idx + 6) += alpha * *x_ptr.add(idx + 6);
-            *y_ptr.add(idx + 7) += alpha * *x_ptr.add(idx + 7);
-            idx += 8;
-        }
-        while idx < len {
-            *y_ptr.add(idx) += alpha * *x_ptr.add(idx);
-            idx += 1;
-        }
-    }
-}
-
-#[cfg(test)]
-fn apply_inverse_d_to_block(
-    block: &mut [f32],
-    leading_dim: usize,
-    rows: usize,
-    cols: usize,
-    ipiv: &[i32],
-    invd0: &[f32],
-    invd1: &[f32],
-    pivot_offset: usize,
-) {
-    let mut row = 0usize;
-    while row < rows {
-        let global = pivot_offset + row;
-        if ipiv[global] > 0 {
-            for col in 0..cols {
-                block[col * leading_dim + row] *= invd0[global];
-            }
-            row += 1;
-        } else {
-            for col in 0..cols {
-                let first = block[col * leading_dim + row];
-                let second = block[col * leading_dim + row + 1];
-                block[col * leading_dim + row] = invd0[global] * first + invd1[global] * second;
-                block[col * leading_dim + row + 1] =
-                    invd0[global + 1] * first + invd1[global + 1] * second;
-            }
-            row += 2;
-        }
-    }
-}
-
-#[cfg(test)]
-fn apply_inverse_d_to_full_upper_panel_and_accumulate_product(
-    a: &mut [f32],
-    n: usize,
-    cut: usize,
-    cols: usize,
-    ipiv: &[i32],
-    invd0: &[f32],
-    invd1: &[f32],
-    row0: &mut [f32],
-    row1: &mut [f32],
-) {
-    debug_assert_eq!(a.len(), n * n);
-    debug_assert!(cut + cols <= n);
-    debug_assert!(row0.len() >= cols);
-    debug_assert!(row1.len() >= cols);
-
-    let mut row = 0usize;
-    while row < cut {
-        if ipiv[row] > 0 {
-            for col in 0..cols {
-                row0[col] = a[full_upper_index(n, row, cut + col)];
-            }
-
-            let scale = invd0[row];
-            for col in 0..cols {
-                let transformed = scale * row0[col];
-                for product_row in 0..=col {
-                    let target = full_upper_index(n, cut + product_row, cut + col);
-                    a[target] += row0[product_row] * transformed;
-                }
-                a[full_upper_index(n, row, cut + col)] = transformed;
-            }
-            row += 1;
-        } else {
-            debug_assert!(row + 1 < cut);
-            for col in 0..cols {
-                row0[col] = a[full_upper_index(n, row, cut + col)];
-                row1[col] = a[full_upper_index(n, row + 1, cut + col)];
-            }
-
-            let first0 = invd0[row];
-            let first1 = invd1[row];
-            let second0 = invd0[row + 1];
-            let second1 = invd1[row + 1];
-            for col in 0..cols {
-                let transformed0 = first0 * row0[col] + first1 * row1[col];
-                let transformed1 = second0 * row0[col] + second1 * row1[col];
-                for product_row in 0..=col {
-                    let target = full_upper_index(n, cut + product_row, cut + col);
-                    a[target] +=
-                        row0[product_row] * transformed0 + row1[product_row] * transformed1;
-                }
-                a[full_upper_index(n, row, cut + col)] = transformed0;
-                a[full_upper_index(n, row + 1, cut + col)] = transformed1;
-            }
-            row += 2;
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strmm_ut_panel(
-    a: &[f32],
-    n: usize,
-    offset: usize,
-    rows: usize,
-    cols: usize,
-    block: &mut [f32],
-    leading_dim: usize,
-) {
-    for col in 0..cols {
-        let block_base = col * leading_dim;
-        for row in (0..rows).rev() {
-            let u_start = full_upper_index(n, offset, offset + row);
-            let u_col = &a[u_start..u_start + row];
-            block[block_base + row] += sdot_unrolled(u_col, &block[block_base..block_base + row]);
-        }
-    }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn strmm_ut_full_upper_panel_direct(a: &mut [f32], n: usize, cut: usize, cols: usize) {
-    debug_assert_eq!(a.len(), n * n);
-    debug_assert!(cut + cols <= n);
-
-    for col in 0..cols {
-        let panel_col = cut + col;
-        for row in (0..cut).rev() {
-            let sum = {
-                let u_start = full_upper_index(n, 0, row);
-                let panel_start = full_upper_index(n, 0, panel_col);
-                sdot_unrolled(
-                    &a[u_start..u_start + row],
-                    &a[panel_start..panel_start + row],
-                )
-            };
-            a[full_upper_index(n, row, panel_col)] += sum;
-        }
-    }
-}
-
-#[cfg(test)]
-fn syswapr_full_upper_f32(a: &mut [f32], n: usize, first: usize, second: usize) {
-    debug_assert!(first < second);
-    for row in 0..first {
-        a.swap(
-            full_upper_index(n, row, first),
-            full_upper_index(n, row, second),
-        );
-    }
-    a.swap(
-        full_upper_index(n, first, first),
-        full_upper_index(n, second, second),
-    );
-    for col in (first + 1)..second {
-        a.swap(
-            full_upper_index(n, first, col),
-            full_upper_index(n, col, second),
-        );
-    }
-    for col in (second + 1)..n {
-        a.swap(
-            full_upper_index(n, first, col),
-            full_upper_index(n, second, col),
-        );
-    }
 }
 
 #[cfg(test)]
@@ -4664,14 +3656,58 @@ mod tests {
     }
 
     #[test]
-    fn k_shift_matches_xtb4stda_rational_damping() {
-        let max_shift = k_shift_to_diagonal(0.0) * STD2_EV_PER_HARTREE;
-        let width_shift = k_shift_to_diagonal(0.10 * STD2_HARTREE_PER_EV) * STD2_EV_PER_HARTREE;
-        let damped_shift = k_shift_to_diagonal(0.20 * STD2_HARTREE_PER_EV) * STD2_EV_PER_HARTREE;
+    fn diagonal_shifts_match_xtb4stda_and_std2() {
+        // k shift matches xtb4stda rational damping
+        {
+            let max_shift = k_shift_to_diagonal(0.0) * STD2_EV_PER_HARTREE;
+            let width_shift = k_shift_to_diagonal(0.10 * STD2_HARTREE_PER_EV) * STD2_EV_PER_HARTREE;
+            let damped_shift =
+                k_shift_to_diagonal(0.20 * STD2_HARTREE_PER_EV) * STD2_EV_PER_HARTREE;
 
-        assert!((max_shift - 0.5).abs() < 2.0e-7);
-        assert!((width_shift - 0.25).abs() < 2.0e-7);
-        assert!((damped_shift - 0.5 / 17.0).abs() < 2.0e-7);
+            assert!((max_shift - 0.5).abs() < 2.0e-7);
+            assert!((width_shift - 0.25).abs() < 2.0e-7);
+            assert!((damped_shift - 0.5 / 17.0).abs() < 2.0e-7);
+        }
+        // somo shift matches std2 extra open shell shift
+        {
+            let ordinary = somo_shift_to_diagonal(1, 0, 2, 0.0) * STD2_EV_PER_HARTREE;
+            let alpha_somo = somo_shift_to_diagonal(1, 1, 2, 0.0) * STD2_EV_PER_HARTREE;
+            let beta_somo =
+                somo_shift_to_diagonal(3, 0, 1, 0.50 * STD2_HARTREE_PER_EV) * STD2_EV_PER_HARTREE;
+
+            assert_eq!(ordinary, 0.0);
+            assert!((alpha_somo - 1.0).abs() < 2.0e-7);
+            assert!((beta_somo - 0.5).abs() < 2.0e-7);
+        }
+        // open somo shift uses active local orbital positions
+        {
+            let orbitals = orbitals(&[-90.0, -20.0, -10.0, -4.0], &[1.0, 1.0, 0.0, 0.0]);
+            let charges =
+                atom_pair_charges_from_triangles(vec![0, 1, 2, 3], vec![triangular_eye(4)], 4);
+            let gamma = array![[1.0e-12]];
+            let mut gamma_j = PairTransformCache::new(&charges, &gamma);
+            let mut gamma_k = PairTransformCache::new(&charges, &gamma);
+            let mut transitions = Vec::new();
+            let mut secondary = Vec::new();
+
+            append_open_transitions(
+                SpinChannel::Beta,
+                &orbitals,
+                &[1],
+                &[2],
+                &charges,
+                1,
+                &mut gamma_j,
+                &mut gamma_k,
+                &mut transitions,
+                &mut secondary,
+            );
+
+            assert_eq!(transitions.len(), 1);
+            let bare_gap_ev = 10.0;
+            let shift_ev = (transitions[0].diagonal_ha * EV_PER_HARTREE) - bare_gap_ev;
+            assert!((shift_ev - 1.5).abs() < 1.0e-6);
+        }
     }
 
     #[test]
@@ -4689,1326 +3725,574 @@ mod tests {
     }
 
     #[test]
-    fn somo_shift_matches_std2_extra_open_shell_shift() {
-        let ordinary = somo_shift_to_diagonal(1, 0, 2, 0.0) * STD2_EV_PER_HARTREE;
-        let alpha_somo = somo_shift_to_diagonal(1, 1, 2, 0.0) * STD2_EV_PER_HARTREE;
-        let beta_somo =
-            somo_shift_to_diagonal(3, 0, 1, 0.50 * STD2_HARTREE_PER_EV) * STD2_EV_PER_HARTREE;
+    fn open_pt_selection_matches_std2() {
+        // open active space matches std2 energy window
+        {
+            let alpha = orbitals(
+                &[-90.0, -30.0, -10.0, 35.0, 75.0],
+                &[1.0, 1.0, 0.0, 0.0, 0.0],
+            );
+            let beta = orbitals(
+                &[-60.0, -20.0, -5.0, 30.0, 80.0],
+                &[1.0, 1.0, 0.0, 0.0, 0.0],
+            );
 
-        assert_eq!(ordinary, 0.0);
-        assert!((alpha_somo - 1.0).abs() < 2.0e-7);
-        assert!((beta_somo - 0.5).abs() < 2.0e-7);
+            let active = open_active_space(&alpha, &beta).unwrap();
+
+            assert_eq!(active.alpha_occ, vec![1]);
+            assert_eq!(active.alpha_virt, vec![2, 3]);
+            assert_eq!(active.beta_occ, vec![0, 1]);
+            assert_eq!(active.beta_virt, vec![2, 3]);
+        }
+        // open selection keeps all selected csf for root parity
+        {
+            let alpha = orbitals(
+                &[-12.0, -11.0, -10.0, 1.0, 2.0, 3.0],
+                &[1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            );
+            let beta = alpha.clone();
+            let active = OpenActiveSpace {
+                alpha_occ: vec![0, 1, 2],
+                alpha_virt: vec![3, 4, 5],
+                beta_occ: vec![0, 1, 2],
+                beta_virt: vec![3, 4, 5],
+            };
+            let charges = atom_pair_charges_from_triangles(
+                vec![0, 1, 2, 3, 4, 5],
+                vec![triangular_eye(6)],
+                6,
+            );
+            let gamma = array![[1.0e-12]];
+            let mut alpha_j = PairTransformCache::new(&charges, &gamma);
+            let mut alpha_k = PairTransformCache::new(&charges, &gamma);
+            let mut beta_j = PairTransformCache::new(&charges, &gamma);
+            let mut beta_k = PairTransformCache::new(&charges, &gamma);
+
+            let transitions = selected_open_transitions(
+                &alpha,
+                &beta,
+                &active,
+                0,
+                &charges,
+                &charges,
+                &mut alpha_j,
+                &mut alpha_k,
+                &mut beta_j,
+                &mut beta_k,
+                1,
+            )
+            .unwrap();
+
+            assert_eq!(transitions.len(), 18);
+            assert!(transitions
+                .windows(2)
+                .all(|pair| pair[0].diagonal_ha <= pair[1].diagonal_ha));
+        }
+        // open selection uses pt gate for secondary csf
+        {
+            let alpha = orbitals(&[0.0, 1.0, 25.0], &[1.0, 0.0, 0.0]);
+            let beta = orbitals(&[0.0, 1.0], &[0.0, 0.0]);
+            let active = OpenActiveSpace {
+                alpha_occ: vec![0],
+                alpha_virt: vec![1, 2],
+                beta_occ: vec![],
+                beta_virt: vec![],
+            };
+            let charges = atom_pair_charges_from_triangles(vec![0, 1, 2], vec![vec![1.0; 6]], 3);
+            let gamma_j = array![[0.0]];
+            let gamma_k = array![[1.0 / EV_PER_HARTREE]];
+            let mut alpha_j = PairTransformCache::new(&charges, &gamma_j);
+            let mut alpha_k = PairTransformCache::new(&charges, &gamma_k);
+            let mut beta_j = PairTransformCache::new(&charges, &gamma_j);
+            let mut beta_k = PairTransformCache::new(&charges, &gamma_k);
+
+            let transitions = select_open_transitions(
+                &alpha,
+                &beta,
+                &active,
+                0,
+                &charges,
+                &charges,
+                &mut alpha_j,
+                &mut alpha_k,
+                &mut beta_j,
+                &mut beta_k,
+                1,
+                1.0e-5,
+            )
+            .unwrap();
+
+            assert_eq!(transitions.len(), 2);
+            assert!(transitions.iter().any(|transition| {
+                transition.spin == Some(SpinChannel::Alpha)
+                    && transition.occ == 0
+                    && transition.virt == 2
+            }));
+        }
+        // open pt selection stops after gate crossing
+        {
+            let charges =
+                atom_pair_charges_from_triangles(vec![0, 1, 2, 3, 4, 5], vec![vec![1.0; 21]], 6);
+            let gamma_j = array![[0.0]];
+            let gamma_k = array![[1.0]];
+            let mut alpha_j = PairTransformCache::new(&charges, &gamma_j);
+            let mut alpha_k = PairTransformCache::new(&charges, &gamma_k);
+            let mut beta_j = PairTransformCache::new(&charges, &gamma_j);
+            let mut beta_k = PairTransformCache::new(&charges, &gamma_k);
+            let mut alpha_primary = vec![
+                Transition {
+                    spin: Some(SpinChannel::Alpha),
+                    occ: 0,
+                    virt: 3,
+                    diagonal_ha: 0.10,
+                },
+                Transition {
+                    spin: Some(SpinChannel::Alpha),
+                    occ: 1,
+                    virt: 4,
+                    diagonal_ha: 0.20,
+                },
+                Transition {
+                    spin: Some(SpinChannel::Alpha),
+                    occ: 2,
+                    virt: 5,
+                    diagonal_ha: 0.30,
+                },
+            ];
+            let mut beta_primary = Vec::new();
+            let alpha_secondary = [Transition {
+                spin: Some(SpinChannel::Alpha),
+                occ: 0,
+                virt: 5,
+                diagonal_ha: 1.00,
+            }];
+
+            apply_open_pt_selection(
+                &mut alpha_primary,
+                &mut beta_primary,
+                &alpha_secondary,
+                &[],
+                &charges,
+                &charges,
+                &mut alpha_j,
+                &mut alpha_k,
+                &mut beta_j,
+                &mut beta_k,
+                0.01,
+            );
+
+            assert_eq!(alpha_primary.len(), 4);
+            assert_eq!(beta_primary.len(), 0);
+            assert_eq!(alpha_j.computed_count(), 1);
+            assert_eq!(alpha_k.computed_count(), 1);
+            assert_eq!(beta_j.computed_count(), 0);
+            assert_eq!(beta_k.computed_count(), 0);
+        }
     }
 
+    /// Pair-charge storage, transform caches, response/selection tables and packed
+    /// dipoles against their direct definitions.
     #[test]
-    fn open_active_space_matches_std2_energy_window() {
-        let alpha = orbitals(
-            &[-90.0, -30.0, -10.0, 35.0, 75.0],
-            &[1.0, 1.0, 0.0, 0.0, 0.0],
-        );
-        let beta = orbitals(
-            &[-60.0, -20.0, -5.0, 30.0, 80.0],
-            &[1.0, 1.0, 0.0, 0.0, 0.0],
-        );
+    fn cached_intermediates_match_direct_contractions() {
+        // cached pair contract matches direct atom contraction
+        {
+            let charges = atom_pair_charges_from_triangles(
+                vec![0, 1, 2],
+                vec![
+                    vec![0.9, 0.2, 0.6, -0.4, 0.3, 0.7],
+                    vec![0.1, -0.5, 0.4, 0.8, -0.2, 0.5],
+                ],
+                3,
+            );
+            let gamma = array![[0.7, 0.2], [0.2, 1.1]];
+            let mut cache = PairTransformCache::new(&charges, &gamma);
 
-        let active = open_active_space(&alpha, &beta).unwrap();
-
-        assert_eq!(active.alpha_occ, vec![1]);
-        assert_eq!(active.alpha_virt, vec![2, 3]);
-        assert_eq!(active.beta_occ, vec![0, 1]);
-        assert_eq!(active.beta_virt, vec![2, 3]);
-    }
-
-    #[test]
-    fn open_somo_shift_uses_active_local_orbital_positions() {
-        let orbitals = orbitals(&[-90.0, -20.0, -10.0, -4.0], &[1.0, 1.0, 0.0, 0.0]);
-        let charges =
-            atom_pair_charges_from_triangles(vec![0, 1, 2, 3], vec![triangular_eye(4)], 4);
-        let gamma = array![[1.0e-12]];
-        let mut gamma_j = PairTransformCache::new(&charges, &gamma);
-        let mut gamma_k = PairTransformCache::new(&charges, &gamma);
-        let mut transitions = Vec::new();
-        let mut secondary = Vec::new();
-
-        append_open_transitions(
-            SpinChannel::Beta,
-            &orbitals,
-            &[1],
-            &[2],
-            &charges,
-            1,
-            &mut gamma_j,
-            &mut gamma_k,
-            &mut transitions,
-            &mut secondary,
-        );
-
-        assert_eq!(transitions.len(), 1);
-        let bare_gap_ev = 10.0;
-        let shift_ev = (transitions[0].diagonal_ha * EV_PER_HARTREE) - bare_gap_ev;
-        assert!((shift_ev - 1.5).abs() < 1.0e-6);
-    }
-
-    #[test]
-    fn cached_pair_contract_matches_direct_atom_contraction() {
-        let charges = atom_pair_charges_from_triangles(
-            vec![0, 1, 2],
-            vec![
-                vec![0.9, 0.2, 0.6, -0.4, 0.3, 0.7],
-                vec![0.1, -0.5, 0.4, 0.8, -0.2, 0.5],
-            ],
-            3,
-        );
-        let gamma = array![[0.7, 0.2], [0.2, 1.1]];
-        let mut cache = PairTransformCache::new(&charges, &gamma);
-
-        let cached = pair_contract_cached(&charges, 0, 1, &mut cache, 1, 2);
-        let mut transformed = vec![0.0_f32; charges.natoms()];
-        for (a, value) in transformed.iter_mut().enumerate() {
-            for b in 0..charges.natoms() {
-                *value += (gamma[[a, b]] as f32) * (charges.get(b, 1, 2) as f32);
+            let cached = pair_contract_cached(&charges, 0, 1, &mut cache, 1, 2);
+            let mut transformed = vec![0.0_f32; charges.natoms()];
+            for (a, value) in transformed.iter_mut().enumerate() {
+                for b in 0..charges.natoms() {
+                    *value += (gamma[[a, b]] as f32) * (charges.get(b, 1, 2) as f32);
+                }
             }
+            let mut direct = 0.0_f32;
+            for (a, &right) in transformed.iter().enumerate() {
+                let left = charges.get(a, 0, 1) as f32;
+                direct += left * right;
+            }
+            let direct = direct as Real;
+
+            assert!((cached - direct).abs() < 1.0e-12);
+            assert_eq!(cache.computed_count(), 1);
+            let cached_again = pair_contract_cached(&charges, 0, 1, &mut cache, 1, 2);
+            assert_eq!(cached_again, cached);
+            assert_eq!(cache.computed_count(), 1);
         }
-        let mut direct = 0.0_f32;
-        for (a, &right) in transformed.iter().enumerate() {
-            let left = charges.get(a, 0, 1) as f32;
-            direct += left * right;
+        // atom pair charges store only triangular active pairs
+        {
+            let clow = Array2::eye(4);
+            let charges = atom_pair_charges(&[0, 0, 1, 1], 2, &clow, &[0, 2, 3]);
+
+            assert_eq!(charges.nlocal(), 3);
+            assert_eq!(charges.stored_pair_count(), 6);
+            assert_eq!(charges.pair_values_for_tests(3, 3), vec![0.0, 1.0]);
         }
-        let direct = direct as Real;
+        // response tables match pair cache
+        {
+            let charges = atom_pair_charges_from_triangles(
+                vec![0, 1, 2, 3],
+                vec![
+                    vec![0.8, 0.1, 0.7, -0.3, 0.2, 0.6, 0.4, -0.5, 0.9, 0.3],
+                    vec![0.2, -0.4, 0.5, 0.6, -0.1, 0.4, -0.7, 0.8, -0.2, 0.9],
+                ],
+                4,
+            );
+            let gamma_j = array![[0.9, 0.3], [0.3, 1.2]];
+            let gamma_k = array![[0.7, -0.2], [-0.2, 1.1]];
+            let transitions = vec![
+                Transition {
+                    spin: None,
+                    occ: 0,
+                    virt: 2,
+                    diagonal_ha: 0.1,
+                },
+                Transition {
+                    spin: None,
+                    occ: 1,
+                    virt: 3,
+                    diagonal_ha: 0.2,
+                },
+            ];
+            let intermediates = ResponseTables::new(&transitions, &charges, &gamma_j, &gamma_k);
 
-        assert!((cached - direct).abs() < 1.0e-12);
-        assert_eq!(cache.computed_count(), 1);
-        let cached_again = pair_contract_cached(&charges, 0, 1, &mut cache, 1, 2);
-        assert_eq!(cached_again, cached);
-        assert_eq!(cache.computed_count(), 1);
-    }
+            let mut gamma_j_cache = PairTransformCache::new(&charges, &gamma_j);
+            let mut gamma_k_cache = PairTransformCache::new(&charges, &gamma_k);
+            let direct = pair_contract_cached(&charges, 0, 2, &mut gamma_k_cache, 1, 3) as f32;
+            let exchange = pair_contract_cached(&charges, 0, 3, &mut gamma_k_cache, 1, 2) as f32;
+            let coulomb = pair_contract_cached(&charges, 0, 1, &mut gamma_j_cache, 2, 3) as f32;
 
-    #[test]
-    fn atom_pair_charges_store_only_triangular_active_pairs() {
-        let clow = Array2::eye(4);
-        let charges = atom_pair_charges(&[0, 0, 1, 1], 2, &clow, &[0, 2, 3]);
+            assert!((intermediates.direct(0, 1) - direct).abs() < 1.0e-7);
+            assert!((intermediates.exchange(0, 1) - exchange).abs() < 1.0e-7);
+            assert!((intermediates.coulomb(0, 1) - coulomb).abs() < 1.0e-7);
+        }
+        // closed selection tables match cached pair contractions
+        {
+            let charges = atom_pair_charges_from_triangles(
+                vec![0, 1, 2, 3],
+                vec![
+                    vec![0.11, 0.21, 0.31, 0.41, 0.51, 0.61, 0.71, 0.81, 0.91, 1.01],
+                    vec![
+                        1.12, 0.92, 0.72, 0.52, 0.32, 0.12, -0.08, -0.28, -0.48, -0.68,
+                    ],
+                ],
+                4,
+            );
+            let gamma_j = array![[0.9, 0.2], [0.3, 0.7]];
+            let gamma_k = array![[0.6, -0.1], [0.4, 0.8]];
+            let tables = ClosedSelectionTables::new(&[0, 1], &[2, 3], &charges, &gamma_j, &gamma_k);
+            let mut gamma_j_cache = PairTransformCache::new(&charges, &gamma_j);
+            let mut gamma_k_cache = PairTransformCache::new(&charges, &gamma_k);
 
-        assert_eq!(charges.nlocal(), 3);
-        assert_eq!(charges.stored_pair_count(), 6);
-        assert_eq!(charges.pair_values_for_tests(3, 3), vec![0.0, 1.0]);
-    }
+            let (j_term, k_term) = tables.diagonal_terms(0, 2);
+            let cached_j = pair_contract_cached(&charges, 0, 0, &mut gamma_j_cache, 2, 2);
+            let cached_k = pair_contract_cached(&charges, 0, 2, &mut gamma_k_cache, 0, 2);
+            assert!((j_term - cached_j).abs() < 1.0e-12);
+            assert!((k_term - cached_k).abs() < 1.0e-12);
 
-    #[test]
-    fn response_tables_match_pair_cache() {
-        let charges = atom_pair_charges_from_triangles(
-            vec![0, 1, 2, 3],
-            vec![
-                vec![0.8, 0.1, 0.7, -0.3, 0.2, 0.6, 0.4, -0.5, 0.9, 0.3],
-                vec![0.2, -0.4, 0.5, 0.6, -0.1, 0.4, -0.7, 0.8, -0.2, 0.9],
-            ],
-            4,
-        );
-        let gamma_j = array![[0.9, 0.3], [0.3, 1.2]];
-        let gamma_k = array![[0.7, -0.2], [-0.2, 1.1]];
-        let transitions = vec![
-            Transition {
+            let left = Transition {
                 spin: None,
                 occ: 0,
                 virt: 2,
                 diagonal_ha: 0.1,
-            },
-            Transition {
+            };
+            let right = Transition {
                 spin: None,
                 occ: 1,
                 virt: 3,
                 diagonal_ha: 0.2,
-            },
-        ];
-        let intermediates = ResponseTables::new(&transitions, &charges, &gamma_j, &gamma_k);
-
-        let mut gamma_j_cache = PairTransformCache::new(&charges, &gamma_j);
-        let mut gamma_k_cache = PairTransformCache::new(&charges, &gamma_k);
-        let direct = pair_contract_cached(&charges, 0, 2, &mut gamma_k_cache, 1, 3) as f32;
-        let exchange = pair_contract_cached(&charges, 0, 3, &mut gamma_k_cache, 1, 2) as f32;
-        let coulomb = pair_contract_cached(&charges, 0, 1, &mut gamma_j_cache, 2, 3) as f32;
-
-        assert!((intermediates.direct(0, 1) - direct).abs() < 1.0e-7);
-        assert!((intermediates.exchange(0, 1) - exchange).abs() < 1.0e-7);
-        assert!((intermediates.coulomb(0, 1) - coulomb).abs() < 1.0e-7);
-    }
-
-    #[test]
-    fn response_gauge_borrows_until_a_degenerate_pair_is_changed() {
-        let input = orbitals(&[-12.0, -5.0, 3.0, 8.0], &[2.0, 2.0, 0.0, 0.0]);
-        let result = std2_response_orbitals(&input);
-        assert_eq!(result.coeff.as_ptr(), input.coeff.as_ptr());
-        assert_eq!(result.energies_ha.as_ptr(), input.energies_ha.as_ptr());
-        assert_eq!(result.occ.as_ptr(), input.occ.as_ptr());
-
-        let degenerate = orbitals(&[-12.0, -5.0, 3.0, 3.0], &[2.0, 2.0, 0.0, 0.0]);
-        let original = degenerate.coeff.clone();
-        let result = std2_response_orbitals(&degenerate);
-        assert_ne!(result.coeff.as_ptr(), degenerate.coeff.as_ptr());
-        assert_eq!(result.energies_ha.as_ptr(), degenerate.energies_ha.as_ptr());
-        assert_eq!(result.occ.as_ptr(), degenerate.occ.as_ptr());
-        assert_eq!(degenerate.coeff, original);
-        assert_ne!(result.coeff, original);
-    }
-
-    #[test]
-    fn packed_dipoles_match_direct() {
-        let orbitals = StdaOrbitals {
-            energies_ha: std::borrow::Cow::Owned(Array1::from_vec(vec![-0.4, -0.2, 0.1])),
-            occ: std::borrow::Cow::Owned(Array1::from_vec(vec![1.0, 1.0, 0.0])),
-            coeff: std::borrow::Cow::Owned(array![
-                [0.8, 0.1, -0.3],
-                [0.2, 0.9, 0.4],
-                [-0.5, 0.3, 0.7]
-            ]),
-        };
-        let dipoles = [
-            array![[0.2, 0.1, -0.4], [0.1, 0.7, 0.3], [-0.4, 0.3, -0.2]],
-            array![[0.5, -0.2, 0.6], [-0.2, -0.1, 0.4], [0.6, 0.4, 0.8]],
-            array![[-0.3, 0.9, 0.2], [0.9, 0.4, -0.5], [0.2, -0.5, 0.1]],
-        ];
-        let transitions = vec![
-            Transition {
-                spin: None,
-                occ: 0,
-                virt: 2,
-                diagonal_ha: 0.1,
-            },
-            Transition {
-                spin: None,
-                occ: 1,
-                virt: 2,
-                diagonal_ha: 0.2,
-            },
-        ];
-        let packed = PackedMoDipoles::new(&orbitals.coeff, &dipoles);
-        let from_packed = closed_transition_dipoles_from_packed(&transitions, &packed);
-        let direct = transitions
-            .iter()
-            .map(|transition| {
-                [
-                    mo_matrix_element(
-                        &orbitals.coeff,
-                        &dipoles[0],
-                        transition.occ,
-                        transition.virt,
-                    ),
-                    mo_matrix_element(
-                        &orbitals.coeff,
-                        &dipoles[1],
-                        transition.occ,
-                        transition.virt,
-                    ),
-                    mo_matrix_element(
-                        &orbitals.coeff,
-                        &dipoles[2],
-                        transition.occ,
-                        transition.virt,
-                    ),
-                ]
-            })
-            .collect::<Vec<_>>();
-
-        for (packed, direct) in from_packed.iter().zip(direct) {
-            for dim in 0..3 {
-                assert!((packed[dim] - direct[dim]).abs() < 1.0e-12);
-            }
+            };
+            let cached_k = pair_contract_cached(
+                &charges,
+                left.occ,
+                left.virt,
+                &mut gamma_k_cache,
+                right.occ,
+                right.virt,
+            );
+            let cached_j = pair_contract_cached(
+                &charges,
+                left.occ,
+                right.occ,
+                &mut gamma_j_cache,
+                left.virt,
+                right.virt,
+            );
+            let cached_coupling = SINGLET_K_SCALE * cached_k - cached_j;
+            assert!((tables.closed_coupling(left, right) - cached_coupling).abs() < 1.0e-12);
         }
-    }
-
-    #[test]
-    fn owned_packed_solve_matches_borrowed() {
-        let matrix = vec![4.0_f32, 1.0, 3.0];
-        let rhs = array![[1.0_f32, 2.0], [3.0, 4.0]];
-
-        let borrowed = solve_packed_upper_f32(&matrix, 2, &rhs, "test").unwrap();
-        let owned = solve_packed_upper_f32_owned(matrix, 2, &rhs, "test").unwrap();
-
-        for row in 0..2 {
-            for col in 0..2 {
-                assert!((borrowed[[row, col]] - owned[[row, col]]).abs() < 1.0e-7);
-            }
-        }
-    }
-
-    #[test]
-    fn saxpy_prefix_updates_contiguous_column_slice() {
-        let x = [0.5_f32, -1.0, 2.0, 0.25];
-        let mut y = [3.0_f32, 4.0, 5.0, 6.0];
-        saxpy_prefix(-0.75, &x, &mut y);
-
-        assert_eq!(y, [2.625, 4.75, 3.5, 5.8125]);
-    }
-
-    #[test]
-    fn axpy_full_upper_updates_only_upper_columns() {
-        let mut target = full_upper_from_packed(&[1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0], 3);
-        let source = full_upper_from_packed(&[0.5_f32, 1.0, 1.5, 2.0, 2.5, 3.0], 3);
-
-        axpy_full_upper_in_place(&mut target, &source, 3, -2.0);
-
-        assert_eq!(packed_from_full_upper(&target, 3), vec![0.0; 6]);
-        assert_eq!(target[full_upper_index(3, 1, 0)], 0.0);
-        assert_eq!(target[full_upper_index(3, 2, 0)], 0.0);
-        assert_eq!(target[full_upper_index(3, 2, 1)], 0.0);
-    }
-
-    #[test]
-    fn full_upper_inverse_matches_packed_inverse() {
-        let cases = [
-            vec![4.0_f32, 0.25, 3.0, -0.5, 0.75, 5.0],
-            vec![0.0_f32, 1.0, 0.0, 0.0, 0.0, 2.0],
-        ];
-
-        for packed in cases {
-            let packed_inverse = invert_packed_upper_f32(&packed, 3, "test").unwrap();
-            let full_inverse = invert_full_upper_f32(&packed, 3, "test").unwrap();
-            let full_packed = packed_from_full_upper(&full_inverse, 3);
-
-            for (packed_value, full_value) in packed_inverse.iter().zip(full_packed.iter()) {
-                assert!((packed_value - full_value).abs() < 2.0e-6);
-            }
-        }
-    }
-
-    #[test]
-    fn full_upper_solve_matches_packed_solve() {
-        let packed = vec![0.0_f32, 1.0, 0.0, 0.25, -0.5, 3.0];
-        let rhs = array![[1.0_f32, -2.0], [0.5, 0.25], [-1.0, 1.5]];
-
-        let packed_solve = solve_packed_upper_f32(&packed, 3, &rhs, "test").unwrap();
-        let full = full_upper_from_packed(&packed, 3);
-        let full_solve = solve_full_upper_f32_owned(full, 3, &rhs, "test").unwrap();
-
-        for row in 0..3 {
-            for col in 0..2 {
-                assert!((packed_solve[[row, col]] - full_solve[[row, col]]).abs() < 2.0e-6);
-            }
-        }
-    }
-
-    #[test]
-    fn blocked_full_upper_factorization_matches_unblocked() {
-        let packed = vec![
-            5.0_f32, 0.2, 4.5, -0.3, 0.4, 4.8, 0.1, -0.2, 0.5, 5.2, -0.6, 0.3, -0.4, 0.2, 4.7,
-            0.25, -0.35, 0.45, -0.15, 0.55, 5.4, -0.2, 0.15, -0.25, 0.35, -0.45, 0.5, 4.9,
-        ];
-        let n = 7;
-        let mut unblocked = full_upper_from_packed(&packed, n);
-        let mut blocked = unblocked.clone();
-
-        let unblocked_pivots = sytrf_full_upper_f32(&mut unblocked, n).unwrap();
-        let blocked_pivots = sytrf_full_upper_blocked_f32(&mut blocked, n, 3).unwrap();
-
-        assert_eq!(blocked_pivots, unblocked_pivots);
-        for (blocked, unblocked) in blocked.iter().zip(unblocked) {
-            assert!((blocked - unblocked).abs() < 2.0e-5);
-        }
-    }
-
-    #[test]
-    fn blocked_full_upper_handles_two_by_two_panel_pivot() {
-        let n = 7;
-        let mut full = vec![0.0_f32; n * n];
-        for idx in 0..5 {
-            full[full_upper_index(n, idx, idx)] = 4.0 + idx as f32;
-        }
-        full[full_upper_index(n, 5, 6)] = 1.0;
-        let packed = packed_from_full_upper(&full, n);
-        let rhs = array![
-            [1.0_f32, 0.5],
-            [-0.5, 1.0],
-            [0.25, -0.75],
-            [1.5, 0.0],
-            [-1.0, 0.25],
-            [0.0, 2.0],
-            [3.0, -1.0],
-        ];
-
-        let packed_inverse = invert_packed_upper_f32(&packed, n, "test").unwrap();
-        let packed_solve = solve_packed_upper_f32(&packed, n, &rhs, "test").unwrap();
-
-        let mut blocked_inverse = full.clone();
-        let blocked_pivots = sytrf_full_upper_blocked_f32(&mut blocked_inverse, n, 3).unwrap();
-        assert_eq!(blocked_pivots[5], -6);
-        assert_eq!(blocked_pivots[6], -6);
-        sytri_full_upper_f32(&mut blocked_inverse, n, &blocked_pivots).unwrap();
-        let blocked_inverse_packed = packed_from_full_upper(&blocked_inverse, n);
-
-        let mut blocked_solve_factors = full;
-        let solve_pivots = sytrf_full_upper_blocked_f32(&mut blocked_solve_factors, n, 3).unwrap();
-        let blocked_solve =
-            sytrs_full_upper_f32(&blocked_solve_factors, n, &solve_pivots, &rhs).unwrap();
-
-        for (blocked, packed) in blocked_inverse_packed.iter().zip(packed_inverse) {
-            assert!((blocked - packed).abs() < 2.0e-5);
-        }
-        for row in 0..n {
-            for col in 0..2 {
-                assert!((blocked_solve[[row, col]] - packed_solve[[row, col]]).abs() < 2.0e-5);
-            }
-        }
-    }
-
-    #[test]
-    fn sytri2x_full_upper_inverse_matches_unblocked() {
-        let mut two_by_two = vec![0.0_f32; 7 * 7];
-        for idx in 0..5 {
-            two_by_two[full_upper_index(7, idx, idx)] = 4.0 + idx as f32;
-        }
-        two_by_two[full_upper_index(7, 5, 6)] = 1.0;
-
-        let cases = [
-            (
-                5,
-                vec![
-                    5.0_f32, 0.2, 4.5, -0.3, 0.4, 4.8, 0.1, -0.2, 0.5, 5.2, -0.6, 0.3, -0.4, 0.2,
-                    4.7,
-                ],
-            ),
-            (7, packed_from_full_upper(&two_by_two, 7)),
-        ];
-
-        for (n, packed) in cases {
-            let packed_inverse = invert_packed_upper_f32(&packed, n, "test").unwrap();
-
-            let mut unblocked = full_upper_from_packed(&packed, n);
-            let unblocked_pivots = sytrf_full_upper_f32(&mut unblocked, n).unwrap();
-            sytri_full_upper_f32(&mut unblocked, n, &unblocked_pivots).unwrap();
-
-            let mut blocked = full_upper_from_packed(&packed, n);
-            let blocked_pivots = sytrf_full_upper_blocked_f32(&mut blocked, n, 3).unwrap();
-            sytri2x_full_upper_f32(&mut blocked, n, &blocked_pivots, 3).unwrap();
-            if n == 7 {
-                assert_eq!(blocked_pivots[5], -6);
-                assert_eq!(blocked_pivots[6], -6);
-            }
-
-            assert_eq!(blocked_pivots, unblocked_pivots);
-            let blocked_packed = packed_from_full_upper(&blocked, n);
-            let unblocked_packed = packed_from_full_upper(&unblocked, n);
-            for (idx, ((blocked, unblocked), packed)) in blocked_packed
+        // packed dipoles match direct
+        {
+            let orbitals = StdaOrbitals {
+                energies_ha: std::borrow::Cow::Owned(Array1::from_vec(vec![-0.4, -0.2, 0.1])),
+                occ: std::borrow::Cow::Owned(Array1::from_vec(vec![1.0, 1.0, 0.0])),
+                coeff: std::borrow::Cow::Owned(array![
+                    [0.8, 0.1, -0.3],
+                    [0.2, 0.9, 0.4],
+                    [-0.5, 0.3, 0.7]
+                ]),
+            };
+            let dipoles = [
+                array![[0.2, 0.1, -0.4], [0.1, 0.7, 0.3], [-0.4, 0.3, -0.2]],
+                array![[0.5, -0.2, 0.6], [-0.2, -0.1, 0.4], [0.6, 0.4, 0.8]],
+                array![[-0.3, 0.9, 0.2], [0.9, 0.4, -0.5], [0.2, -0.5, 0.1]],
+            ];
+            let transitions = vec![
+                Transition {
+                    spin: None,
+                    occ: 0,
+                    virt: 2,
+                    diagonal_ha: 0.1,
+                },
+                Transition {
+                    spin: None,
+                    occ: 1,
+                    virt: 2,
+                    diagonal_ha: 0.2,
+                },
+            ];
+            let packed = PackedMoDipoles::new(&orbitals.coeff, &dipoles);
+            let from_packed = closed_transition_dipoles_from_packed(&transitions, &packed);
+            let direct = transitions
                 .iter()
-                .zip(unblocked_packed)
-                .zip(packed_inverse)
-                .enumerate()
-            {
-                assert!(
-                    (blocked - unblocked).abs() < 2.0e-5,
-                    "n={n} idx={idx} blocked={blocked} unblocked={unblocked}"
-                );
-                assert!(
-                    (blocked - packed).abs() < 2.0e-5,
-                    "n={n} idx={idx} blocked={blocked} packed={packed}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn strtri_unit_upper_blocked_matches_unblocked() {
-        for &n in &[5usize, 17, 65] {
-            let mut reference = bench_full_upper_matrix(n);
-            let mut blocked = reference.clone();
-            let diagonal = (0..n)
-                .map(|idx| reference[full_upper_index(n, idx, idx)])
+                .map(|transition| {
+                    [
+                        mo_matrix_element(
+                            &orbitals.coeff,
+                            &dipoles[0],
+                            transition.occ,
+                            transition.virt,
+                        ),
+                        mo_matrix_element(
+                            &orbitals.coeff,
+                            &dipoles[1],
+                            transition.occ,
+                            transition.virt,
+                        ),
+                        mo_matrix_element(
+                            &orbitals.coeff,
+                            &dipoles[2],
+                            transition.occ,
+                            transition.virt,
+                        ),
+                    ]
+                })
                 .collect::<Vec<_>>();
 
-            trtri_unit_full_upper_f32(&mut reference, n);
-            strtri_unit_upper_blocked(&mut blocked, n, 16);
-
-            for col in 0..n {
-                assert_eq!(blocked[full_upper_index(n, col, col)], diagonal[col]);
-                for row in 0..col {
-                    let actual = blocked[full_upper_index(n, row, col)];
-                    let expected = reference[full_upper_index(n, row, col)];
-                    assert!(
-                        (actual - expected).abs() < 1.0e-5,
-                        "n={n} row={row} col={col} actual={actual} expected={expected}"
-                    );
+            for (packed, direct) in from_packed.iter().zip(direct) {
+                for dim in 0..3 {
+                    assert!((packed[dim] - direct[dim]).abs() < 1.0e-12);
                 }
             }
         }
     }
 
+    /// The production packed Bunch-Kaufman inverse/solve against the full-storage
+    /// reference factorization, including 2x2 pivots across a panel boundary.
     #[test]
-    fn sgemm_tn_upper_matches_naive_panel_product() {
-        let n = 19usize;
-        let cut = 11usize;
-        let cols = 5usize;
-        let a = bench_full_upper_matrix(n);
-        let mut right = vec![0.0_f32; n * cols];
-        for col in 0..cols {
-            for row in 0..cut {
-                right[col * n + row] = ((row * 17 + col * 5 + 3) % 29) as f32 * 0.013 - 0.17;
-            }
-        }
-        let mut actual = vec![0.0_f32; cols * cols];
-        let mut expected = vec![0.0_f32; cols * cols];
+    fn packed_inverse_and_solve_match_full_storage_reference() {
+        // full upper inverse matches packed inverse
+        {
+            let cases = [
+                vec![4.0_f32, 0.25, 3.0, -0.5, 0.75, 5.0],
+                vec![0.0_f32, 1.0, 0.0, 0.0, 0.0, 2.0],
+            ];
 
-        sgemm_tn_upper(&a, n, cut, cols, &right, n, &mut actual, cols);
-        for col in 0..cols {
-            for row in 0..=col {
-                let mut sum = 0.0_f32;
-                for inner in 0..cut {
-                    sum += a[full_upper_index(n, inner, cut + row)] * right[col * n + inner];
-                }
-                expected[col * cols + row] = sum;
-            }
-        }
+            for packed in cases {
+                let packed_inverse = invert_packed_upper_f32(&packed, 3, "test").unwrap();
+                let full_inverse = invert_full_upper_f32(&packed, 3, "test").unwrap();
+                let full_packed = packed_from_full_upper(&full_inverse, 3);
 
-        for col in 0..cols {
-            for row in 0..=col {
-                let actual = actual[col * cols + row];
-                let expected = expected[col * cols + row];
-                assert!(
-                    (actual - expected).abs() < 1.0e-5,
-                    "row={row} col={col} actual={actual} expected={expected}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn sgemm_tn_upper_add_to_self_full_upper_matches_staged_product() {
-        let n = 19usize;
-        let cut = 11usize;
-        let cols = 5usize;
-        let a = bench_full_upper_matrix(n);
-        let mut staged = a.clone();
-        let mut direct = a.clone();
-        let mut right = vec![0.0_f32; n * cols];
-        for col in 0..cols {
-            for row in 0..cut {
-                right[col * n + row] = ((row * 19 + col * 7 + 5) % 31) as f32 * 0.011 - 0.14;
-            }
-        }
-
-        let mut product = vec![0.0_f32; cols * cols];
-        sgemm_tn_upper(&a, n, cut, cols, &right, n, &mut product, cols);
-        for col in 0..cols {
-            for row in 0..=col {
-                staged[full_upper_index(n, cut + row, cut + col)] += product[col * cols + row];
-            }
-        }
-        sgemm_tn_upper_add_to_self_full_upper(&mut direct, n, cut, cols, &right, n);
-
-        for col in 0..cols {
-            for row in 0..=col {
-                let actual = direct[full_upper_index(n, cut + row, cut + col)];
-                let expected = staged[full_upper_index(n, cut + row, cut + col)];
-                assert!(
-                    (actual - expected).abs() < 1.0e-5,
-                    "row={row} col={col} actual={actual} expected={expected}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn sytri2x_u01_direct_panel_matches_copied_panel_phase() {
-        let n = 17usize;
-        let cut = 9usize;
-        let cols = 5usize;
-        let mut copied = bench_full_upper_matrix(n);
-        let mut direct = copied.clone();
-        let ipiv = vec![
-            1, -2, -2, 4, 5, 6, -8, -8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
-        ];
-        let mut invd0 = vec![0.0_f32; n];
-        let mut invd1 = vec![0.0_f32; n];
-        for row in 0..n {
-            invd0[row] = 0.4 + row as f32 * 0.03;
-        }
-        invd0[1] = 0.62;
-        invd1[1] = -0.17;
-        invd0[2] = -0.17;
-        invd1[2] = 0.81;
-        invd0[6] = 0.74;
-        invd1[6] = -0.11;
-        invd0[7] = -0.11;
-        invd1[7] = 0.69;
-
-        let mut panel = vec![0.0_f32; n * cols];
-        for col in 0..cols {
-            let source = full_upper_index(n, 0, cut + col);
-            let target = col * n;
-            panel[target..target + cut].copy_from_slice(&copied[source..source + cut]);
-        }
-        apply_inverse_d_to_block(&mut panel, n, cut, cols, &ipiv, &invd0, &invd1, 0);
-        let mut product = vec![0.0_f32; cols * cols];
-        sgemm_tn_upper(&copied, n, cut, cols, &panel, n, &mut product, cols);
-        for col in 0..cols {
-            for row in 0..=col {
-                copied[full_upper_index(n, cut + row, cut + col)] += product[col * cols + row];
-            }
-        }
-        strmm_ut_panel(&copied, n, 0, cut, cols, &mut panel, n);
-        for col in 0..cols {
-            let target = full_upper_index(n, 0, cut + col);
-            let source = col * n;
-            copied[target..target + cut].copy_from_slice(&panel[source..source + cut]);
-        }
-
-        let mut row0 = vec![0.0_f32; cols];
-        let mut row1 = vec![0.0_f32; cols];
-        apply_inverse_d_to_full_upper_panel_and_accumulate_product(
-            &mut direct,
-            n,
-            cut,
-            cols,
-            &ipiv,
-            &invd0,
-            &invd1,
-            &mut row0,
-            &mut row1,
-        );
-        strmm_ut_full_upper_panel_direct(&mut direct, n, cut, cols);
-
-        for col in 0..cols {
-            for row in 0..cut {
-                let actual = direct[full_upper_index(n, row, cut + col)];
-                let expected = copied[full_upper_index(n, row, cut + col)];
-                assert!(
-                    (actual - expected).abs() < 1.0e-5,
-                    "panel row={row} col={col} actual={actual} expected={expected}"
-                );
-            }
-            for row in 0..=col {
-                let actual = direct[full_upper_index(n, cut + row, cut + col)];
-                let expected = copied[full_upper_index(n, cut + row, cut + col)];
-                assert!(
-                    (actual - expected).abs() < 1.0e-5,
-                    "product row={row} col={col} actual={actual} expected={expected}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn strmm_ut_panel_matches_naive_product() {
-        let n = 16usize;
-        let offset = 4usize;
-        let rows = 9usize;
-        let cols = 4usize;
-        let leading_dim = rows + 3;
-        let a = bench_full_upper_matrix(n);
-        let mut actual = vec![0.0_f32; leading_dim * cols];
-        for col in 0..cols {
-            for row in 0..rows {
-                actual[col * leading_dim + row] =
-                    ((row * 13 + col * 7 + 11) % 31) as f32 * 0.011 - 0.15;
-            }
-        }
-        let mut expected = actual.clone();
-
-        strmm_ut_panel(&a, n, offset, rows, cols, &mut actual, leading_dim);
-        for col in 0..cols {
-            for row in (0..rows).rev() {
-                let mut value = expected[col * leading_dim + row];
-                for inner in 0..row {
-                    value += a[full_upper_index(n, offset + inner, offset + row)]
-                        * expected[col * leading_dim + inner];
-                }
-                expected[col * leading_dim + row] = value;
-            }
-        }
-
-        for col in 0..cols {
-            for row in 0..rows {
-                let actual = actual[col * leading_dim + row];
-                let expected = expected[col * leading_dim + row];
-                assert!(
-                    (actual - expected).abs() < 1.0e-5,
-                    "row={row} col={col} actual={actual} expected={expected}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn strmm_un_panel_matches_naive_product() {
-        let n = 21usize;
-        let offset = 3usize;
-        let rows = 11usize;
-        let cols = 6usize;
-        let leading_dim = rows + 2;
-        let a = bench_full_upper_matrix(n);
-        let mut actual = vec![0.0_f32; leading_dim * cols];
-        for col in 0..cols {
-            for row in 0..rows {
-                actual[col * leading_dim + row] =
-                    ((row * 23 + col * 13 + 5) % 41) as f32 * 0.007 - 0.16;
-            }
-        }
-        let original = actual.clone();
-        let mut expected = original.clone();
-
-        strmm_un_panel(&a, n, offset, rows, cols, &mut actual, leading_dim);
-        for col in 0..cols {
-            for row in 0..rows {
-                let mut value = original[col * leading_dim + row];
-                for inner in (row + 1)..rows {
-                    value += a[full_upper_index(n, offset + row, offset + inner)]
-                        * original[col * leading_dim + inner];
-                }
-                expected[col * leading_dim + row] = value;
-            }
-        }
-
-        for col in 0..cols {
-            for row in 0..rows {
-                let actual = actual[col * leading_dim + row];
-                let expected = expected[col * leading_dim + row];
-                assert!(
-                    (actual - expected).abs() < 1.0e-5,
-                    "row={row} col={col} actual={actual} expected={expected}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn strmm_un_panel_packed_source_matches_naive_product() {
-        let n = 31usize;
-        let offset = 5usize;
-        let rows = 19usize;
-        let cols = 7usize;
-        let leading_dim = rows + 5;
-        let a = bench_full_upper_matrix(n);
-        let mut actual = vec![0.0_f32; leading_dim * cols];
-        for col in 0..cols {
-            for row in 0..rows {
-                actual[col * leading_dim + row] =
-                    ((row * 43 + col * 29 + 13) % 67) as f32 * 0.004 - 0.13;
-            }
-        }
-        let original = actual.clone();
-        let mut expected = original.clone();
-
-        strmm_un_panel_packed_source_mr4_nr4_kc16(
-            &a,
-            n,
-            offset,
-            rows,
-            cols,
-            &mut actual,
-            leading_dim,
-        );
-        for col in 0..cols {
-            for row in 0..rows {
-                let mut value = original[col * leading_dim + row];
-                for inner in (row + 1)..rows {
-                    value += a[full_upper_index(n, offset + row, offset + inner)]
-                        * original[col * leading_dim + inner];
-                }
-                expected[col * leading_dim + row] = value;
-            }
-        }
-
-        for col in 0..cols {
-            for row in 0..rows {
-                let actual = actual[col * leading_dim + row];
-                let expected = expected[col * leading_dim + row];
-                assert!(
-                    (actual - expected).abs() < 1.0e-5,
-                    "row={row} col={col} actual={actual} expected={expected}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn strtri_unit_upper_panel_direct_matches_copied_panel() {
-        let n = 37usize;
-        let start = 19usize;
-        let cols = 6usize;
-        let mut copied = bench_full_upper_matrix(n);
-        let mut direct = copied.clone();
-        let mut panel = vec![0.0_f32; n * cols];
-
-        for col in 0..cols {
-            let source = full_upper_index(n, 0, start + col);
-            let target = col * n;
-            panel[target..target + start].copy_from_slice(&copied[source..source + start]);
-        }
-        strmm_un_panel(&copied, n, 0, start, cols, &mut panel, n);
-        strsm_ru_panel(&copied, n, start, cols, &mut panel, n, start, -1.0);
-        for col in 0..cols {
-            let target = full_upper_index(n, 0, start + col);
-            let source = col * n;
-            copied[target..target + start].copy_from_slice(&panel[source..source + start]);
-        }
-
-        strtri_unit_upper_panel_direct(&mut direct, n, start, cols);
-
-        for col in 0..cols {
-            let target = full_upper_index(n, 0, start + col);
-            for row in 0..start {
-                let copied = copied[target + row];
-                let direct = direct[target + row];
-                assert!(
-                    (copied - direct).abs() < 1.0e-6,
-                    "row={row} col={col} copied={copied} direct={direct}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn strsm_ru_panel_matches_naive_solve() {
-        let n = 23usize;
-        let offset = 5usize;
-        let rows = 10usize;
-        let cols = 7usize;
-        let leading_dim = rows + 3;
-        let alpha = -0.75_f32;
-        let a = bench_full_upper_matrix(n);
-        let mut actual = vec![0.0_f32; leading_dim * cols];
-        for col in 0..cols {
-            for row in 0..rows {
-                actual[col * leading_dim + row] =
-                    ((row * 29 + col * 17 + 3) % 43) as f32 * 0.006 - 0.12;
-            }
-        }
-        let mut expected = actual.clone();
-
-        strsm_ru_panel(&a, n, offset, cols, &mut actual, leading_dim, rows, alpha);
-        for col in 0..cols {
-            for row in 0..rows {
-                expected[col * leading_dim + row] *= alpha;
-            }
-            for prev in 0..col {
-                let scale = a[full_upper_index(n, offset + prev, offset + col)];
-                for row in 0..rows {
-                    let previous = expected[prev * leading_dim + row];
-                    expected[col * leading_dim + row] -= scale * previous;
+                for (packed_value, full_value) in packed_inverse.iter().zip(full_packed.iter()) {
+                    assert!((packed_value - full_value).abs() < 2.0e-6);
                 }
             }
         }
+        // full upper solve matches packed solve
+        {
+            let packed = vec![0.0_f32, 1.0, 0.0, 0.25, -0.5, 3.0];
+            let rhs = array![[1.0_f32, -2.0], [0.5, 0.25], [-1.0, 1.5]];
 
-        for col in 0..cols {
-            for row in 0..rows {
-                let actual = actual[col * leading_dim + row];
-                let expected = expected[col * leading_dim + row];
-                assert!(
-                    (actual - expected).abs() < 1.0e-5,
-                    "row={row} col={col} actual={actual} expected={expected}"
-                );
-            }
-        }
-    }
+            let packed_solve = solve_packed_upper_f32(&packed, 3, &rhs, "test").unwrap();
+            let full = full_upper_from_packed(&packed, 3);
+            let full_solve = solve_full_upper_f32_owned(full, 3, &rhs, "test").unwrap();
 
-    #[test]
-    #[ignore]
-    fn bench_strmm_un_panel_scalar_vs_blocked() {
-        for &rows in &[128usize, 256, 512] {
-            let n = rows + 16;
-            let offset = 8usize;
-            let cols = 16usize;
-            let leading_dim = rows;
-            let a = bench_full_upper_matrix(n);
-            let mut original = vec![0.0_f32; leading_dim * cols];
-            for col in 0..cols {
-                for row in 0..rows {
-                    original[col * leading_dim + row] =
-                        ((row * 37 + col * 23 + 11) % 61) as f32 * 0.003 - 0.09;
+            for row in 0..3 {
+                for col in 0..2 {
+                    assert!((packed_solve[[row, col]] - full_solve[[row, col]]).abs() < 2.0e-6);
                 }
             }
-            let repeats = if rows <= 128 {
-                100
-            } else if rows <= 256 {
-                50
-            } else {
-                20
-            };
-            let scalar_ms = bench_factorization(repeats, || {
-                let mut panel = original.clone();
-                strmm_un_panel(&a, n, offset, rows, cols, &mut panel, leading_dim);
-                vector_checksum(&panel)
-            });
-            let packed_ms = bench_factorization(repeats, || {
-                let mut panel = original.clone();
-                strmm_un_panel_packed_source_mr4_nr4_kc16(
-                    &a,
-                    n,
-                    offset,
-                    rows,
-                    cols,
-                    &mut panel,
-                    leading_dim,
-                );
-                vector_checksum(&panel)
-            });
-            let mut scalar = original.clone();
-            let mut packed = original.clone();
-            strmm_un_panel(&a, n, offset, rows, cols, &mut scalar, leading_dim);
-            strmm_un_panel_packed_source_mr4_nr4_kc16(
-                &a,
-                n,
-                offset,
-                rows,
-                cols,
-                &mut packed,
-                leading_dim,
-            );
-            let packed_max_abs_diff = scalar
-                .iter()
-                .zip(packed.iter())
-                .map(|(&left, &right)| (left - right).abs())
-                .fold(0.0_f32, f32::max);
-            println!(
-                "strmm_un_panel rows={rows} cols={cols} scalar_ms={scalar_ms:.3} packed_mr4_nr4_kc16_ms={packed_ms:.3} packed_max_abs_diff={packed_max_abs_diff:.3e} repeats={repeats}"
-            );
         }
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_full_upper_factorization_variants() {
-        for &n in &[128usize, 256, 512] {
-            let full = bench_full_upper_matrix(n);
+        // blocked full upper handles two by two panel pivot
+        {
+            let n = 7;
+            let mut full = vec![0.0_f32; n * n];
+            for idx in 0..5 {
+                full[full_upper_index(n, idx, idx)] = 4.0 + idx as f32;
+            }
+            full[full_upper_index(n, 5, 6)] = 1.0;
             let packed = packed_from_full_upper(&full, n);
-            let repeats = if n <= 128 {
-                20
-            } else if n <= 256 {
-                8
-            } else {
-                3
+            let rhs = array![
+                [1.0_f32, 0.5],
+                [-0.5, 1.0],
+                [0.25, -0.75],
+                [1.5, 0.0],
+                [-1.0, 0.25],
+                [0.0, 2.0],
+                [3.0, -1.0],
+            ];
+
+            let packed_inverse = invert_packed_upper_f32(&packed, n, "test").unwrap();
+            let packed_solve = solve_packed_upper_f32(&packed, n, &rhs, "test").unwrap();
+
+            let mut blocked_inverse = full.clone();
+            let blocked_pivots = sytrf_full_upper_blocked_f32(&mut blocked_inverse, n, 3).unwrap();
+            assert_eq!(blocked_pivots[5], -6);
+            assert_eq!(blocked_pivots[6], -6);
+            sytri_full_upper_f32(&mut blocked_inverse, n, &blocked_pivots).unwrap();
+            let blocked_inverse_packed = packed_from_full_upper(&blocked_inverse, n);
+
+            let mut blocked_solve_factors = full;
+            let solve_pivots =
+                sytrf_full_upper_blocked_f32(&mut blocked_solve_factors, n, 3).unwrap();
+            let blocked_solve =
+                sytrs_full_upper_f32(&blocked_solve_factors, n, &solve_pivots, &rhs).unwrap();
+
+            for (blocked, packed) in blocked_inverse_packed.iter().zip(packed_inverse) {
+                assert!((blocked - packed).abs() < 2.0e-5);
+            }
+            for row in 0..n {
+                for col in 0..2 {
+                    assert!((blocked_solve[[row, col]] - packed_solve[[row, col]]).abs() < 2.0e-5);
+                }
+            }
+        }
+        // owned packed solve matches borrowed
+        {
+            let matrix = vec![4.0_f32, 1.0, 3.0];
+            let rhs = array![[1.0_f32, 2.0], [3.0, 4.0]];
+
+            let borrowed = solve_packed_upper_f32(&matrix, 2, &rhs, "test").unwrap();
+            let owned = solve_packed_upper_f32_owned(matrix, 2, &rhs, "test").unwrap();
+
+            for row in 0..2 {
+                for col in 0..2 {
+                    assert!((borrowed[[row, col]] - owned[[row, col]]).abs() < 1.0e-7);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closed_pt_selection_matches_std2() {
+        // closed selection keeps std2 pt selected csf for water
+        {
+            let structure = water();
+            let ground = crate::ground::compute_ground_state(&structure).unwrap();
+            let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
+                panic!("water should be restricted");
             };
 
-            let packed_ms = bench_factorization(repeats, || {
-                let (factors, pivots) = ssptrf_upper_f32(&packed, n).unwrap();
-                factor_checksum(&factors, &pivots)
-            });
-            let unblocked_ms = bench_factorization(repeats, || {
-                let mut factors = full.clone();
-                let pivots = sytrf_full_upper_f32(&mut factors, n).unwrap();
-                factor_checksum(&factors, &pivots)
-            });
+            let geometry = ResponseGeometry::new(&ground.basis, &structure).unwrap();
+            let problem = closed_space(&structure, &ground, orbitals, 16, &geometry).unwrap();
 
-            println!(
-                "factor n={n} packed_ssptrf_ms={:.3} full_unblocked_ms={:.3} repeats={repeats}",
-                packed_ms, unblocked_ms
-            );
-
-            for &block in &[16usize, 32, 64] {
-                let blocked_ms = bench_factorization(repeats, || {
-                    let mut factors = full.clone();
-                    let pivots = sytrf_full_upper_blocked_f32(&mut factors, n, block).unwrap();
-                    factor_checksum(&factors, &pivots)
-                });
-                println!("factor n={n} full_blocked_{block}_ms={blocked_ms:.3}");
-            }
-
-            let rhs = bench_rhs(n);
-            let response_repeats = if n <= 128 {
-                8
-            } else if n <= 256 {
-                3
-            } else {
-                3
-            };
-            let packed_inverse_ms = bench_factorization(response_repeats, || {
-                let inverse = invert_packed_upper_f32(&packed, n, "bench").unwrap();
-                vector_checksum(&inverse)
-            });
-            let full_blocked_sytri_ms = bench_factorization(response_repeats, || {
-                let inverse = invert_full_upper_f32(&packed, n, "bench").unwrap();
-                vector_checksum(&inverse)
-            });
-            let full_blocked_sytri2x_ms = bench_factorization(response_repeats, || {
-                let inverse = invert_full_upper_sytri2x_f32(&packed, n, "bench").unwrap();
-                vector_checksum(&inverse)
-            });
-            for &block in &[16usize, 32, 64] {
-                let sytri2x_block_ms = bench_factorization(response_repeats, || {
-                    let inverse =
-                        invert_full_upper_sytri2x_block_f32(&packed, n, "bench", block).unwrap();
-                    vector_checksum(&inverse)
-                });
-                println!(
-                    "response n={n} full_blocked_sytri2x_block_{block}_ms={sytri2x_block_ms:.3}"
-                );
-            }
-            let packed_solve_ms = bench_factorization(response_repeats, || {
-                let solve = solve_packed_upper_f32(&packed, n, &rhs, "bench").unwrap();
-                array_checksum(&solve)
-            });
-            let full_blocked_solve_ms = bench_factorization(response_repeats, || {
-                let full_matrix = full_upper_from_packed(&packed, n);
-                let solve = solve_full_upper_f32_owned(full_matrix, n, &rhs, "bench").unwrap();
-                array_checksum(&solve)
-            });
-            println!(
-                "response n={n} packed_inverse_ms={packed_inverse_ms:.3} full_blocked_sytri_ms={full_blocked_sytri_ms:.3} full_blocked_sytri2x_ms={full_blocked_sytri2x_ms:.3} packed_solve_ms={packed_solve_ms:.3} full_blocked_solve_ms={full_blocked_solve_ms:.3} repeats={response_repeats}"
-            );
+            assert_eq!(problem.transitions.len(), 30);
         }
-    }
-
-    fn bench_full_upper_matrix(n: usize) -> Vec<f32> {
-        let mut full = vec![0.0_f32; n * n];
-        for col in 0..n {
-            for row in 0..=col {
-                let value = if row == col {
-                    6.0 + (row % 17) as f32 * 0.05
-                } else {
-                    let seed = ((row * 131 + col * 17 + 19) % 23) as f32;
-                    (seed - 11.0) * 0.0025
-                };
-                full[full_upper_index(n, row, col)] = value;
-            }
-        }
-        full
-    }
-
-    fn bench_rhs(n: usize) -> Array2<f32> {
-        let mut rhs = Array2::zeros((n, 3));
-        for row in 0..n {
-            rhs[[row, 0]] = ((row % 11) as f32 - 5.0) * 0.1;
-            rhs[[row, 1]] = ((row % 17) as f32 - 8.0) * 0.07;
-            rhs[[row, 2]] = ((row % 23) as f32 - 11.0) * 0.05;
-        }
-        rhs
-    }
-
-    fn bench_factorization(repeats: usize, mut run: impl FnMut() -> f64) -> f64 {
-        let start = std::time::Instant::now();
-        let mut checksum = 0.0_f64;
-        for _ in 0..repeats {
-            checksum += std::hint::black_box(run());
-        }
-        std::hint::black_box(checksum);
-        start.elapsed().as_secs_f64() * 1000.0 / repeats as f64
-    }
-
-    fn factor_checksum(factors: &[f32], pivots: &[i32]) -> f64 {
-        let factor_sum: f64 = factors
-            .iter()
-            .step_by((factors.len() / 257).max(1))
-            .map(|&value| value as f64)
-            .sum();
-        let pivot_sum: i64 = pivots
-            .iter()
-            .step_by((pivots.len() / 31).max(1))
-            .map(|&value| value as i64)
-            .sum();
-        factor_sum + pivot_sum as f64
-    }
-
-    fn vector_checksum(values: &[f32]) -> f64 {
-        values
-            .iter()
-            .step_by((values.len() / 257).max(1))
-            .map(|&value| value as f64)
-            .sum()
-    }
-
-    fn array_checksum(values: &Array2<f32>) -> f64 {
-        values
-            .iter()
-            .step_by((values.len() / 257).max(1))
-            .map(|&value| value as f64)
-            .sum()
-    }
-
-    #[test]
-    fn packed_spmv_writes_disjoint_column_and_dot() {
-        let mut storage = vec![2.0_f32, 1.0, 3.0, -0.5, 0.25, 4.0, 99.0, 99.0, 99.0];
-        let x = [0.5_f32, -1.0, 2.0];
-
-        let dot = spmv_upper_prefix_to_column(&mut storage, 3, &x, 6);
-
-        assert_eq!(&storage[..6], &[2.0, 1.0, 3.0, -0.5, 0.25, 4.0]);
-        assert_eq!(&storage[6..], &[1.0, 2.0, -7.5]);
-        assert_eq!(dot, -16.5);
-    }
-
-    #[test]
-    fn open_selection_keeps_all_selected_csf_for_root_parity() {
-        let alpha = orbitals(
-            &[-12.0, -11.0, -10.0, 1.0, 2.0, 3.0],
-            &[1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
-        );
-        let beta = alpha.clone();
-        let active = OpenActiveSpace {
-            alpha_occ: vec![0, 1, 2],
-            alpha_virt: vec![3, 4, 5],
-            beta_occ: vec![0, 1, 2],
-            beta_virt: vec![3, 4, 5],
-        };
-        let charges =
-            atom_pair_charges_from_triangles(vec![0, 1, 2, 3, 4, 5], vec![triangular_eye(6)], 6);
-        let gamma = array![[1.0e-12]];
-        let mut alpha_j = PairTransformCache::new(&charges, &gamma);
-        let mut alpha_k = PairTransformCache::new(&charges, &gamma);
-        let mut beta_j = PairTransformCache::new(&charges, &gamma);
-        let mut beta_k = PairTransformCache::new(&charges, &gamma);
-
-        let transitions = selected_open_transitions(
-            &alpha,
-            &beta,
-            &active,
-            0,
-            &charges,
-            &charges,
-            &mut alpha_j,
-            &mut alpha_k,
-            &mut beta_j,
-            &mut beta_k,
-            1,
-        )
-        .unwrap();
-
-        assert_eq!(transitions.len(), 18);
-        assert!(transitions
-            .windows(2)
-            .all(|pair| pair[0].diagonal_ha <= pair[1].diagonal_ha));
-    }
-
-    #[test]
-    fn closed_selection_keeps_std2_pt_selected_csf_for_water() {
-        let structure = water();
-        let ground = crate::ground::compute_ground_state(&structure).unwrap();
-        let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
-            panic!("water should be restricted");
-        };
-
-        let geometry = ResponseGeometry::new(&ground.basis, &structure).unwrap();
-        let problem = closed_space(&structure, &ground, orbitals, 16, &geometry).unwrap();
-
-        assert_eq!(problem.transitions.len(), 30);
-    }
-
-    #[test]
-    fn closed_selection_tables_match_cached_pair_contractions() {
-        let charges = atom_pair_charges_from_triangles(
-            vec![0, 1, 2, 3],
-            vec![
-                vec![0.11, 0.21, 0.31, 0.41, 0.51, 0.61, 0.71, 0.81, 0.91, 1.01],
-                vec![
-                    1.12, 0.92, 0.72, 0.52, 0.32, 0.12, -0.08, -0.28, -0.48, -0.68,
-                ],
-            ],
-            4,
-        );
-        let gamma_j = array![[0.9, 0.2], [0.3, 0.7]];
-        let gamma_k = array![[0.6, -0.1], [0.4, 0.8]];
-        let tables = ClosedSelectionTables::new(&[0, 1], &[2, 3], &charges, &gamma_j, &gamma_k);
-        let mut gamma_j_cache = PairTransformCache::new(&charges, &gamma_j);
-        let mut gamma_k_cache = PairTransformCache::new(&charges, &gamma_k);
-
-        let (j_term, k_term) = tables.diagonal_terms(0, 2);
-        let cached_j = pair_contract_cached(&charges, 0, 0, &mut gamma_j_cache, 2, 2);
-        let cached_k = pair_contract_cached(&charges, 0, 2, &mut gamma_k_cache, 0, 2);
-        assert!((j_term - cached_j).abs() < 1.0e-12);
-        assert!((k_term - cached_k).abs() < 1.0e-12);
-
-        let left = Transition {
-            spin: None,
-            occ: 0,
-            virt: 2,
-            diagonal_ha: 0.1,
-        };
-        let right = Transition {
-            spin: None,
-            occ: 1,
-            virt: 3,
-            diagonal_ha: 0.2,
-        };
-        let cached_k = pair_contract_cached(
-            &charges,
-            left.occ,
-            left.virt,
-            &mut gamma_k_cache,
-            right.occ,
-            right.virt,
-        );
-        let cached_j = pair_contract_cached(
-            &charges,
-            left.occ,
-            right.occ,
-            &mut gamma_j_cache,
-            left.virt,
-            right.virt,
-        );
-        let cached_coupling = SINGLET_K_SCALE * cached_k - cached_j;
-        assert!((tables.closed_coupling(left, right) - cached_coupling).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn closed_table_backend_keeps_large_spaces_lazy() {
-        assert!(use_closed_selection_tables(145, 249));
-        assert!(!use_closed_selection_tables(277, 490));
-    }
-
-    #[test]
-    fn closed_pt_selection_stops_after_gate_crossing() {
-        let charges =
-            atom_pair_charges_from_triangles(vec![0, 1, 2, 3, 4, 5], vec![vec![1.0; 21]], 6);
-        let gamma_j = array![[0.0]];
-        let gamma_k = array![[1.0]];
-        let mut tables =
-            ClosedSelectionTables::new(&[0, 1, 2], &[3, 4, 5], &charges, &gamma_j, &gamma_k);
-        let mut primary = vec![
-            Transition {
+        // closed pt selection stops after gate crossing
+        {
+            let charges =
+                atom_pair_charges_from_triangles(vec![0, 1, 2, 3, 4, 5], vec![vec![1.0; 21]], 6);
+            let gamma_j = array![[0.0]];
+            let gamma_k = array![[1.0]];
+            let mut tables =
+                ClosedSelectionTables::new(&[0, 1, 2], &[3, 4, 5], &charges, &gamma_j, &gamma_k);
+            let mut primary = vec![
+                Transition {
+                    spin: None,
+                    occ: 0,
+                    virt: 3,
+                    diagonal_ha: 0.10,
+                },
+                Transition {
+                    spin: None,
+                    occ: 1,
+                    virt: 4,
+                    diagonal_ha: 0.20,
+                },
+                Transition {
+                    spin: None,
+                    occ: 2,
+                    virt: 5,
+                    diagonal_ha: 0.30,
+                },
+            ];
+            let secondary = [Transition {
                 spin: None,
                 occ: 0,
-                virt: 3,
-                diagonal_ha: 0.10,
-            },
-            Transition {
-                spin: None,
-                occ: 1,
-                virt: 4,
-                diagonal_ha: 0.20,
-            },
-            Transition {
-                spin: None,
-                occ: 2,
                 virt: 5,
-                diagonal_ha: 0.30,
-            },
-        ];
-        let secondary = [Transition {
-            spin: None,
-            occ: 0,
-            virt: 5,
-            diagonal_ha: 1.00,
-        }];
-        let original_diagonal = primary
-            .iter()
-            .map(|transition| transition.diagonal_ha)
-            .collect::<Vec<_>>();
-
-        apply_closed_pt_selection(&mut primary, &secondary, &mut tables, 0.01);
-
-        assert_eq!(primary.len(), 4);
-        assert_eq!(
-            primary[0..3]
+                diagonal_ha: 1.00,
+            }];
+            let original_diagonal = primary
                 .iter()
                 .map(|transition| transition.diagonal_ha)
-                .collect::<Vec<_>>(),
-            original_diagonal
-        );
+                .collect::<Vec<_>>();
+
+            apply_closed_pt_selection(&mut primary, &secondary, &mut tables, 0.01);
+
+            assert_eq!(primary.len(), 4);
+            assert_eq!(
+                primary[0..3]
+                    .iter()
+                    .map(|transition| transition.diagonal_ha)
+                    .collect::<Vec<_>>(),
+                original_diagonal
+            );
+        }
     }
 
     #[test]
     fn std2_response_gauge_rotates_only_virtual_degenerate_pairs() {
-        let orbitals = orbitals(&[-1.0, -1.0, 1.0, 1.0], &[1.0, 1.0, 0.0, 0.0]);
-        let rotated = std2_response_orbitals(&orbitals);
-        let c = STD2_RESPONSE_VIRTUAL_GAUGE_RAD.cos();
-        let s = STD2_RESPONSE_VIRTUAL_GAUGE_RAD.sin();
+        // std2 response gauge rotates only virtual degenerate pairs
+        {
+            let orbitals = orbitals(&[-1.0, -1.0, 1.0, 1.0], &[1.0, 1.0, 0.0, 0.0]);
+            let rotated = std2_response_orbitals(&orbitals);
+            let c = STD2_RESPONSE_VIRTUAL_GAUGE_RAD.cos();
+            let s = STD2_RESPONSE_VIRTUAL_GAUGE_RAD.sin();
 
-        assert_eq!(rotated.coeff[[0, 0]], 1.0);
-        assert_eq!(rotated.coeff[[1, 1]], 1.0);
-        assert_eq!(rotated.coeff[[0, 1]], 0.0);
-        assert_eq!(rotated.coeff[[1, 0]], 0.0);
-        assert!((rotated.coeff[[2, 2]] - c).abs() < 1.0e-15);
-        assert!((rotated.coeff[[3, 2]] - s).abs() < 1.0e-15);
-        assert!((rotated.coeff[[2, 3]] + s).abs() < 1.0e-15);
-        assert!((rotated.coeff[[3, 3]] - c).abs() < 1.0e-15);
-    }
+            assert_eq!(rotated.coeff[[0, 0]], 1.0);
+            assert_eq!(rotated.coeff[[1, 1]], 1.0);
+            assert_eq!(rotated.coeff[[0, 1]], 0.0);
+            assert_eq!(rotated.coeff[[1, 0]], 0.0);
+            assert!((rotated.coeff[[2, 2]] - c).abs() < 1.0e-15);
+            assert!((rotated.coeff[[3, 2]] - s).abs() < 1.0e-15);
+            assert!((rotated.coeff[[2, 3]] + s).abs() < 1.0e-15);
+            assert!((rotated.coeff[[3, 3]] - c).abs() < 1.0e-15);
+        }
+        // response gauge borrows until a degenerate pair is changed
+        {
+            let input = orbitals(&[-12.0, -5.0, 3.0, 8.0], &[2.0, 2.0, 0.0, 0.0]);
+            let result = std2_response_orbitals(&input);
+            assert_eq!(result.coeff.as_ptr(), input.coeff.as_ptr());
+            assert_eq!(result.energies_ha.as_ptr(), input.energies_ha.as_ptr());
+            assert_eq!(result.occ.as_ptr(), input.occ.as_ptr());
 
-    #[test]
-    fn open_selection_uses_pt_gate_for_secondary_csf() {
-        let alpha = orbitals(&[0.0, 1.0, 25.0], &[1.0, 0.0, 0.0]);
-        let beta = orbitals(&[0.0, 1.0], &[0.0, 0.0]);
-        let active = OpenActiveSpace {
-            alpha_occ: vec![0],
-            alpha_virt: vec![1, 2],
-            beta_occ: vec![],
-            beta_virt: vec![],
-        };
-        let charges = atom_pair_charges_from_triangles(vec![0, 1, 2], vec![vec![1.0; 6]], 3);
-        let gamma_j = array![[0.0]];
-        let gamma_k = array![[1.0 / EV_PER_HARTREE]];
-        let mut alpha_j = PairTransformCache::new(&charges, &gamma_j);
-        let mut alpha_k = PairTransformCache::new(&charges, &gamma_k);
-        let mut beta_j = PairTransformCache::new(&charges, &gamma_j);
-        let mut beta_k = PairTransformCache::new(&charges, &gamma_k);
-
-        let transitions = select_open_transitions(
-            &alpha,
-            &beta,
-            &active,
-            0,
-            &charges,
-            &charges,
-            &mut alpha_j,
-            &mut alpha_k,
-            &mut beta_j,
-            &mut beta_k,
-            1,
-            1.0e-5,
-        )
-        .unwrap();
-
-        assert_eq!(transitions.len(), 2);
-        assert!(transitions.iter().any(|transition| {
-            transition.spin == Some(SpinChannel::Alpha)
-                && transition.occ == 0
-                && transition.virt == 2
-        }));
-    }
-
-    #[test]
-    fn open_pt_selection_stops_after_gate_crossing() {
-        let charges =
-            atom_pair_charges_from_triangles(vec![0, 1, 2, 3, 4, 5], vec![vec![1.0; 21]], 6);
-        let gamma_j = array![[0.0]];
-        let gamma_k = array![[1.0]];
-        let mut alpha_j = PairTransformCache::new(&charges, &gamma_j);
-        let mut alpha_k = PairTransformCache::new(&charges, &gamma_k);
-        let mut beta_j = PairTransformCache::new(&charges, &gamma_j);
-        let mut beta_k = PairTransformCache::new(&charges, &gamma_k);
-        let mut alpha_primary = vec![
-            Transition {
-                spin: Some(SpinChannel::Alpha),
-                occ: 0,
-                virt: 3,
-                diagonal_ha: 0.10,
-            },
-            Transition {
-                spin: Some(SpinChannel::Alpha),
-                occ: 1,
-                virt: 4,
-                diagonal_ha: 0.20,
-            },
-            Transition {
-                spin: Some(SpinChannel::Alpha),
-                occ: 2,
-                virt: 5,
-                diagonal_ha: 0.30,
-            },
-        ];
-        let mut beta_primary = Vec::new();
-        let alpha_secondary = [Transition {
-            spin: Some(SpinChannel::Alpha),
-            occ: 0,
-            virt: 5,
-            diagonal_ha: 1.00,
-        }];
-
-        apply_open_pt_selection(
-            &mut alpha_primary,
-            &mut beta_primary,
-            &alpha_secondary,
-            &[],
-            &charges,
-            &charges,
-            &mut alpha_j,
-            &mut alpha_k,
-            &mut beta_j,
-            &mut beta_k,
-            0.01,
-        );
-
-        assert_eq!(alpha_primary.len(), 4);
-        assert_eq!(beta_primary.len(), 0);
-        assert_eq!(alpha_j.computed_count(), 1);
-        assert_eq!(alpha_k.computed_count(), 1);
-        assert_eq!(beta_j.computed_count(), 0);
-        assert_eq!(beta_k.computed_count(), 0);
+            let degenerate = orbitals(&[-12.0, -5.0, 3.0, 3.0], &[2.0, 2.0, 0.0, 0.0]);
+            let original = degenerate.coeff.clone();
+            let result = std2_response_orbitals(&degenerate);
+            assert_ne!(result.coeff.as_ptr(), degenerate.coeff.as_ptr());
+            assert_eq!(result.energies_ha.as_ptr(), degenerate.energies_ha.as_ptr());
+            assert_eq!(result.occ.as_ptr(), degenerate.occ.as_ptr());
+            assert_eq!(degenerate.coeff, original);
+            assert_ne!(result.coeff, original);
+        }
     }
 
     #[test]
@@ -6101,81 +4385,88 @@ mod tests {
     }
 
     #[test]
-    fn gxtb_f_shell_coefficients_use_the_tblite_source_transform() {
-        let structure = uranyl_dichloride();
-        let calculator = tb::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
-        let basis = StdaBasis::from_basis_set(&calculator.basis()).unwrap();
-        let cart_basis = cartesian_ao_basis(&basis).unwrap();
-        let cart =
-            cartesian_coefficients_from_spherical(&basis, &cart_basis, &Array2::eye(basis.nao()))
-                .unwrap();
-
-        let (ish, _shell) = basis
-            .shells()
-            .iter()
-            .enumerate()
-            .find(|(_, shell)| shell.angular == 3)
-            .expect("released U q-vSZP boundary must include an f shell");
-        let sph_start = <StdaBasis as OverlapBasis>::iao_sh(&basis, ish);
-        let cart_start = cart_basis.shell_offsets[ish];
-        for spherical_index in 0..MSAO[3] {
-            let mut spherical = vec![0.0; MSAO[3]];
-            spherical[spherical_index] = 1.0;
-            let mut expected = vec![0.0; MLAO[3]];
-            tb::integral::overlap::spherical_coefficients_to_cartesian(
-                3,
-                &spherical,
-                &mut expected,
+    fn uranium_f_shells_use_tblite_transform_and_enter_pair_charges() {
+        // gxtb f shell coefficients use the tblite source transform
+        {
+            let structure = uranyl_dichloride();
+            let calculator = tb::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
+            let basis = StdaBasis::from_basis_set(&calculator.basis()).unwrap();
+            let cart_basis = cartesian_ao_basis(&basis).unwrap();
+            let cart = cartesian_coefficients_from_spherical(
+                &basis,
+                &cart_basis,
+                &Array2::eye(basis.nao()),
             )
             .unwrap();
-            for cartesian_index in 0..MLAO[3] {
-                assert_eq!(
-                    cart[[cart_start + cartesian_index, sph_start + spherical_index]],
-                    expected[cartesian_index],
-                    "spherical={spherical_index} cartesian={cartesian_index}"
-                );
+
+            let (ish, _shell) = basis
+                .shells()
+                .iter()
+                .enumerate()
+                .find(|(_, shell)| shell.angular == 3)
+                .expect("released U q-vSZP boundary must include an f shell");
+            let sph_start = <StdaBasis as OverlapBasis>::iao_sh(&basis, ish);
+            let cart_start = cart_basis.shell_offsets[ish];
+            for spherical_index in 0..MSAO[3] {
+                let mut spherical = vec![0.0; MSAO[3]];
+                spherical[spherical_index] = 1.0;
+                let mut expected = vec![0.0; MLAO[3]];
+                tb::integral::overlap::spherical_coefficients_to_cartesian(
+                    3,
+                    &spherical,
+                    &mut expected,
+                )
+                .unwrap();
+                for cartesian_index in 0..MLAO[3] {
+                    assert_eq!(
+                        cart[[cart_start + cartesian_index, sph_start + spherical_index]],
+                        expected[cartesian_index],
+                        "spherical={spherical_index} cartesian={cartesian_index}"
+                    );
+                }
             }
         }
-    }
-
-    #[test]
-    fn converged_gxtb_uranium_f_shell_enters_nonzero_atom_pair_charges() {
-        let structure = uranyl_dichloride();
-        let mut calculation = tb::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
-        let energy = calculation.energy(&tb::ScfOptions::default()).unwrap();
-        let ground = crate::gxtb::ground_state_from_gxtb(&calculation, energy.convergence).unwrap();
-        let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
-            panic!("UO2Cl2 released boundary is restricted");
-        };
-        let context = tda_charge_context(&ground.basis, &structure).unwrap();
-        let indices = (0..orbitals.coeff.ncols()).collect::<Vec<_>>();
-        let charges = tda_atom_pair_charges(&context, &ground.basis, orbitals, &indices).unwrap();
-        let cart = cartesian_coefficients_from_spherical(
-            &ground.basis,
-            &context.cart_basis,
-            &orbitals.coeff,
-        )
-        .unwrap();
-        let (f_shell, _) = ground
-            .basis
-            .shells()
-            .iter()
-            .enumerate()
-            .find(|(_, shell)| shell.atom == 0 && shell.angular == 3)
+        // converged gxtb uranium f shell enters nonzero atom pair charges
+        {
+            let structure = uranyl_dichloride();
+            let mut calculation = tb::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
+            let energy = calculation.energy(&tb::ScfOptions::default()).unwrap();
+            let ground =
+                crate::gxtb::ground_state_from_gxtb(&calculation, energy.convergence).unwrap();
+            let StdaSpinState::Closed(orbitals) = &ground.orbitals else {
+                panic!("UO2Cl2 released boundary is restricted");
+            };
+            let context = tda_charge_context(&ground.basis, &structure).unwrap();
+            let indices = (0..orbitals.coeff.ncols()).collect::<Vec<_>>();
+            let charges =
+                tda_atom_pair_charges(&context, &ground.basis, orbitals, &indices).unwrap();
+            let cart = cartesian_coefficients_from_spherical(
+                &ground.basis,
+                &context.cart_basis,
+                &orbitals.coeff,
+            )
             .unwrap();
-        let f_start = context.cart_basis.shell_offsets[f_shell];
-        let f_norm = cart
-            .slice(ndarray::s![f_start..f_start + MLAO[3], ..])
-            .iter()
-            .map(|value| value * value)
-            .sum::<Real>();
-        let uranium_mo0_charge = charges.get(0, 0, 0);
-        eprintln!(
-            "UO2Cl2 g-xTB f Cartesian coefficient norm={f_norm:.15}, U MO0 pair charge={uranium_mo0_charge:.15}"
-        );
+            let (f_shell, _) = ground
+                .basis
+                .shells()
+                .iter()
+                .enumerate()
+                .find(|(_, shell)| shell.atom == 0 && shell.angular == 3)
+                .unwrap();
+            let f_start = context.cart_basis.shell_offsets[f_shell];
+            let f_norm = cart
+                .slice(ndarray::s![f_start..f_start + MLAO[3], ..])
+                .iter()
+                .map(|value| value * value)
+                .sum::<Real>();
+            let uranium_mo0_charge = charges.get(0, 0, 0);
+            eprintln!(
+                "UO2Cl2 g-xTB f Cartesian coefficient norm={f_norm:.15}, U MO0 pair charge={uranium_mo0_charge:.15}"
+            );
 
-        assert!((f_norm - 55.423_934_585_778_36).abs() < 1.0e-10);
-        assert!(uranium_mo0_charge.abs() > 1.0e-3);
+            assert!((f_norm - 55.423_934_585_778_36).abs() < 1.0e-10);
+            assert!(uranium_mo0_charge.abs() > 1.0e-3);
+        }
     }
 
     #[test]
@@ -6203,21 +4494,5 @@ mod tests {
         assert_eq!(vectors.dim(), (n, 2));
         assert!((values[0] * EV_PER_HARTREE - 0.5).abs() < 1.0e-12);
         assert!((values[1] * EV_PER_HARTREE - 1.0).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn gxtb_method_variants_map_to_the_matching_spectrum_method() {
-        assert_eq!(
-            spectrum_method_for_response(TransitionResponseMethod::StdaGxtbSos),
-            ExcitationMethod::StdaGxtb
-        );
-        assert_eq!(
-            spectrum_method_for_response(TransitionResponseMethod::StdaGxtbLinearResponse),
-            ExcitationMethod::StdaGxtb
-        );
-        assert_eq!(
-            spectrum_method_for_response(TransitionResponseMethod::StdaXtbSos),
-            ExcitationMethod::StdaXtb
-        );
     }
 }

@@ -25,7 +25,6 @@ fn harmonic_mean(lhs: Real, rhs: Real) -> Real {
     }
 }
 
-#[test]
 fn gxtb_h0_shell_accessors_use_real_extracted_tables() {
     assert_eq!(gxtb_h0_shell_count(1), Some(1));
     assert_eq!(gxtb_h0_shell_count(26), Some(3));
@@ -60,7 +59,6 @@ fn gxtb_h0_shell_accessors_use_real_extracted_tables() {
     );
 }
 
-#[test]
 fn gxtb_h0_shpoly2_matches_decompiled_accessor_formula() {
     let expected_h_s =
         2.0 * gxtb_xtb_param_data::H0_SHPOLY2_ATOM[0] * gxtb_xtb_param_data::H0_SHPOLY2_GLOBAL[0];
@@ -90,7 +88,6 @@ fn gxtb_h0_shpoly2_matches_decompiled_accessor_formula() {
     assert_eq!(gxtb_h0_shpoly2(1, gxtb_xtb_param_data::MAX_SHELL), None);
 }
 
-#[test]
 fn gxtb_h0_shpoly4_matches_decompiled_accessor_formula() {
     const SHPOLY4_SCALE: Real = 0.0804696812;
 
@@ -116,7 +113,6 @@ fn gxtb_h0_shpoly4_matches_decompiled_accessor_formula() {
     assert_eq!(gxtb_h0_shpoly4(8, gxtb_xtb_param_data::MAX_SHELL), None);
 }
 
-#[test]
 fn gxtb_h0_radius_matches_decompiled_get_rad_accessor() {
     const H_RAD_OVERRIDE: Real = 0.7615595574470001;
     const F_RAD_OVERRIDE: Real = 0.9448629745;
@@ -150,7 +146,6 @@ fn gxtb_h0_radius_matches_decompiled_get_rad_accessor() {
     assert_eq!(gxtb_h0_radius(0), None);
 }
 
-#[test]
 fn gxtb_h0_hscale_matches_decompiled_h0spec_constructor() {
     let kshell = gxtb_xtb_param_data::H0_KSHELL_GLOBAL;
 
@@ -195,7 +190,6 @@ fn gxtb_h0_hscale_matches_decompiled_h0spec_constructor() {
     );
 }
 
-#[test]
 fn gxtb_h0_diatomic_scale_uses_harmonic_means() {
     let h = 0;
     let o = 7;
@@ -241,7 +235,6 @@ fn gxtb_h0_diatomic_scale_uses_harmonic_means() {
     assert_eq!(gxtb_h0_diatomic_scale(0, 8, BondType::Sigma), None);
 }
 
-#[test]
 fn gxtb_h0_default_constructor_maps_real_qvszp_shells() {
     let table = gxtb_qvszp_basis_table();
     let structure = Structure::new(
@@ -349,7 +342,6 @@ fn gxtb_h0_default_constructor_maps_real_qvszp_shells() {
     assert_eq!(h0.kq2[[0, 0]], 0.0);
 }
 
-#[test]
 fn gxtb_h0_default_constructor_uses_atom_specific_qvszp_basis_types() {
     let table = gxtb_qvszp_basis_table();
     let structure = Structure::new(
@@ -395,4 +387,20 @@ fn gxtb_h0_default_constructor_uses_atom_specific_qvszp_basis_types() {
         1.0e-14,
         "oxygen p / second hydrogen s hscale",
     );
+}
+
+#[test]
+fn gxtb_h0_accessors_match_decompiled_tables() {
+    gxtb_h0_shell_accessors_use_real_extracted_tables();
+    gxtb_h0_shpoly2_matches_decompiled_accessor_formula();
+    gxtb_h0_shpoly4_matches_decompiled_accessor_formula();
+    gxtb_h0_radius_matches_decompiled_get_rad_accessor();
+    gxtb_h0_hscale_matches_decompiled_h0spec_constructor();
+    gxtb_h0_diatomic_scale_uses_harmonic_means();
+}
+
+#[test]
+fn gxtb_h0_default_constructor_maps_atom_specific_qvszp_shells() {
+    gxtb_h0_default_constructor_maps_real_qvszp_shells();
+    gxtb_h0_default_constructor_uses_atom_specific_qvszp_basis_types();
 }

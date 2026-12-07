@@ -546,136 +546,132 @@ mod tests {
     const ACETAMIDE: &str = "@<TRIPOS>MOLECULE\nacetamide\n 4 3 1 0 0\nSMALL\nNO_CHARGES\n\n@<TRIPOS>ATOM\n      1 C1          0.0000    0.0000    0.0000 C.3     1  ACT1        0.0000\n      2 C2          1.5200    0.0000    0.0000 C.2     1  ACT1        0.0000\n      3 O3          2.1300    1.0500    0.0000 O.2     1  ACT1        0.0000\n      4 N4          2.1500   -1.1800    0.0000 N.am    1  ACT1        0.0000\n@<TRIPOS>BOND\n     1     1     2    1\n     2     2     3    2\n     3     2     4   am\n";
 
     #[test]
-    fn reads_atoms_types_and_bonds() -> Result<()> {
-        let frames = read(ACETAMIDE)?;
-        assert_eq!(frames.len(), 1);
-        let f = &frames[0];
-        assert_eq!(f.symbols, ["C", "C", "O", "N"]);
-        assert_eq!(f.positions[3], [2.15, -1.18, 0.0]);
-        let bonds: Vec<_> = f
-            .topology
-            .bonds
-            .iter()
-            .map(|b| (b.i, b.j, b.order))
-            .collect();
-        assert_eq!(bonds, [(0, 1, 1.0), (1, 2, 2.0), (1, 3, 1.0)]);
-        assert_eq!(f.topology.residues[0].name, "ACT1");
-        Ok(())
-    }
-
-    #[test]
-    fn reads_continued_atom_and_bond_records() -> Result<()> {
-        let text = ACETAMIDE
-            .replace("N.am    1", "N.am \\\r\n  1")
-            .replace("4   am", "4 \\\r\n  am");
-        assert_eq!(read(&text)?, read(ACETAMIDE)?);
-        let truncated = text.trim_end_matches("  am\n");
-        assert!(read(truncated)
-            .unwrap_err()
-            .to_string()
-            .contains("unfinished MOL2 record"));
-        Ok(())
-    }
-
-    #[test]
-    fn round_trips_and_derives_sybyl_types() -> Result<()> {
-        let mut f = read(ACETAMIDE)?.remove(0);
-        f.topology.metadata.remove(MOLECULE_TYPE);
-        let text = write(&f)?;
-        let types: Vec<_> = text
-            .lines()
-            .skip_while(|l| !l.starts_with("@<TRIPOS>ATOM"))
-            .skip(1)
-            .take(4)
-            .map(|l| l.split_whitespace().nth(5).unwrap().to_string())
-            .collect();
-        assert_eq!(types, ["C.3", "C.2", "O.2", "N.am"]);
-        assert!(text.lines().any(|line| line.ends_with(" am")));
-        let back = read(&text)?.remove(0);
-        assert_eq!(back.symbols, f.symbols);
-        assert_eq!(back.positions, f.positions);
-        assert_eq!(back.topology.bonds, f.topology.bonds);
-        Ok(())
-    }
-
-    #[test]
-    fn preserves_substructures_nondefault_sybyl_types_and_charges() -> Result<()> {
-        let text = "@<TRIPOS>MOLECULE\nAcetate\n3 2 1 0 0\nSMALL\nUSER_CHARGES\n@<TRIPOS>ATOM\n10 C1 0 0 0 C.2 7 ACE 0.123456789\n30 O2 1 0 0 O.co2 7 ACE -0.5\n20 O3 0 1 0 o.co2 7 ACE -0.623456789\n@<TRIPOS>BOND\n3 10 30 2\n9 10 20 1\n@<TRIPOS>SUBSTRUCTURE\n7 ACE 10 RESIDUE 0 B\n";
-        let (frame, charges) = read_with_charges(text)?.remove(0);
-        let charges = charges.unwrap();
-        assert_eq!(charges, [0.123456789, -0.5, -0.623456789]);
-        assert_eq!(frame.topology.residues[0].chain, "B");
-        assert_eq!(frame.topology.atoms[1].formal_charge, None);
-        let written = write_with_charges(&frame, Some(&charges))?;
-        assert!(written.contains(" O.co2"));
-        assert!(written.contains(" o.co2"));
-        let (back, back_charges) = read_with_charges(&written)?.remove(0);
-        assert_eq!(back_charges.unwrap(), charges);
-        assert_eq!(back.topology.residues[0].name, "ACE");
-        assert_eq!(back.topology.residues[0].chain, "B");
-        assert!(read(&text.replace("USER_CHARGES", "NO_CHARGES")).is_err());
-        assert!(read(&text.replace("20 O3", "010 O3")).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn non_connected_entries_do_not_create_bonds() -> Result<()> {
-        let text = "@<TRIPOS>MOLECULE\nhelium pair\n2 1\nSMALL\nNO_CHARGES\n@<TRIPOS>ATOM\n1 He1 0 0 0 He\n2 He2 3 0 0 He\n@<TRIPOS>BOND\n1 1 2 nc\n";
-        let frame = read(text)?.remove(0);
-        assert!(frame.topology.bonds.is_empty());
-        assert!(frame.topology.residues.is_empty());
-        assert!(frame.topology.atoms.iter().all(|a| a.residue.is_none()));
-        assert!(read(&text.replace("3 0 0 He", "3 0 0 Zz")).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn crystal_positions_rotate_with_the_cell() -> Result<()> {
-        let frame = MolecularFrame {
-            symbols: vec!["Na".into()],
-            positions: vec![[-2.0, 1.0, 3.0]],
-            cell: Some([[0.0, 4.0, 0.0], [-5.0, 0.0, 0.0], [0.0, 0.0, 6.0]]),
-            topology: Topology::empty_atoms(1),
-        };
-        let back = read(&write(&frame)?)?.remove(0);
-        assert_eq!(back.positions[0], [1.0, 2.0, 3.0]);
-        assert_eq!(
-            super::super::pdb::cell_parameters(back.cell.unwrap()),
-            [4.0, 5.0, 6.0, 90.0, 90.0, 90.0]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn aromatic_bonds_and_multiple_molecules() -> Result<()> {
-        let mut ring = MolecularFrame {
-            symbols: vec!["C".into(); 6],
-            positions: (0..6)
-                .map(|k| {
-                    let a = k as f64 * std::f64::consts::PI / 3.0;
-                    [1.39 * a.cos(), 1.39 * a.sin(), 0.0]
-                })
-                .collect(),
-            cell: None,
-            topology: Topology::empty_atoms(6),
-        };
-        for k in 0..6 {
-            let mut b = Bond::new(k, (k + 1) % 6, 1.5, "file");
-            b.aromatic = true;
-            ring.topology.bonds.push(b);
+    fn reads_atoms_types_bonds_and_continued_records() -> Result<()> {
+        // reads atoms types and bonds
+        {
+            let frames = read(ACETAMIDE)?;
+            assert_eq!(frames.len(), 1);
+            let f = &frames[0];
+            assert_eq!(f.symbols, ["C", "C", "O", "N"]);
+            assert_eq!(f.positions[3], [2.15, -1.18, 0.0]);
+            let bonds: Vec<_> = f
+                .topology
+                .bonds
+                .iter()
+                .map(|b| (b.i, b.j, b.order))
+                .collect();
+            assert_eq!(bonds, [(0, 1, 1.0), (1, 2, 2.0), (1, 3, 1.0)]);
+            assert_eq!(f.topology.residues[0].name, "ACT1");
         }
-        let text = format!("{}{}", write(&ring)?, write(&ring)?);
-        assert!(text.contains(" C.ar "));
-        let frames = read(&text)?;
-        assert_eq!(frames.len(), 2);
-        assert!(frames[1]
-            .topology
-            .bonds
-            .iter()
-            .all(|b| b.aromatic && b.order == 1.5));
-        assert!(
-            read("@<TRIPOS>MOLECULE\nx\n1 0\nSMALL\n\n@<TRIPOS>ATOM\n1 D1 0 0 0 Du\n").is_err()
-        );
+        // reads continued atom and bond records
+        {
+            let text = ACETAMIDE
+                .replace("N.am    1", "N.am \\\r\n  1")
+                .replace("4   am", "4 \\\r\n  am");
+            assert_eq!(read(&text)?, read(ACETAMIDE)?);
+            let truncated = text.trim_end_matches("  am\n");
+            assert!(read(truncated)
+                .unwrap_err()
+                .to_string()
+                .contains("unfinished MOL2 record"));
+        }
+        // non connected entries do not create bonds
+        {
+            let text = "@<TRIPOS>MOLECULE\nhelium pair\n2 1\nSMALL\nNO_CHARGES\n@<TRIPOS>ATOM\n1 He1 0 0 0 He\n2 He2 3 0 0 He\n@<TRIPOS>BOND\n1 1 2 nc\n";
+            let frame = read(text)?.remove(0);
+            assert!(frame.topology.bonds.is_empty());
+            assert!(frame.topology.residues.is_empty());
+            assert!(frame.topology.atoms.iter().all(|a| a.residue.is_none()));
+            assert!(read(&text.replace("3 0 0 He", "3 0 0 Zz")).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn round_trips_types_charges_substructures_cells_and_aromatic_rings() -> Result<()> {
+        // round trips and derives sybyl types
+        {
+            let mut f = read(ACETAMIDE)?.remove(0);
+            f.topology.metadata.remove(MOLECULE_TYPE);
+            let text = write(&f)?;
+            let types: Vec<_> = text
+                .lines()
+                .skip_while(|l| !l.starts_with("@<TRIPOS>ATOM"))
+                .skip(1)
+                .take(4)
+                .map(|l| l.split_whitespace().nth(5).unwrap().to_string())
+                .collect();
+            assert_eq!(types, ["C.3", "C.2", "O.2", "N.am"]);
+            assert!(text.lines().any(|line| line.ends_with(" am")));
+            let back = read(&text)?.remove(0);
+            assert_eq!(back.symbols, f.symbols);
+            assert_eq!(back.positions, f.positions);
+            assert_eq!(back.topology.bonds, f.topology.bonds);
+        }
+        // preserves substructures nondefault sybyl types and charges
+        {
+            let text = "@<TRIPOS>MOLECULE\nAcetate\n3 2 1 0 0\nSMALL\nUSER_CHARGES\n@<TRIPOS>ATOM\n10 C1 0 0 0 C.2 7 ACE 0.123456789\n30 O2 1 0 0 O.co2 7 ACE -0.5\n20 O3 0 1 0 o.co2 7 ACE -0.623456789\n@<TRIPOS>BOND\n3 10 30 2\n9 10 20 1\n@<TRIPOS>SUBSTRUCTURE\n7 ACE 10 RESIDUE 0 B\n";
+            let (frame, charges) = read_with_charges(text)?.remove(0);
+            let charges = charges.unwrap();
+            assert_eq!(charges, [0.123456789, -0.5, -0.623456789]);
+            assert_eq!(frame.topology.residues[0].chain, "B");
+            assert_eq!(frame.topology.atoms[1].formal_charge, None);
+            let written = write_with_charges(&frame, Some(&charges))?;
+            assert!(written.contains(" O.co2"));
+            assert!(written.contains(" o.co2"));
+            let (back, back_charges) = read_with_charges(&written)?.remove(0);
+            assert_eq!(back_charges.unwrap(), charges);
+            assert_eq!(back.topology.residues[0].name, "ACE");
+            assert_eq!(back.topology.residues[0].chain, "B");
+            assert!(read(&text.replace("USER_CHARGES", "NO_CHARGES")).is_err());
+            assert!(read(&text.replace("20 O3", "010 O3")).is_err());
+        }
+        // crystal positions rotate with the cell
+        {
+            let frame = MolecularFrame {
+                symbols: vec!["Na".into()],
+                positions: vec![[-2.0, 1.0, 3.0]],
+                cell: Some([[0.0, 4.0, 0.0], [-5.0, 0.0, 0.0], [0.0, 0.0, 6.0]]),
+                topology: Topology::empty_atoms(1),
+            };
+            let back = read(&write(&frame)?)?.remove(0);
+            assert_eq!(back.positions[0], [1.0, 2.0, 3.0]);
+            assert_eq!(
+                super::super::pdb::cell_parameters(back.cell.unwrap()),
+                [4.0, 5.0, 6.0, 90.0, 90.0, 90.0]
+            );
+        }
+        // aromatic bonds and multiple molecules
+        {
+            let mut ring = MolecularFrame {
+                symbols: vec!["C".into(); 6],
+                positions: (0..6)
+                    .map(|k| {
+                        let a = k as f64 * std::f64::consts::PI / 3.0;
+                        [1.39 * a.cos(), 1.39 * a.sin(), 0.0]
+                    })
+                    .collect(),
+                cell: None,
+                topology: Topology::empty_atoms(6),
+            };
+            for k in 0..6 {
+                let mut b = Bond::new(k, (k + 1) % 6, 1.5, "file");
+                b.aromatic = true;
+                ring.topology.bonds.push(b);
+            }
+            let text = format!("{}{}", write(&ring)?, write(&ring)?);
+            assert!(text.contains(" C.ar "));
+            let frames = read(&text)?;
+            assert_eq!(frames.len(), 2);
+            assert!(frames[1]
+                .topology
+                .bonds
+                .iter()
+                .all(|b| b.aromatic && b.order == 1.5));
+            assert!(
+                read("@<TRIPOS>MOLECULE\nx\n1 0\nSMALL\n\n@<TRIPOS>ATOM\n1 D1 0 0 0 Du\n").is_err()
+            );
+        }
         Ok(())
     }
 }

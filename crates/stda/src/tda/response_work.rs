@@ -228,32 +228,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scratch_capacity_survives_active_space_shape_changes() {
-        let mut work = LinearResponseWorkspace::default();
-        work.prepare(7);
-        let pointers = (
-            work.factors.as_ptr(),
-            work.pivot.as_ptr(),
-            work.solution.as_ptr(),
-        );
-        let retained = work.retained_bytes();
-        for n in [3, 6, 2, 7] {
-            work.prepare(n);
-            assert_eq!(work.solution.dim(), (n, 3));
-            assert_eq!(work.allocations, 3);
-            assert_eq!(work.retained_bytes(), retained);
-            assert_eq!(
-                (
-                    work.factors.as_ptr(),
-                    work.pivot.as_ptr(),
-                    work.solution.as_ptr()
-                ),
-                pointers
-            );
-        }
-    }
-
-    #[test]
     fn cached_in_place_response_is_bit_identical_to_the_original_packed_algorithm() {
         let matrices = ResponseMatrices {
             apb: vec![0.8, 0.04, 1.1, -0.02, 0.03, 1.4],

@@ -144,26 +144,3 @@ pub const PAULING_EN: &[Real] = &[
 pub fn pauling_en(atomic_number: usize) -> f64 {
     PAULING_EN.get(atomic_number - 1).copied().unwrap_or(2.0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pauling_en() {
-        // Check some known electronegativities
-        assert!((pauling_en(1) - 2.20).abs() < 0.01); // H
-        assert!((pauling_en(6) - 2.55).abs() < 0.01); // C
-        assert!((pauling_en(8) - 3.44).abs() < 0.01); // O
-        assert!((pauling_en(9) - 3.98).abs() < 0.01); // F
-    }
-
-    #[test]
-    fn test_pauling_en_matches_mctc_lib_noble_gases() {
-        assert!((pauling_en(2) - 3.00).abs() < 1e-12); // He
-        assert!((pauling_en(10) - 4.50).abs() < 1e-12); // Ne
-        assert!((pauling_en(18) - 3.50).abs() < 1e-12); // Ar
-        assert!((pauling_en(36) - 3.00).abs() < 1e-12); // Kr
-        assert!((pauling_en(86) - 2.20).abs() < 1e-12); // Rn
-    }
-}

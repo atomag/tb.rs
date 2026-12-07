@@ -1840,26 +1840,6 @@ pub(crate) fn gxtb_h0_qvszp_basis_derivative_hamiltonian(
     )
 }
 
-#[cfg(test)]
-pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_hamiltonian(
-    h0: &CoreHamiltonian,
-    structure: &Structure,
-    basis: &BasisSet,
-    shell_selfenergy: &[Real],
-    target_atom: usize,
-    derivative_cgtos: &[Vec<Cgto>],
-) -> Result<Array2<Real>> {
-    gxtb_h0_qvszp_basis_derivative_hamiltonian_with_same_atom(
-        h0,
-        structure,
-        basis,
-        shell_selfenergy,
-        target_atom,
-        derivative_cgtos,
-        false,
-    )
-}
-
 /// Contract every SI Eqs. 63/64/68 q-vSZP H0 basis derivative with one AO
 /// density in a single image-complete pair traversal.
 ///
@@ -1884,26 +1864,6 @@ pub(crate) fn gxtb_h0_qvszp_basis_derivative_adjoint(
         derivative_cgtos,
         density,
         true,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn gxtb_h0_qvszp_released_offsite_basis_derivative_adjoint(
-    h0: &CoreHamiltonian,
-    structure: &Structure,
-    basis: &BasisSet,
-    shell_selfenergy: &[Real],
-    derivative_cgtos: &[Vec<Cgto>],
-    density: ArrayView2<'_, Real>,
-) -> Result<Array1<Real>> {
-    gxtb_h0_qvszp_basis_derivative_adjoint_with_same_atom(
-        h0,
-        structure,
-        basis,
-        shell_selfenergy,
-        derivative_cgtos,
-        density,
-        false,
     )
 }
 

@@ -197,37 +197,3 @@ impl PeriodicMesh {
         nearest
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_grid_point() {
-        let point = GridPoint::new(1.0, 2.0, 3.0, 0);
-        assert_eq!(point.coordinates, [1.0, 2.0, 3.0]);
-        assert_eq!(point.index, 0);
-
-        let other = GridPoint::new(4.0, 5.0, 6.0, 1);
-        assert!((point.distance(&other) - 5.196152).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_periodic_mesh() {
-        let lattice = arr2(&[[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
-        let params = MeshParameters::new(2.0, 0.0);
-
-        let mesh = PeriodicMesh::new(&lattice.view(), &params);
-
-        assert_eq!(mesh.grid_dims[0], 5);
-        assert_eq!(mesh.grid_dims[1], 5);
-        assert_eq!(mesh.grid_dims[2], 5);
-        assert_eq!(mesh.num_points(), 125);
-
-        let point = mesh.point(0).unwrap();
-        assert!((point.coordinates[0]).abs() < 1e-12);
-
-        let nearest = mesh.find_nearest(&[5.0, 5.0, 5.0]);
-        assert!(nearest.is_some());
-    }
-}

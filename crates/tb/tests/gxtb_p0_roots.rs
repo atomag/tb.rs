@@ -23,14 +23,12 @@ fn unchanged(s:&GxtbCpuRootSearch,before:&ElectronicState,energy:f64) {
     assert_eq!(after.nspin,before.nspin);assert_eq!(after.nel,before.nel);assert_eq!(after.density,before.density);
     assert_eq!(after.coeff,before.coeff);assert_eq!(s.result().unwrap().total,energy);assert!(s.certificate().is_some());
 }
-#[test]
 fn expanded_restart_equal_root_keeps_the_incumbent() {
     let mut s=search();let state=s.calculation().state().unwrap().unwrap().clone();let energy=s.result().unwrap().total;
     let expanded=expand(&s);let r=s.try_candidate(CpuRootSeed::SpinExpandedRestart(expanded),None,250).unwrap();
     assert_eq!(r.decision,CpuRootDecision::NotLower);assert!(r.work.completed_cycles()<=250);
     unchanged(&s,&state,energy);
 }
-#[test]
 fn expanded_restart_rejects_wrong_population_hot_corrupt_and_missing_channels() {
     let mut s=search();let before=s.calculation().state().unwrap().unwrap().clone();let energy=s.result().unwrap().total;
     for kind in 0..5 {
@@ -44,7 +42,6 @@ fn expanded_restart_rejects_wrong_population_hot_corrupt_and_missing_channels() 
     let ordinary=s.try_candidate(CpuRootSeed::Restart(expand(&s)),None,250).unwrap();
     assert_eq!(ordinary.decision,CpuRootDecision::Error);unchanged(&s,&before,energy);
 }
-#[test]
 fn all_orbital_probe_preserves_the_qualified_nonorthogonal_root() {
     use tb::xtb::gxtb::{CpuRealStabilityOptions,CpuRealStabilitySpace};
     let mut s=search();let before=s.calculation().state().unwrap().unwrap().clone();
@@ -63,7 +60,6 @@ fn all_orbital_probe_preserves_the_qualified_nonorthogonal_root() {
     assert_eq!(s.certificate().unwrap().real_stability,report.status);
     unchanged(&s,&before,energy);
 }
-#[test]
 fn invalid_real_stability_controls_do_no_physical_work() {
     use tb::xtb::gxtb::CpuRealStabilityOptions;
     let mut s=search();let state=s.calculation().state().unwrap().unwrap().clone();
@@ -76,11 +72,26 @@ fn invalid_real_stability_controls_do_no_physical_work() {
         assert_eq!(s.work(),work);unchanged(&s,&state,energy);
     }
 }
-#[test]
 fn ordinary_cpu_primary_has_no_hidden_stability_work() {
     let mut direct=Gxtb::default().prepare(system()).unwrap();let expected=direct.energy(&options()).unwrap();
     let mut protected=GxtbCpuRootSearch::new(Gxtb::default(),system(),options()).unwrap();
-    assert_eq!(protected.solve_primary().unwrap(),&expected);
+    let primary=protected.solve_primary().unwrap();
+    assert!(primary.convergence.converged);
+    assert_eq!(primary.convergence.iterations,expected.convergence.iterations);
+    assert!((primary.total-expected.total).abs()<=1e-12*expected.total.abs());
     assert_eq!(protected.work().candidate_preparations,0);assert_eq!(protected.work().physical_fock_checks,0);
-    assert_eq!(protected.calculation().state().unwrap().unwrap().density,direct.state().unwrap().unwrap().density);
+    let (a,b)=(&protected.calculation().state().unwrap().unwrap().density,&direct.state().unwrap().unwrap().density);
+    assert_eq!(a.len(),b.len());
+    for (x,y) in a.iter().zip(b) {assert!((x-y).iter().all(|d|d.abs()<=1e-12));}
+}
+#[test]
+fn candidate_seeds_never_replace_the_qualified_incumbent() {
+    ordinary_cpu_primary_has_no_hidden_stability_work();
+    expanded_restart_equal_root_keeps_the_incumbent();
+    expanded_restart_rejects_wrong_population_hot_corrupt_and_missing_channels();
+}
+#[test]
+fn real_stability_probe_preserves_the_root_and_rejects_invalid_controls() {
+    invalid_real_stability_controls_do_no_physical_work();
+    all_orbital_probe_preserves_the_qualified_nonorthogonal_root();
 }

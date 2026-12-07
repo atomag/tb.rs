@@ -1,11 +1,8 @@
-//! Separate released finite parity, periodic isolation limits and physical validation.
-//! The native reference data keep their own executable hash and SCF thresholds.
-use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
-use nalgebra::{DMatrix, Matrix3, Point3};
-use ndarray::Array2;
+//! g-xTB finite-molecule energies and charges against the released native executable.
+use mctc::io::{Element, Structure};
+use nalgebra::Point3;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::PathBuf};
-use tb::xtb::gxtb::{CpuDensityRequest, Model};
+use std::{fs, path::PathBuf};
 use tb::xtb::{Gxtb, ScfOptions};
 const BOHR_A: f64 = 0.529177210544;
 fn molecule(name: &str) -> Structure {
@@ -37,41 +34,6 @@ fn molecule(name: &str) -> Structure {
             .collect(),
     )
     .unwrap()
-}
-fn aes_ranks(
-    calc: &tb::xtb::gxtb::GxtbCalculation,
-    p: &tb::xtb::gxtb::GxtbCpuDensityEvaluation,
-) -> BTreeMap<&'static str, f64> {
-    let structure = calc.structure();
-    let model = Model::from_gxtb_tables(structure).unwrap();
-    let pre = model
-        .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)
-        .unwrap();
-    let aes = model
-        .aes_from_pre_scf_state_with_gxtb_defaults(structure, &pre.state)
-        .unwrap();
-    let e = aes
-        .energy_terms(
-            structure,
-            p.state.qat[0].as_slice().unwrap(),
-            &p.state.dpat[0],
-            &p.state.qpat[0],
-        )
-        .unwrap();
-    BTreeMap::from([
-        ("charge_dipole", e.charge_dipole),
-        ("dipole_dipole", e.dipole_dipole),
-        ("charge_quadrupole", e.charge_quadrupole),
-        ("dipole_quadrupole", e.dipole_quadrupole),
-        ("quadrupole_quadrupole", e.quadrupole_quadrupole),
-    ])
-}
-fn maxdiff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    assert_eq!(a.dim(), b.dim());
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0., f64::max)
 }
 
 #[test]
@@ -135,80 +97,4 @@ fn native_li_finite_scf_reference() {
         "native finite-reference discrepancies: {}",
         failures.join("; ")
     );
-}
-
-#[test]
-#[ignore = "finite-vs-dilute periodic operator diagnostic; no bulk physical admission"]
-fn neutral_periodic_isolation_limit() {
-    let options = ScfOptions::default();
-    let mut failures = Vec::new();
-    for name in ["li2", "lih"] {
-        let structure = molecule(name);
-        let finite = Gxtb::default().prepare(structure.clone()).unwrap();
-        let s = finite.overlap().unwrap();
-        let n = s.nrows();
-        let metric = DMatrix::from_fn(n, n, |i, j| s[[i, j]]);
-        let inv = metric.try_inverse().unwrap();
-        let model = Model::from_gxtb_tables(&structure).unwrap();
-        let prepared = model
-            .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.)
-            .unwrap();
-        let unit = Array2::eye(n);
-        let fresh = model
-            .fixed_density_wavefunction_from_density_channels(
-                &structure,
-                &prepared.acp_basis,
-                &prepared.scf_integrals,
-                &[unit],
-            )
-            .unwrap();
-        let ne: f64 = fresh.n0at.iter().sum();
-        let mut p = Array2::from_shape_fn((n, n), |(i, j)| inv[(i, j)] * ne / n as f64);
-        // Trace-neutral noncommuting source, retained identically in each box.
-        p[[0, 0]] += 0.01;
-        p[[n - 1, n - 1]] -= 0.01 * s[[0, 0]] / s[[n - 1, n - 1]];
-        let center = finite
-            .evaluate_cpu_density(&[p.clone()], &options, CpuDensityRequest::EnergyAndFock)
-            .unwrap();
-        let finite_aes = aes_ranks(&finite, &center);
-        let mut rows = Vec::new();
-        for length in [80., 160., 320.] {
-            let mut cell = structure.clone();
-            cell.periodic = PeriodicBoundary::Bulk;
-            cell.lattice = Some(Lattice::new(Matrix3::identity() * length));
-            let calc = Gxtb::default().prepare(cell).unwrap();
-            let x = calc
-                .evaluate_cpu_density(&[p.clone()], &options, CpuDensityRequest::EnergyAndFock)
-                .unwrap();
-            let delta: BTreeMap<_, _> = x
-                .energy_terms
-                .iter()
-                .map(|(&key, &value)| (key, value - center.energy_terms[key]))
-                .collect();
-            let row = json!({"length_bohr":length,"energy_delta_hartree":x.total_energy-center.total_energy,
-                "component_deltas_hartree":delta,"aes_ranks_hartree":aes_ranks(&calc,&x),"overlap_abs_error":maxdiff(calc.overlap().unwrap(),s),
-                "full_fock_abs_error":maxdiff(&x.fock.as_ref().unwrap()[0],&center.fock.as_ref().unwrap()[0]),
-                "periodic_charge_sum":x.state.qat[0].sum(),"finite_charge_sum":center.state.qat[0].sum()});
-            if length == 320. {
-                let err = (x.total_energy - center.total_energy).abs();
-                if err > 2e-5 {
-                    failures.push(format!("{name}: full isolation-limit energy error {err:e}"));
-                }
-                if delta["combined_exchange"].abs() > 1e-8 {
-                    failures.push(format!(
-                        "{name}: exchange isolation limit {}",
-                        delta["combined_exchange"]
-                    ));
-                }
-            }
-            rows.push(row);
-        }
-        println!(
-            "MODEL_LIMIT {}",
-            json!({"kind":"neutral_periodic_isolation_limit","molecule":name,
-            "finite_energy_hartree":center.total_energy,"finite_aes_ranks_hartree":finite_aes,"finite_charges":center.state.qat[0].to_vec(),
-            "cells":rows,"bulk_physics_validated":false,"scf_performed":false})
-        );
-    }
-    assert!(failures.is_empty(), "{}", failures.join("; "));
 }

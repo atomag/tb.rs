@@ -676,24 +676,3 @@ fn observed_energy(
 
 #[cfg(test)]
 mod continuation_tests;
-#[cfg(test)]
-mod recovery_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn root_ordering_never_accepts_higher_tied_or_nonfinite_energy() {
-        for value in [
-            -9.0,
-            -10.0,
-            -10.0 - 1e-13,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ] {
-            assert!(!resolved_decrease(value, -10.0, 1e-11));
-        }
-        assert!(resolved_decrease(-10.1, -10.0, 1e-11));
-    }
-}

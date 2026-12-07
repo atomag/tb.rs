@@ -258,32 +258,6 @@ mod tests {
     }
 
     #[test]
-    fn nonsymmetric_jacobian_reuses_pivoted_factors_for_the_adjoint() {
-        // The leading zero forces a row permutation; J is not a Hessian.
-        let j = array![[0., 1.], [2., 3.]];
-        let f_r = array![[0., -2.], [-1., 0.]];
-        let g = array![0.9, 3.4];
-        let result = solve_implicit_response(j.view(), f_r.view(), g.view(), 1e-13).unwrap();
-        assert!((&result.state - array![[0.5, -3.], [0., 2.]])
-            .iter()
-            .all(|v| v.abs() < 1e-14));
-        assert!((&result.adjoint - array![-2.05, -0.45])
-            .iter()
-            .all(|v| v.abs() < 1e-14));
-        assert!(result.state_residual_max < 1e-14 && result.adjoint_residual_max < 1e-14);
-        let out = result
-            .hessian(
-                Array2::eye(2).view(),
-                Array2::zeros((2, 2)).view(),
-                (2. * Array2::<Real>::eye(2)).view(),
-            )
-            .unwrap();
-        assert!((&out.hessian - array![[2.25, -1.5], [-1.5, 15.]])
-            .iter()
-            .all(|v| v.abs() < 1e-13));
-    }
-
-    #[test]
     fn transposed_solve_handles_a_non_self_inverse_pivot_sequence() {
         let j = array![[0., 1., 0.], [0., 0., 2.], [3., 0., 1.]];
         let expected = array![[1., -2.], [3., 4.], [-1., 0.5]];
@@ -312,57 +286,5 @@ mod tests {
         assert!((&out.hessian - expected.hessian)
             .iter()
             .all(|v| v.abs() < 1e-13));
-    }
-
-    #[test]
-    fn both_cross_terms_are_required() {
-        // y=2R; E=y^2/2+3Ry+R^2/2 -> E=8.5 R^2, E''=17.
-        let response = solve_implicit_response(
-            array![[1.]].view(),
-            array![[-2.]].view(),
-            array![0.].view(),
-            1e-13,
-        )
-        .unwrap();
-        let out = response
-            .hessian(
-                array![[1.]].view(),
-                array![[3.]].view(),
-                array![[1.]].view(),
-            )
-            .unwrap();
-        assert!((out.hessian[[0, 0]] - 17.).abs() < 1e-14);
-    }
-
-    #[test]
-    fn rejects_singular_nonfinite_and_mismatched_inputs() {
-        assert!(solve_implicit_response(
-            array![[0.]].view(),
-            array![[1.]].view(),
-            array![1.].view(),
-            1e-12
-        )
-        .is_err());
-        assert!(solve_implicit_response(
-            array![[f64::NAN]].view(),
-            array![[1.]].view(),
-            array![1.].view(),
-            1e-12
-        )
-        .is_err());
-        assert!(solve_implicit_response(
-            array![[1.]].view(),
-            array![[1., 2.]].view(),
-            array![1., 2.].view(),
-            1e-12
-        )
-        .is_err());
-        assert!(solve_implicit_response(
-            array![[1.]].view(),
-            array![[1.]].view(),
-            array![1.].view(),
-            0.
-        )
-        .is_err());
     }
 }

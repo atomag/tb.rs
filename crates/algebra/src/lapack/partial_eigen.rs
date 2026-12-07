@@ -229,137 +229,43 @@ mod tests {
         }
     }
 
-    fn symmetric_test_matrix() -> Array2<Real> {
-        // A symmetric matrix with known eigenvalues
-        // This is a tridiagonal matrix for easier debugging
-        // Eigenvalues should be approximately: 0.2679, 1.0000, 2.0000, 5.7320
-        array![
+    /// Lowest-k selection on a tridiagonal matrix with known spectrum,
+    /// including k = 0 and k past the order.
+    #[test]
+    fn lowest_k_eigenpairs_match_known_spectrum() {
+        let a = array![
             [2.0, 1.0, 0.0, 0.0],
             [1.0, 2.0, 1.0, 0.0],
             [0.0, 1.0, 2.0, 1.0],
             [0.0, 0.0, 1.0, 2.0],
-        ]
-    }
-
-    #[test]
-    fn test_partial_eigenvalues_match_full() {
-        let a = symmetric_test_matrix();
-        let n = a.nrows();
-
-        // Known eigenvalues for this test matrix (from numpy)
+        ];
         let expected = [
             0.3819660112501051,
             1.381966011250105,
             2.618033988749895,
             3.618033988749895,
         ];
-
-        // Compute partial decomposition for all eigenvalues
-        let (vals_partial, _vecs_partial) = symmetric_partial_eigenpairs_upper(&a, n).unwrap();
-
-        // Should match expected values
-        for i in 0..n {
-            assert!(
-                (expected[i] - vals_partial[i]).abs() < 1e-10,
-                "eigenvalue {} mismatch: expected {} vs got {}",
-                i,
-                expected[i],
-                vals_partial[i]
-            );
-        }
-    }
-
-    #[test]
-    fn test_partial_eigenvalues_lowest_k() {
-        let a = symmetric_test_matrix();
-
-        // Known eigenvalues for this test matrix (from numpy)
-        let expected = [
-            0.3819660112501051,
-            1.381966011250105,
-            2.618033988749895,
-            3.618033988749895,
-        ];
-
-        // Compute partial for k=2
-        let (vals_partial, vecs_partial) = symmetric_partial_eigenpairs_upper(&a, 2).unwrap();
-
-        // Lowest 2 should match expected
-        for i in 0..2 {
-            assert!(
-                (expected[i] - vals_partial[i]).abs() < 1e-10,
-                "partial eigenvalue {} mismatch: expected {} vs got {}",
-                i,
-                expected[i],
-                vals_partial[i]
-            );
-        }
-
-        // Check orthonormality of partial eigenvectors
-        for i in 0..2 {
-            for j in 0..2 {
-                let dot: Real = (0..4)
-                    .map(|k| vecs_partial[[k, i]] * vecs_partial[[k, j]])
-                    .sum();
-                let expected = if i == j { 1.0 } else { 0.0 };
+        for requested in [0, 2, 4, 9] {
+            let (values, vectors) = symmetric_partial_eigenpairs_upper(&a, requested).unwrap();
+            let k = requested.min(4);
+            assert_eq!((values.len(), vectors.dim()), (k, (4, k)));
+            for j in 0..k {
                 assert!(
-                    (dot - expected).abs() < 1e-10,
-                    "orthonormality check failed at ({}, {}): {}",
-                    i,
-                    j,
-                    dot
+                    (values[j] - expected[j]).abs() < 1e-10,
+                    "k={requested}: eigenvalue {j} = {} expected {}",
+                    values[j],
+                    expected[j]
                 );
-            }
-        }
-    }
-
-    #[test]
-    fn test_value_range_eigenpairs_selects_open_closed_interval() {
-        let a = symmetric_test_matrix();
-
-        let (values, vectors) = symmetric_eigenpairs_upper_in_value_range(&a, 1.0, 3.0).unwrap();
-
-        assert_eq!(values.len(), 2);
-        assert_eq!(vectors.dim(), (4, 2));
-        assert!((values[0] - 1.381966011250105).abs() < 1.0e-10);
-        assert!((values[1] - 2.618033988749895).abs() < 1.0e-10);
-    }
-
-    #[test]
-    fn test_partial_eigenvector_accuracy() {
-        // Test that partial eigenvectors satisfy A * v = lambda * v
-        let a = symmetric_test_matrix();
-        let k = 2;
-
-        let (vals, vecs) = symmetric_partial_eigenpairs_upper(&a, k).unwrap();
-
-        // Check eigenvalue equation for each computed eigenpair
-        for j in 0..k {
-            let lambda = vals[j];
-            let v = vecs.column(j);
-
-            // Compute A * v
-            let mut av: Array1<Real> = Array1::zeros(4);
-            for i in 0..4 {
-                for l in 0..4 {
-                    av[i] += a[[i, l]] * v[l];
+                let residual: Real = (0..4)
+                    .map(|i| ((0..4).map(|l| a[[i, l]] * vectors[[l, j]]).sum::<Real>() - values[j] * vectors[[i, j]]).abs())
+                    .sum();
+                assert!(residual < 1e-10, "k={requested}: residual {residual:e}");
+                for p in 0..k {
+                    let dot: Real = (0..4).map(|i| vectors[[i, j]] * vectors[[i, p]]).sum();
+                    let target = if j == p { 1.0 } else { 0.0 };
+                    assert!((dot - target).abs() < 1e-10);
                 }
             }
-
-            // Compute lambda * v
-            let lv = v.mapv(|x| x * lambda);
-
-            // Check residual
-            let mut residual: Real = 0.0;
-            for i in 0..4 {
-                residual += (av[i] as Real - lv[i] as Real).abs();
-            }
-            assert!(
-                residual < 1e-10,
-                "eigenvalue equation failed for eigenvalue {}: residual = {}",
-                j,
-                residual
-            );
         }
     }
 }

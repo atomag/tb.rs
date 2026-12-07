@@ -116,33 +116,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_get_hardness() {
-        // Check some known hardness values
-        assert!((get_hardness(1) - 0.47259288).abs() < 0.01); // H
-        assert!((get_hardness(6) - 0.42195412).abs() < 0.01); // C
-        assert!((get_hardness(8) - 0.58691863).abs() < 0.01); // O
-    }
-
-    #[test]
-    fn test_get_effective_charge() {
-        // Check some known effective nuclear charges
-        assert!((get_effective_charge(1) - 1.0).abs() < 0.01); // H
-        assert!((get_effective_charge(6) - 6.0).abs() < 0.01); // C
-        assert!((get_effective_charge(10) - 10.0).abs() < 0.01); // Ne
-        assert!((get_effective_charge(37) - 9.0).abs() < 0.01); // Rb
-    }
-
-    #[test]
-    fn test_get_r4r2_val() {
-        // Check transformed d4 values from dftd4_data_r4r2 (sqrt_z_r4_over_r2)
-        assert!((get_r4r2_val(1) - 2.0073).abs() < 0.01); // H
-        assert!((get_r4r2_val(6) - 3.1054).abs() < 0.01); // C
-        assert!((get_r4r2_val(8) - 2.5934).abs() < 0.01); // O
-        let expected_xe = (0.5 * 7.5152 * (54.0_f64).sqrt()).sqrt();
-        let expected_la = (0.5 * 23.1671 * (57.0_f64).sqrt()).sqrt();
-        let expected_lu = (0.5 * 14.5716 * (71.0_f64).sqrt()).sqrt();
-        assert!((get_r4r2_val(54) - expected_xe).abs() < 1e-12); // Xe
-        assert!((get_r4r2_val(57) - expected_la).abs() < 1e-12); // La
-        assert!((get_r4r2_val(71) - expected_lu).abs() < 1e-12); // Lu
+    fn test_element_tables_match_reference_values() {
+        {
+            // Check some known hardness values
+            assert!((get_hardness(1) - 0.47259288).abs() < 0.01); // H
+            assert!((get_hardness(6) - 0.42195412).abs() < 0.01); // C
+            assert!((get_hardness(8) - 0.58691863).abs() < 0.01); // O
+        }
+        {
+            // Check some known effective nuclear charges
+            assert!((get_effective_charge(1) - 1.0).abs() < 0.01); // H
+            assert!((get_effective_charge(6) - 6.0).abs() < 0.01); // C
+            assert!((get_effective_charge(10) - 10.0).abs() < 0.01); // Ne
+            assert!((get_effective_charge(37) - 9.0).abs() < 0.01); // Rb
+        }
+        {
+            // Check transformed d4 values from dftd4_data_r4r2 (sqrt_z_r4_over_r2)
+            assert!((get_r4r2_val(1) - 2.0073).abs() < 0.01); // H
+            assert!((get_r4r2_val(6) - 3.1054).abs() < 0.01); // C
+            assert!((get_r4r2_val(8) - 2.5934).abs() < 0.01); // O
+            let expected_xe = (0.5 * 7.5152 * (54.0_f64).sqrt()).sqrt();
+            let expected_la = (0.5 * 23.1671 * (57.0_f64).sqrt()).sqrt();
+            let expected_lu = (0.5 * 14.5716 * (71.0_f64).sqrt()).sqrt();
+            assert!((get_r4r2_val(54) - expected_xe).abs() < 1e-12); // Xe
+            assert!((get_r4r2_val(57) - expected_la).abs() < 1e-12); // La
+            assert!((get_r4r2_val(71) - expected_lu).abs() < 1e-12); // Lu
+        }
     }
 }

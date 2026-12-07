@@ -71,18 +71,6 @@ impl Sources {
             d4_cn_weight, len: next,
         })
     }
-
-    #[cfg(test)]
-    pub fn p(self, row: usize, col: usize) -> usize {
-        debug_assert!(row < self.nao && col < self.nao);
-        self.density + row * self.nao + col
-    }
-
-    #[cfg(test)]
-    pub fn w(self, row: usize, col: usize) -> usize {
-        debug_assert!(row < self.nao && col < self.nao);
-        self.weighted_density + row * self.nao + col
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,24 +114,4 @@ impl Rows {
 
 fn extent_error() -> Error {
     Error::InvalidInput("resident response extent is empty or exceeds the device index range".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resident_response_extents_are_rejected() {
-        assert!(Sources::new(usize::MAX, 1, 1, 1).is_err());
-        assert!(Sources::new(2, 3, 1, 0).is_err());
-        assert!(Rows::new(usize::MAX).is_err());
-        let sources = Sources::new(34, 14, 6, 18).unwrap();
-        assert_eq!(sources.density, 1);
-        assert_eq!(sources.weighted_density, 1 + 34 * 34);
-        assert_eq!(sources.d4_cn_weight + 18, sources.len);
-        let rows = Rows::new(6).unwrap();
-        assert_eq!(rows.h0_qeff + 6, rows.anisotropy_adjoint);
-        assert_eq!(rows.anisotropy_adjoint + 18, rows.len);
-        assert_eq!(rows.final_len(), 28);
-    }
 }

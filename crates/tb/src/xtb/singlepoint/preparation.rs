@@ -68,6 +68,9 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
     gxtb_adapter: &gxtb::scf::AdapterSelector,
     overlap_host_integrals: bool,
 ) -> Result<()> {
+    // Only the resident WebGPU route overlaps host integrals.
+    #[cfg(not(feature = "webgpu"))]
+    let _ = overlap_host_integrals;
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
     let mut stage_started = collect_timing.then(Instant::now);
@@ -294,6 +297,7 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
                     let dispersion = d4_source
                         .map(|dispersion| dispersion.rebuilt_for_geometry(mol))
                         .transpose()?;
+                    #[cfg_attr(not(feature = "webgpu"), allow(unused_mut))]
                     let mut resident = None;
                     if let Some(dispersion) = dispersion.as_ref() {
                         dispersion.update_for_request(mol, dispersion_cache, dispersion_request)?;

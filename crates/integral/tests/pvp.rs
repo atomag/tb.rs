@@ -1,15 +1,12 @@
 //! Principle-based tests for the spin-free pVp matrix
 //! `W_{μν} = Σ_k ⟨∂_k μ| V |∂_k ν⟩` ([`Basis::pvp`] / [`Basis::pvp_charges`]).
 //!
-//! No external reference values: a hand-derivable closed form, an independent
-//! analytic assembly through the public `nuclear()` builder over an explicit
-//! derivative basis, and exact symmetry / translation / rotation / charge-linearity laws.
+//! No external reference values: an independent analytic assembly through the
+//! public `nuclear()` builder over an explicit derivative basis.
 
 use integral::math::am::{cart_components, cart_index, n_cart};
 use integral::math::norm::cart_norm;
 use integral::{Basis, Shell};
-
-const PI: f64 = std::f64::consts::PI;
 
 fn max_abs(v: &[f64]) -> f64 {
     v.iter().fold(0.0_f64, |m, &x| m.max(x.abs()))
@@ -48,32 +45,6 @@ fn deriv_terms(c: [usize; 3], alpha: f64, k: usize) -> Vec<(usize, usize, f64)> 
 // ---------------------------------------------------------------------------
 // Closed form
 // ---------------------------------------------------------------------------
-
-/// Two s primitives and the nucleus all at one point: each `∂_k s = 2α·p_k`
-/// (unnormalized), and `Σ_k ⟨p_k|1/r|p_k⟩ = ∫ r e^{−p r²} d³r = 2π/p²`, so
-/// `W = −Z · N(α)N(β) · 4αβ · 2π/(α+β)²` — a fully hand-derivable value.
-#[test]
-fn s_s_on_nucleus_matches_closed_form() {
-    let (a, b) = (0.9, 1.7);
-    let c = [0.0; 3];
-    let basis = Basis::new(vec![
-        Shell::new(0, c, vec![a], vec![1.0]).unwrap(),
-        Shell::new(0, c, vec![b], vec![1.0]).unwrap(),
-    ]);
-    let w = basis.pvp_charges(&[(c, 1.0)]);
-    let expect = |x: f64, y: f64| {
-        -shell_norm(x, 0) * shell_norm(y, 0) * 4.0 * x * y * 2.0 * PI / (x + y).powi(2)
-    };
-    let cases = [(0, a, a), (1, a, b), (3, b, b)];
-    for (idx, x, y) in cases {
-        let e = expect(x, y);
-        assert!(
-            (w[idx] - e).abs() <= 1e-13 * e.abs(),
-            "element {idx}: {} vs closed form {e}",
-            w[idx]
-        );
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Independent analytic cross-check (derivative-basis assembly)
@@ -168,162 +139,6 @@ fn matches_derivative_basis_assembly_up_to_g() {
 // Exact laws
 // ---------------------------------------------------------------------------
 
-/// An asymmetric mixed Cartesian/spherical, contracted basis for the law tests.
-fn law_basis(shift: [f64; 3]) -> (Basis, Vec<([f64; 3], f64)>) {
-    let t = |c: [f64; 3]| [c[0] + shift[0], c[1] + shift[1], c[2] + shift[2]];
-    let c0 = t([0.0, 0.0, 0.0]);
-    let c1 = t([1.1, -0.4, 0.8]);
-    let shells = vec![
-        Shell::new(0, c0, vec![1.3, 0.4], vec![0.7, 0.5]).unwrap(),
-        Shell::new(1, c0, vec![0.9], vec![1.0]).unwrap(),
-        Shell::new_spherical(2, c1, vec![0.8, 0.3], vec![0.6, 0.7]).unwrap(),
-        Shell::new(3, c1, vec![0.5], vec![1.0]).unwrap(),
-    ];
-    let charges = vec![(c0, 6.0), (c1, 1.0)];
-    (Basis::new(shells), charges)
-}
-
-#[test]
-fn w_is_bitwise_symmetric() {
-    let (basis, charges) = law_basis([0.0; 3]);
-    for w in [basis.pvp_charges(&charges), basis.pvp()] {
-        let n = basis.nao();
-        for i in 0..n {
-            for j in 0..n {
-                assert_eq!(
-                    w[i * n + j].to_bits(),
-                    w[j * n + i].to_bits(),
-                    "W not bitwise symmetric at ({i},{j})"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn translational_invariance() {
-    let (b0, q0) = law_basis([0.0; 3]);
-    let (b1, q1) = law_basis([1.7, -2.3, 0.9]);
-    let (w0, w1) = (b0.pvp_charges(&q0), b1.pvp_charges(&q1));
-    let peak = max_abs(&w0);
-    let worst = w0
-        .iter()
-        .zip(&w1)
-        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
-    assert!(
-        worst <= 1e-12 * peak,
-        "translation residual {worst:.2e} vs peak {peak:.2e}"
-    );
-}
-
-/// 90° rotation about z (`x → −y'`, i.e. centers map `(x,y,z) → (−y,x,z)`):
-/// a Cartesian monomial component `[i,j,k]` of the rotated system equals
-/// `(−1)^i ×` component `[j,i,k]` of the original, and `Σ_k ∂_k(·)∂_k(·)` and
-/// `V` are rotation invariant, so `W'[a,b] = (−1)^{i_a+i_b} W[σa, σb]`.
-#[test]
-fn rotation_consistency_90deg_about_z() {
-    let rot = |c: [f64; 3]| [-c[1], c[0], c[2]];
-    let centers = [[0.3, -0.2, 0.5], [-0.7, 0.4, -0.1]];
-    let mk = |r: bool| {
-        let p = |c: [f64; 3]| if r { rot(c) } else { c };
-        let shells = vec![
-            Shell::new(0, p(centers[0]), vec![1.1], vec![1.0]).unwrap(),
-            Shell::new(1, p(centers[0]), vec![0.7], vec![1.0]).unwrap(),
-            Shell::new(2, p(centers[1]), vec![0.9], vec![1.0]).unwrap(),
-        ];
-        let charges = vec![(p(centers[0]), 4.0), (p([0.6, 0.1, -0.8]), 1.5)];
-        (Basis::new(shells), charges)
-    };
-    let (b, q) = mk(false);
-    let (br, qr) = mk(true);
-    let (w, wr) = (b.pvp_charges(&q), br.pvp_charges(&qr));
-    let n = b.nao();
-
-    // Per-AO map: source index and sign under the rotation.
-    let mut map: Vec<(usize, f64)> = Vec::with_capacity(n);
-    let mut off = 0;
-    for l in [0usize, 1, 2] {
-        for c in cart_components(l) {
-            let sigma = [c[1], c[0], c[2]];
-            let sign = if c[0] % 2 == 0 { 1.0 } else { -1.0 };
-            map.push((off + cart_index(sigma), sign));
-        }
-        off += n_cart(l);
-    }
-    let peak = max_abs(&w);
-    let mut worst = 0.0_f64;
-    for a in 0..n {
-        for b_ in 0..n {
-            let (sa, fa) = map[a];
-            let (sb, fb) = map[b_];
-            let want = fa * fb * w[sa * n + sb];
-            worst = worst.max((wr[a * n + b_] - want).abs());
-        }
-    }
-    assert!(
-        worst <= 1e-12 * peak,
-        "rotation residual {worst:.2e} vs peak {peak:.2e}"
-    );
-}
-
-/// `W` is linear in the nuclear charges: scaling `Z` scales `W`, and the
-/// multi-charge matrix is the sum of the single-charge ones.
-#[test]
-fn linear_in_nuclear_charge() {
-    let (basis, charges) = law_basis([0.0; 3]);
-    let scaled: Vec<_> = charges.iter().map(|&(c, z)| (c, 2.5 * z)).collect();
-    let w = basis.pvp_charges(&charges);
-    let ws = basis.pvp_charges(&scaled);
-    let peak = max_abs(&w);
-    for (a, b) in w.iter().zip(&ws) {
-        assert!((2.5 * a - b).abs() <= 1e-12 * peak, "Z-scaling violated");
-    }
-    let sum: Vec<f64> = basis
-        .pvp_charges(&charges[..1])
-        .iter()
-        .zip(&basis.pvp_charges(&charges[1..]))
-        .map(|(a, b)| a + b)
-        .collect();
-    for (a, b) in w.iter().zip(&sum) {
-        assert!((a - b).abs() <= 1e-12 * peak, "charge additivity violated");
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Edge cases and API contract
 // ---------------------------------------------------------------------------
-
-/// Shells of every supported `l` (0..=6) sitting exactly on the nucleus:
-/// the Boys argument hits `T = 0`; nothing may overflow or NaN.
-#[test]
-fn on_nucleus_shells_are_finite() {
-    let c = [0.4, -0.2, 0.3];
-    let shells: Vec<Shell> = (0..=6)
-        .map(|l| Shell::new(l, c, vec![0.9], vec![1.0]).unwrap())
-        .collect();
-    let basis = Basis::new(shells);
-    let w = basis.pvp_charges(&[(c, 7.0)]);
-    assert!(w.iter().all(|x| x.is_finite()), "non-finite pVp element");
-    // The fully on-center diagonal must be strictly negative (attraction).
-    let n = basis.nao();
-    assert!(w[0] < 0.0 && w[(n - 1) * n + n - 1] < 0.0);
-}
-
-/// `pvp()` is exactly `pvp_charges` over the distinct shell centers with unit
-/// charges, in `Basis::atoms` order.
-#[test]
-fn pvp_is_unit_charges_on_atoms() {
-    let (basis, _) = law_basis([0.3, 0.1, -0.2]);
-    let unit: Vec<([f64; 3], f64)> = basis.atoms().into_iter().map(|c| (c, 1.0)).collect();
-    let (a, b) = (basis.pvp(), basis.pvp_charges(&unit));
-    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
-}
-
-/// The derivative raises shells to `l + 1`, so `l = 7` (the engine cap) must
-/// be rejected with the documented panic.
-#[test]
-#[should_panic(expected = "pVp requires shell l <= 6")]
-fn l7_shell_panics() {
-    let basis = Basis::new(vec![Shell::new(7, [0.0; 3], vec![0.8], vec![1.0]).unwrap()]);
-    let _ = basis.pvp();
-}

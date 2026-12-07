@@ -816,39 +816,6 @@ impl WebGpuContext {
         Ok((matrix,step,[params,shifts.clone(),atoms,pairs]))
     }
 
-    #[cfg(test)]
-    pub(crate) fn gxtb_periodic_tb_static_f32(
-        &self,
-        structure: &mctc::io::Structure,
-        basis: &crate::basis::BasisSet,
-        shell_hardness: &[f32],
-        reference_shell_charge: &[f32],
-        rcut: f32,
-        screening: f32,
-        tb3_translations: ndarray::ArrayView2<'_, f64>,
-    ) -> Result<(wgpu::Buffer, u64, u64, u64)> {
-        let ws=self.test_ws(structure)?;
-        let plan=self.periodic_tb_plan(structure,basis,shell_hardness,reference_shell_charge,rcut,screening,tb3_translations,&ws,None)?;
-        self.submit_planes(&plan);
-        Ok((plan.output,plan.offsets[0],plan.offsets[1],plan.offsets[2]))
-    }
-
-    #[cfg(test)]
-    fn test_ws(&self,structure:&mctc::io::Structure)->Result<CoulombImages> {
-        let data=self.create_storage("standalone Coulomb geometry",&periodic_atom_data(structure)?)?;
-        let status=self.create_output::<u32>("standalone Coulomb image status",1)?;
-        let ws=CoulombImages::new(self,structure,&data,&status)?;
-        let mut encoder=self.device.create_command_encoder(&Default::default());
-        ws.step.encode(self,&mut encoder);self.submit(encoder.finish());
-        Ok(ws)
-    }
-    #[cfg(test)]
-    fn submit_planes(&self,plan:&PotentialPlanes) {
-        let mut encoder=self.device.create_command_encoder(&Default::default());
-        for step in &plan.steps {step.encode(self,&mut encoder);}
-        self.submit(encoder.finish());
-    }
-
     pub(crate) fn resident_tb_plan(&self,structure:&mctc::io::Structure,basis:&crate::basis::BasisSet,
         hardness:&[f32],reference:&[f32],rcut:f32,screening:f32,translations:ndarray::ArrayView2<'_,f64>,
         one:&GxtbOneElectronResident)->Result<PotentialPlanes> {
@@ -1036,20 +1003,6 @@ impl WebGpuContext {
         Ok(PotentialPlanes {output,values:fdata,scalar:hardness_offset*4,steps,
             offsets:[offsite_offset,second_offset,tau_offset].map(|offset|offset as u64*4)})
     }
-    #[cfg(test)]
-    pub(crate) fn gxtb_periodic_aes_kernel_f32(
-        &self,
-        structure: &mctc::io::Structure,
-        reference_distances: &[f32],
-        dipole_response: &[f32],
-        damping: super::super::GxtbAesDampingF32,
-        weights: super::super::GxtbAesWeightsF32,
-    ) -> Result<wgpu::Buffer> {
-        let ws=self.test_ws(structure)?;
-        let plan=self.periodic_aes_plan(structure,reference_distances,dipole_response,damping,weights,&ws)?;
-        self.submit_planes(&plan);
-        Ok(plan.output)
-    }
     fn periodic_aes_plan(
         &self,
         structure: &mctc::io::Structure,
@@ -1227,30 +1180,4 @@ impl WebGpuContext {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn install_gxtb_periodic_aes(&self, kernel: &[f32], nat: usize) -> Result<()> {
-        let extent = nat
-            .checked_mul(nat)
-            .and_then(|value| value.checked_mul(72))
-            .ok_or_else(|| Error::InvalidInput("periodic AES extent overflows usize".into()))?;
-        if nat == 0 || kernel.len() != extent || kernel.iter().any(|x| !x.is_finite()) {
-            return Err(Error::InvalidInput(
-                "periodic AES kernel extent or values are invalid".into(),
-            ));
-        }
-        let mut retained = self
-            .gxtb_potential
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let potential = retained.as_mut().ok_or_else(|| {
-            Error::InvalidInput("periodic AES requires a prepared potential owner".into())
-        })?;
-        if potential.atom_count != nat {
-            return Err(Error::InvalidInput(
-                "periodic AES atom count disagrees with potential".into(),
-            ));
-        }
-        potential.periodic_aes = Some(self.create_storage("periodic Ewald AES operator", kernel)?);
-        Ok(())
-    }
 }

@@ -53,7 +53,6 @@ fn moments() -> (Array2<f64>, Array2<f64>) {
 fn energy(m: &Electrostatics, s: &Structure, mu: &Array2<f64>, q: &Array2<f64>) -> f64 {
     m.energy(s, &vec![0.; s.natoms], mu, q).unwrap()
 }
-#[test]
 fn periodic_higher_terms_have_nonzero_energy() {
     let s = system();
     let m = model(2, 17.);
@@ -61,7 +60,6 @@ fn periodic_higher_terms_have_nonzero_energy() {
     let terms = m.energy_terms(&s, &[0., 0.], &mu, &q).unwrap();
     assert!(terms.dipole_quadrupole.abs() > 1e-8 && terms.quadrupole_quadrupole.abs() > 1e-8);
 }
-#[test]
 fn periodic_higher_rank_gradients_sum_to_total() {
     let s = system();
     let m = model(2, 17.);
@@ -81,7 +79,6 @@ fn periodic_higher_rank_gradients_sum_to_total() {
     }
     assert!(sigma.iter().any(|v| v.abs() > 1e-6));
 }
-#[test]
 fn periodic_higher_self_images_translation_replication_and_cache() {
     let s = system();
     let m = model(2, 28.);
@@ -116,7 +113,6 @@ fn periodic_higher_self_images_translation_replication_and_cache() {
     assert_eq!(g, Array2::<f64>::zeros((1, 3)));
     assert!(sig.iter().any(|v| v.abs() > 1e-10));
 }
-#[test]
 fn periodic_higher_finite_limit_radius_convergence_and_historical_separation() {
     let s = system();
     let m = model(2, 80.);
@@ -153,4 +149,11 @@ fn periodic_higher_finite_limit_radius_convergence_and_historical_separation() {
         .clone()
         .with_periodic_higher_rank_cutoff(f64::NAN, 2.)
         .is_err());
+}
+#[test]
+fn periodic_higher_rank_electrostatics_invariants() {
+    periodic_higher_terms_have_nonzero_energy();
+    periodic_higher_rank_gradients_sum_to_total();
+    periodic_higher_self_images_translation_replication_and_cache();
+    periodic_higher_finite_limit_radius_convergence_and_historical_separation();
 }

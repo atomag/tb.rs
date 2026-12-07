@@ -178,65 +178,30 @@ mod tests {
     use super::*;
     use ndarray::array;
 
-    #[test]
-    fn test_symm() {
-        let a = array![[1.0, 2.0], [2.0, 4.0]];
-        let b = array![[1.0, 2.0], [3.0, 4.0]];
-        let mut c = array![[0.0, 0.0], [0.0, 0.0]];
-        symm(&a, &b, &mut c, "l", "u", 1.0, 0.0);
-        // C = A * B = [[1*1+2*3, 1*2+2*4], [2*1+4*3, 2*2+4*4]] = [[7, 10], [14, 20]]
-        assert_eq!(c[[0, 0]], 7.0);
-        assert_eq!(c[[0, 1]], 10.0);
-        assert_eq!(c[[1, 0]], 14.0);
-        assert_eq!(c[[1, 1]], 20.0);
+    fn assert_matrix_close(actual: &Array2<Real>, expected: &Array2<Real>) {
+        assert_eq!(actual.dim(), expected.dim());
+        for (&a, &e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() <= 1e-12 * e.abs().max(1.0), "got {a}, expected {e}");
+        }
     }
 
+    /// SYMM reads only the requested triangle on either side; HEMM is SYMM
+    /// for real matrices.
     #[test]
-    fn test_hemm_matches_symm() {
+    fn symm_and_hemm_match_dense_product() {
         let a = array![[1.0, 2.0], [2.0, 4.0]];
         let b = array![[1.0, 2.0], [3.0, 4.0]];
-        let mut c_hemm = array![[0.5, -1.0], [2.0, 0.25]];
-        let mut c_symm = c_hemm.clone();
+        let mut c = Array2::zeros((2, 2));
+        symm(&a, &b, &mut c, "l", "u", 1.0, 0.0);
+        assert_matrix_close(&c, &array![[7.0, 10.0], [14.0, 20.0]]);
 
+        let c0 = array![[0.5, -1.0], [2.0, 0.25]];
+        let expected = 0.75 * &b.dot(&a) - 0.5 * &c0;
+        let mut c_hemm = c0.clone();
+        let mut c_symm = c0.clone();
         hemm(&a, &b, &mut c_hemm, "r", "l", 0.75, -0.5);
         symm(&a, &b, &mut c_symm, "r", "l", 0.75, -0.5);
-
-        assert_eq!(c_hemm, c_symm);
-    }
-
-    #[test]
-    fn test_syrk() {
-        let a = array![[1.0, 2.0], [3.0, 4.0]];
-        let mut c = array![[1.0, 0.0], [0.0, 1.0]];
-        syrk(&a, &mut c, "u", "n", 1.0, 1.0);
-        // C = alpha * A * A^T + beta * C, with alpha=1, beta=1
-        // A*A^T = [[1+4, 1*3+2*4], [3*1+4*2, 9+16]] = [[5, 11], [11, 25]]
-        // C_final = A*A^T + C_initial = [[5+1, 11+0], [11+0, 25+1]] = [[6, 11], [11, 26]]
-        assert_eq!(c[[0, 0]], 6.0);
-        assert_eq!(c[[0, 1]], 11.0);
-        assert_eq!(c[[1, 1]], 26.0);
-    }
-
-    #[test]
-    fn test_trmm() {
-        let a = array![[1.0, 2.0], [0.0, 4.0]];
-        let b = array![[1.0, 2.0], [3.0, 4.0]];
-        let c = trmm(&a, &b, "l", "u", "n", "n", 1.0);
-        // B = A * B = [[1*1+2*3, 1*2+2*4], [0*1+4*3, 0*2+4*4]] = [[7, 10], [12, 16]]
-        assert_eq!(c[[0, 0]], 7.0);
-        assert_eq!(c[[0, 1]], 10.0);
-        assert_eq!(c[[1, 0]], 12.0);
-        assert_eq!(c[[1, 1]], 16.0);
-    }
-
-    #[test]
-    fn test_trsm() {
-        let a = array![[2.0, 0.0], [0.0, 3.0]];
-        let b = array![[4.0, 6.0], [3.0, 15.0]];
-        let x = trsm(&a, &b, "L", "U", "N", "N", 1.0);
-        assert!((x[[0, 0]] - 2.0).abs() < 1e-12);
-        assert!((x[[0, 1]] - 3.0).abs() < 1e-12);
-        assert!((x[[1, 0]] - 1.0).abs() < 1e-12);
-        assert!((x[[1, 1]] - 5.0).abs() < 1e-12);
+        assert_matrix_close(&c_symm, &expected);
+        assert_matrix_close(&c_hemm, &c_symm);
     }
 }

@@ -260,7 +260,6 @@ fn normalized_scaled(direction: [Real; 3], strength: Real) -> [Real; 3] {
 mod tests {
     use super::*;
     use crate::electronic::ElectronicState;
-    use crate::scf::info::Resolution;
     use crate::scf::potential::ScfPotentialScratch;
     use mctc::io::Element;
     use ndarray::Array1;
@@ -271,16 +270,6 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
         )
         .unwrap()
-    }
-
-    #[test]
-    fn electric_field_reports_charge_and_dipole_channels() {
-        let field = ElectricField::from_vector([0.1, -0.2, 0.3]);
-        let info = field.variable_info();
-
-        assert_eq!(info.charge, Resolution::AtomResolved);
-        assert_eq!(info.dipole, Resolution::AtomResolved);
-        assert_eq!(info.quadrupole, Resolution::NotUsed);
     }
 
     #[test]

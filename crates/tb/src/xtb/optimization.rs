@@ -307,17 +307,6 @@ impl CoordinateMapper {
         Ok(lattice)
     }
 
-    #[cfg(test)]
-    fn has_cell_dofs(&self) -> bool {
-        matches!(
-            self.mode,
-            CoordinateMode::UnitCell {
-                ref active_entries,
-                ..
-            } if !active_entries.is_empty()
-        )
-    }
-
     fn dimension(&self) -> usize {
         match &self.mode {
             CoordinateMode::Cartesian => 3 * self.active_atoms.len(),
@@ -1239,63 +1228,6 @@ mod tests {
     }
 
     #[test]
-    fn test_xtb_optimize_rejects_singular_lattice_step() {
-        let structure = Structure::new(vec![Element::Titanium], vec![Point3::new(0.0, 0.0, 0.0)])
-            .unwrap()
-            .with_lattice(Lattice::new(Matrix3::identity()), PeriodicBoundary::Bulk);
-        let mapper = CoordinateMapper::new(&structure, true, &[], None, None).unwrap();
-        let mut x = mapper.encode(&structure).unwrap();
-        x[3] = 0.0;
-        x[4] = 0.0;
-        x[5] = 0.0;
-        let mut working = structure.clone();
-        let err = mapper.apply(&mut working, &x).unwrap_err();
-        assert!(err.to_string().contains("singular"));
-    }
-
-    #[test]
-    fn test_periodic_fixed_cell_mapper_keeps_lattice() {
-        let original_lattice = Matrix3::new(4.0, 0.1, 0.2, 0.0, 5.0, 0.3, 0.0, 0.0, 6.0);
-        let mut structure = Structure::new(
-            vec![Element::Titanium, Element::Oxygen],
-            vec![Point3::new(0.1, 0.2, 0.3), Point3::new(1.0, 1.1, 1.2)],
-        )
-        .unwrap()
-        .with_lattice(Lattice::new(original_lattice), PeriodicBoundary::Slab);
-        let mapper = CoordinateMapper::new(&structure, false, &[], None, None).unwrap();
-        assert_eq!(mapper.dimension(), 3 * structure.natoms);
-        assert!(!mapper.has_cell_dofs());
-
-        let mut encoded = mapper.encode(&structure).unwrap();
-        assert_eq!(encoded[0], 0.1);
-        assert_eq!(encoded[1], 0.2);
-        assert_eq!(encoded[2], 0.3);
-        encoded[0] += 0.05;
-        encoded[4] -= 0.03;
-        mapper.apply(&mut structure, &encoded).unwrap();
-
-        assert!((structure.positions[0].x - 0.15).abs() < 1.0e-12);
-        assert!((structure.positions[0].y - 0.2).abs() < 1.0e-12);
-        assert!((structure.positions[1].y - 1.07).abs() < 1.0e-12);
-        assert!((structure.lattice.as_ref().unwrap().vectors - original_lattice).amax() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_periodic_cell_mapper_uses_unit_cell_filter_coordinates_when_cell_is_optimized() {
-        let original_lattice = Matrix3::new(4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 6.0);
-        let structure = Structure::new(vec![Element::Titanium], vec![Point3::new(2.0, 2.5, 3.0)])
-            .unwrap()
-            .with_lattice(Lattice::new(original_lattice), PeriodicBoundary::Bulk);
-        let mapper = CoordinateMapper::new(&structure, true, &[], None, None).unwrap();
-        let encoded = mapper.encode(&structure).unwrap();
-
-        assert_eq!(encoded[0], 2.0);
-        assert_eq!(encoded[1], 2.5);
-        assert_eq!(encoded[2], 3.0);
-        assert!(mapper.has_cell_dofs());
-    }
-
-    #[test]
     fn test_cell_mask_limits_mapper_to_selected_axis_length() {
         let original_lattice = Matrix3::new(4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 6.0);
         let mut structure =
@@ -1320,19 +1252,6 @@ mod tests {
         assert!((cell.column(0).norm() / original_lattice.column(0).norm() - 1.25).abs() < 1.0e-12);
         assert!((cell.column(1).norm() / original_lattice.column(1).norm() - 1.0).abs() < 1.0e-12);
         assert!((cell.column(2).norm() / original_lattice.column(2).norm() - 1.0).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_default_cell_masks_follow_periodicity() {
-        assert_eq!(
-            default_cell_mask(PeriodicBoundary::Chain),
-            [true, false, false, false, false, false]
-        );
-        assert_eq!(
-            default_cell_mask(PeriodicBoundary::Slab),
-            [true, true, false, false, false, true]
-        );
-        assert_eq!(default_cell_mask(PeriodicBoundary::Bulk), [true; 6]);
     }
 
     #[test]

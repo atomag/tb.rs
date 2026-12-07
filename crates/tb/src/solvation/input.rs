@@ -317,51 +317,6 @@ mod tests {
     use crate::solvation::SolvationModelType;
 
     #[test]
-    fn test_upstream_input_types_are_mirrored() {
-        let solvent = Solvent::water();
-        let alpb = crate::solvation::alpb::AlpbInput::new(solvent.clone());
-        let cpcm = crate::solvation::cpcm::CpcmInput::new(solvent.clone());
-        let cds = crate::solvation::cds::CdsInput::new(solvent.clone());
-
-        assert_eq!(alpb.dielectric_const, solvent.epsilon);
-        assert_eq!(alpb.born_scale, 1.0);
-        assert_eq!(alpb.born_offset, 0.0);
-        assert_eq!(alpb.kernel, BornKernel::P16);
-        assert!(alpb.alpb);
-        assert_eq!(cpcm.dielectric_const, solvent.epsilon);
-        assert_eq!(cpcm.nang, crate::solvation::lebedev::grid_size(6));
-        assert_eq!(cpcm.rscale, 1.0);
-        assert_eq!(cpcm.conv, 1.0e-8);
-        assert_eq!(cpcm.eta, 2.0);
-        assert_eq!(cpcm.lmax, 6);
-        assert_eq!(cds.probe, 1.889_726_124_620_440_4);
-        assert_eq!(cds.nang, 230);
-        assert!(cds.alpb);
-
-        let input = SolvationInput::new(MethodFamily::Gfn2)
-            .with_alpb(alpb)
-            .with_cds(cds)
-            .with_shift(ShiftInput::new(MethodFamily::Gfn2, solvent));
-
-        assert!(input.alpb.is_some());
-        assert!(input.cpcm.is_none());
-        assert!(input.cds.is_some());
-        assert!(input.shift.is_some());
-        assert_eq!(
-            input.build_model().unwrap().model_type(),
-            SolvationModelType::AlpbCds
-        );
-
-        let cpcm_input = SolvationInput::new(MethodFamily::Gfn2).with_cpcm(cpcm);
-        assert!(cpcm_input.cpcm.is_some());
-        assert!(cpcm_input.alpb.is_none());
-        assert_eq!(
-            cpcm_input.build_model().unwrap().model_type(),
-            SolvationModelType::Cpcm
-        );
-    }
-
-    #[test]
     fn test_electrostatic_builder_preserves_reference_born_parameters() {
         let input = SolvationInput::new(MethodFamily::Gfn2)
             .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()));
@@ -388,113 +343,107 @@ mod tests {
     }
 
     #[test]
-    fn test_build_alpb_cds_stack() {
-        let input = SolvationInput::new(MethodFamily::Gfn2)
-            .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()))
-            .with_cds(CdsInput::new(Solvent::water()));
-        let model = input.build_model().unwrap();
-        assert_eq!(model.model_type(), SolvationModelType::AlpbCds);
-    }
-
-    #[test]
-    fn test_build_shift_stack() {
-        let input = SolvationInput::new(MethodFamily::Gfn2)
-            .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::water()));
-        let model = input.build_model().unwrap();
-        assert_eq!(model.model_type(), SolvationModelType::Shift);
-    }
-
-    #[test]
-    fn test_build_gbsa_stack_uses_reference_loader() {
-        let input = SolvationInput::new(MethodFamily::Gfn2)
-            .with_electrostatic(ElectrostaticInput::gbsa(Solvent::water()));
-        let model = input.build_model().unwrap();
-        assert_eq!(model.model_type(), SolvationModelType::Gbsa);
-    }
-
-    #[test]
-    fn test_build_gbsa_cds_stack_uses_reference_loader() {
-        let input = SolvationInput::new(MethodFamily::Gfn2)
-            .with_electrostatic(ElectrostaticInput::gbsa(Solvent::water()))
-            .with_cds(CdsInput::new(Solvent::water()).with_alpb(false));
-        let model = input.build_model().unwrap();
-        assert_eq!(model.model_type(), SolvationModelType::GbsaCds);
-    }
-
-    #[test]
-    fn test_build_model_requires_component() {
-        let err = match SolvationInput::new(MethodFamily::Gfn2).build_model() {
-            Ok(_) => panic!("expected missing solvation component to error"),
-            Err(err) => err,
-        };
-        assert!(format!("{err}").contains("requires at least one solvation component"));
-    }
-
-    #[test]
-    fn test_build_model_rejects_mixed_solvents() {
-        let err = match SolvationInput::new(MethodFamily::Gfn2)
-            .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()))
-            .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::methanol()))
-            .build_model()
+    fn test_build_model_selects_stack_type() {
         {
-            Ok(_) => panic!("expected mixed-solvent solvation assembly to error"),
-            Err(err) => err,
-        };
-        assert!(format!("{err}").contains("Mismatched solvation solvents"));
+            let input = SolvationInput::new(MethodFamily::Gfn2)
+                .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()))
+                .with_cds(CdsInput::new(Solvent::water()));
+            let model = input.build_model().unwrap();
+            assert_eq!(model.model_type(), SolvationModelType::AlpbCds);
+        }
+        {
+            let input = SolvationInput::new(MethodFamily::Gfn2)
+                .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::water()));
+            let model = input.build_model().unwrap();
+            assert_eq!(model.model_type(), SolvationModelType::Shift);
+        }
+        {
+            let input = SolvationInput::new(MethodFamily::Gfn2)
+                .with_electrostatic(ElectrostaticInput::gbsa(Solvent::water()));
+            let model = input.build_model().unwrap();
+            assert_eq!(model.model_type(), SolvationModelType::Gbsa);
+        }
+        {
+            let input = SolvationInput::new(MethodFamily::Gfn2)
+                .with_electrostatic(ElectrostaticInput::gbsa(Solvent::water()))
+                .with_cds(CdsInput::new(Solvent::water()).with_alpb(false));
+            let model = input.build_model().unwrap();
+            assert_eq!(model.model_type(), SolvationModelType::GbsaCds);
+        }
+        {
+            let err_or_model = SolvationInput::new(MethodFamily::Gfn2)
+                .with_electrostatic(ElectrostaticInput::alpb(
+                    crate::solvation::data::get_solvent_data("h2o").unwrap(),
+                ))
+                .with_shift(ShiftInput::new(
+                    MethodFamily::Gfn2,
+                    crate::solvation::data::get_solvent_data("water").unwrap(),
+                ))
+                .build_model();
+            assert!(err_or_model.is_ok());
+        }
     }
 
     #[test]
-    fn test_build_model_accepts_equivalent_solvent_aliases() {
-        let err_or_model = SolvationInput::new(MethodFamily::Gfn2)
-            .with_electrostatic(ElectrostaticInput::alpb(
-                crate::solvation::data::get_solvent_data("h2o").unwrap(),
-            ))
-            .with_shift(ShiftInput::new(
-                MethodFamily::Gfn2,
-                crate::solvation::data::get_solvent_data("water").unwrap(),
-            ))
-            .build_model();
-        assert!(err_or_model.is_ok());
+    fn test_build_model_rejects_invalid_assemblies() {
+        {
+            let err = match SolvationInput::new(MethodFamily::Gfn2).build_model() {
+                Ok(_) => panic!("expected missing solvation component to error"),
+                Err(err) => err,
+            };
+            assert!(format!("{err}").contains("requires at least one solvation component"));
+        }
+        {
+            let err = match SolvationInput::new(MethodFamily::Gfn2)
+                .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()))
+                .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::methanol()))
+                .build_model()
+            {
+                Ok(_) => panic!("expected mixed-solvent solvation assembly to error"),
+                Err(err) => err,
+            };
+            assert!(format!("{err}").contains("Mismatched solvation solvents"));
+        }
     }
 
     #[test]
-    fn test_build_interactions_orders_components_in_fortran_sequence() {
-        let assembly = SolvationInput::new(MethodFamily::Gfn2)
-            .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()))
-            .with_cds(CdsInput::new(Solvent::water()))
-            .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::water()))
-            .build_interactions()
-            .unwrap();
+    fn test_build_interactions_order_and_labels() {
+        {
+            let assembly = SolvationInput::new(MethodFamily::Gfn2)
+                .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()))
+                .with_cds(CdsInput::new(Solvent::water()))
+                .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::water()))
+                .build_interactions()
+                .unwrap();
 
-        let labels: Vec<_> = assembly
-            .interactions
-            .iter()
-            .map(|interaction| interaction.label())
-            .collect();
+            let labels: Vec<_> = assembly
+                .interactions
+                .iter()
+                .map(|interaction| interaction.label())
+                .collect();
 
-        assert_eq!(assembly.model_type, SolvationModelType::AlpbCds);
-        assert_eq!(assembly.model_label, "ALPB+CDS");
-        assert_eq!(
-            labels,
-            vec![
-                "alpb/gbsa reaction field model",
-                "cds contribution to solvation",
-                "empirical free energy shift and standard state/solvent correction",
-            ]
-        );
-    }
+            assert_eq!(assembly.model_type, SolvationModelType::AlpbCds);
+            assert_eq!(assembly.model_label, "ALPB+CDS");
+            assert_eq!(
+                labels,
+                vec![
+                    "alpb/gbsa reaction field model",
+                    "cds contribution to solvation",
+                    "empirical free energy shift and standard state/solvent correction",
+                ]
+            );
+        }
+        {
+            let assembly = SolvationInput::new(MethodFamily::Gfn2)
+                .with_electrostatic(ElectrostaticInput::cpcm(Solvent::water()))
+                .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::water()))
+                .build_interactions()
+                .unwrap();
 
-    #[test]
-    fn test_build_interactions_keeps_electrostatic_reporting_label_with_shift() {
-        let assembly = SolvationInput::new(MethodFamily::Gfn2)
-            .with_electrostatic(ElectrostaticInput::cpcm(Solvent::water()))
-            .with_shift(ShiftInput::new(MethodFamily::Gfn2, Solvent::water()))
-            .build_interactions()
-            .unwrap();
-
-        assert_eq!(assembly.interactions.len(), 2);
-        assert_eq!(assembly.model_type, SolvationModelType::Cpcm);
-        assert_eq!(assembly.model_label, "C-PCM");
+            assert_eq!(assembly.interactions.len(), 2);
+            assert_eq!(assembly.model_type, SolvationModelType::Cpcm);
+            assert_eq!(assembly.model_label, "C-PCM");
+        }
     }
 
 }

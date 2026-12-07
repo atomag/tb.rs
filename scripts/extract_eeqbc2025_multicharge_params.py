@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import struct
 from pathlib import Path
 
 
@@ -12,6 +13,8 @@ EEQBC_SOURCE = ROOT / "ref/multicharge/src/multicharge/param/eeqbc2025.f90"
 VDW_SOURCE = ROOT / "ref/mctc-lib/src/mctc/data/vdwrad.f90"
 EEQBC_TARGET = ROOT / "crates/tb/src/multicharge/eeqbc2025_param.rs"
 VDW_TARGET = ROOT / "crates/mctc/src/data/vdw_pair.rs"
+# The pair radii are stored as raw little-endian f64 values next to the module.
+VDW_BIN = VDW_TARGET.with_suffix("") / "vdw_pair_radii.bin"
 
 
 EEQBC_ARRAYS = {
@@ -61,20 +64,22 @@ def parse_vdw_pair_values(text: str) -> list[float]:
     return values
 
 
+def rust_float(value: float) -> str:
+    """Shortest decimal that parses back to the same f64, as a Rust float literal."""
+    text = repr(float(value))
+    if "e" in text:
+        mantissa, exponent = text.split("e")
+        if "." not in mantissa:
+            mantissa += ".0"
+        return f"{mantissa}e{int(exponent)}"
+    return text if "." in text else text + ".0"
+
+
 def rust_array(name: str, values: list[float], length_expr: str) -> str:
     lines = ["#[rustfmt::skip]", f"pub(crate) const {name}: [Real; {length_expr}] = ["]
-    for start in range(0, len(values), 4):
-        chunk = values[start : start + 4]
-        lines.append("    " + ", ".join(f"{value:.16e}" for value in chunk) + ",")
-    lines.append("];")
-    return "\n".join(lines)
-
-
-def rust_slice(name: str, values: list[float]) -> str:
-    lines = ["#[rustfmt::skip]", f"pub const {name}: &[Real] = &["]
-    for start in range(0, len(values), 4):
-        chunk = values[start : start + 4]
-        lines.append("    " + ", ".join(f"{value:.16e}" for value in chunk) + ",")
+    for start in range(0, len(values), 5):
+        chunk = values[start : start + 5]
+        lines.append("    " + ", ".join(rust_float(value) for value in chunk) + ",")
     lines.append("];")
     return "\n".join(lines)
 
@@ -85,6 +90,7 @@ def generate_eeqbc() -> str:
     array_defs = "\n\n".join(rust_array(name, values, "MAX_ELEM") for name, values in arrays.items())
     return f"""// This file is generated from {EEQBC_SOURCE.relative_to(ROOT)}.
 // Regenerate with `python3 scripts/extract_eeqbc2025_multicharge_params.py`.
+// Shortest round-trip decimals, five elements per line (Z = 1-5, 6-10, ...).
 
 use super::eeqbc2025::{{
     Eeqbc2025ElementParameters, Eeqbc2025GlobalParameters, Eeqbc2025Parameters,
@@ -108,6 +114,7 @@ pub(crate) fn multicharge_2025_parameters() -> Eeqbc2025Parameters {{
             electronegativity_charge: KQ_CHI[index],
             capacitance: CAP[index],
             covalent_radius: COVALENT_RADII[index],
+            vdw_radius_scale: 1.0,
         }});
     }}
 
@@ -125,21 +132,28 @@ pub(crate) fn multicharge_2025_parameters() -> Eeqbc2025Parameters {{
 """
 
 
-def generate_vdw_pair() -> str:
+def generate_vdw_pair() -> tuple[str, bytes]:
+    """Return the module source and the `.bin` table it includes."""
     text = VDW_SOURCE.read_text()
     values = parse_vdw_pair_values(text)
+    table = struct.pack(f"<{len(values)}d", *values)
+    bin_path = VDW_BIN.relative_to(VDW_TARGET.parent).as_posix()
     return f"""// This file is generated from {VDW_SOURCE.relative_to(ROOT)}.
 // Regenerate with `python3 scripts/extract_eeqbc2025_multicharge_params.py`.
 //
 // The Fortran source stores this table as `aatoau * [...]`; multicharge EEQBC
-// immediately multiplies by `autoaa`, so the values below are the bracketed
-// pair radii used by the bond-capacitor formula.
+// immediately multiplies by `autoaa`, so the table holds the bracketed
+// pair radii used by the bond-capacitor formula. They are stored as raw
+// little-endian f64 values, packed lower triangle, in {bin_path}.
 
 use crate::env::Real;
 
 pub const VDW_PAIR_MAX_ELEM: usize = 103;
 
-{rust_slice("VDW_PAIR_RADII", values)}
+const VDW_PAIR_COUNT: usize = VDW_PAIR_MAX_ELEM * (VDW_PAIR_MAX_ELEM + 1) / 2;
+
+pub const VDW_PAIR_RADII: &[Real] =
+    &crate::table::vector::<VDW_PAIR_COUNT>(include_bytes!("{bin_path}"));
 
 pub fn vdw_pair_radius(atomic_number_i: usize, atomic_number_j: usize) -> Option<Real> {{
     if atomic_number_i == 0
@@ -154,12 +168,15 @@ pub fn vdw_pair_radius(atomic_number_i: usize, atomic_number_j: usize) -> Option
     let index = high * (high - 1) / 2 + low - 1;
     VDW_PAIR_RADII.get(index).copied()
 }}
-"""
+""", table
 
 
 def main() -> None:
     EEQBC_TARGET.write_text(generate_eeqbc())
-    VDW_TARGET.write_text(generate_vdw_pair())
+    source, table = generate_vdw_pair()
+    VDW_TARGET.write_text(source)
+    VDW_BIN.parent.mkdir(exist_ok=True)
+    VDW_BIN.write_bytes(table)
 
 
 if __name__ == "__main__":

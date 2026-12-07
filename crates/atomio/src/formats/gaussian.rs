@@ -1690,151 +1690,322 @@ mod tests {
 
     const WATER: &str = "%chk=water.chk\n%mem=1GB\n# B3LYP/6-31G(d) Opt\n\nWater\nmolecule\n\n0 1\nO  0.000000  0.000000  0.117300\nH  0.000000  0.757200 -0.469200\nH  0.000000 -0.757200 -0.469200\n\n";
 
+    /// Link 0/route/title/charge parsing, element tokens, CRLF and continued routes,
+    /// --Link1-- decks, and checkpoint-geometry jobs.
     #[test]
-    fn reads_cartesian_input() -> Result<()> {
-        let (frame, meta) = read_input(WATER)?;
-        assert_eq!(frame.symbols, ["O", "H", "H"]);
-        assert_eq!(frame.positions[1], [0.0, 0.7572, -0.4692]);
-        assert_eq!(meta.link0, ["%chk=water.chk", "%mem=1GB"]);
-        assert_eq!(meta.route, "# B3LYP/6-31G(d) Opt");
-        assert_eq!(meta.title, "Water\nmolecule");
-        assert_eq!((meta.charge, meta.multiplicity), (0, 1));
-        assert_eq!(meta.frozen, [false; 3]);
-        assert!(meta.trailing.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn reads_atomic_numbers_types_and_fragments() -> Result<()> {
-        let text = "#p HF/STO-3G\n\nt\n\n0 1\n8 0.0 0.0 0.0\nH-HO-0.4 0.0 0.0 0.96\nC(Fragment=2) 3.0 0.0 0.0\nCl1 4.7 0.0 0.0\n\n";
-        let (frame, meta) = read_input(text)?;
-        assert_eq!(frame.symbols, ["O", "H", "C", "Cl"]);
-        assert_eq!(meta.atom_labels[2], "C(Fragment=2)");
-        Ok(())
-    }
-
-    #[test]
-    fn reads_first_link1_job_with_crlf_and_continued_route() -> Result<()> {
-        let text = "%mem=1GB\r\n#p HF/STO-3G\r\n units=bohr opt\r\n\r\nTitle\r\nsecond line\r\n\r\n0 1\r\ncl1 0 0 0\r\n! atom comment\r\nh2 2.4D0 0 0\r\n--Link1--\r\n%chk=first.chk\r\n# geom=allcheck freq\r\n\r\n";
-        let (frame, meta) = read_input(text)?;
-        assert_eq!(frame.symbols, ["Cl", "H"]);
-        assert_eq!(frame.positions[1][0], 2.4 * ANGSTROM_PER_BOHR);
-        assert_eq!(meta.route, "#p HF/STO-3G units=bohr opt");
-        assert_eq!(meta.title, "Title\nsecond line");
-        assert!(meta.trailing.starts_with("--Link1--"));
-        assert!(meta.trailing.contains("geom=allcheck freq"));
-        assert!(read_input(&text.replace("cl1", "qq1")).is_err());
-        assert!(read_input(&text.replace("h2 2.4D0 0 0", ",")).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn input_deck_returns_each_explicit_job() -> Result<()> {
-        let deck = format!(
-            "{WATER}--Link1--\n%chk=w.chk\n# HF/STO-3G geom=allcheck freq\n\n--Link1--\n# HF/STO-3G\n\nHydrogen\n\n0 2\nH 0 0 0\n"
-        );
-        let jobs = read_inputs(&deck)?;
-        assert_eq!(jobs.len(), 2);
-        assert_eq!(jobs[0].0.symbols, ["O", "H", "H"]);
-        assert_eq!(jobs[1].0.symbols, ["H"]);
-        assert_eq!(jobs[1].1.multiplicity, 2);
-        Ok(())
-    }
-
-    #[test]
-    fn round_trips_cartesian_input_with_freeze_flags() -> Result<()> {
-        let (frame, _) = read_input(WATER)?;
-        let options = GaussianInputOptions {
-            link0: vec!["%nproc=4".into()],
-            route: "#p PBE0/def2SVP opt".into(),
-            title: "frozen water".into(),
-            charge: -1,
-            multiplicity: 2,
-            charge_multiplicity: vec![],
-            atom_labels: vec![],
-            oniom: vec![],
-            connectivity: false,
-            trailing: String::new(),
-        };
-        let text = write_input(&frame, &options, &[true, false, false])?;
-        assert!(text.ends_with("\n\n"));
-        let (back, meta) = read_input(&text)?;
-        assert_eq!(back.symbols, frame.symbols);
-        for (a, b) in back
-            .positions
-            .iter()
-            .flatten()
-            .zip(frame.positions.iter().flatten())
+    fn reads_cartesian_input_decks() -> Result<()> {
+        // reads cartesian input
         {
-            assert!(close(*a, *b, 1e-9));
+            let (frame, meta) = read_input(WATER)?;
+            assert_eq!(frame.symbols, ["O", "H", "H"]);
+            assert_eq!(frame.positions[1], [0.0, 0.7572, -0.4692]);
+            assert_eq!(meta.link0, ["%chk=water.chk", "%mem=1GB"]);
+            assert_eq!(meta.route, "# B3LYP/6-31G(d) Opt");
+            assert_eq!(meta.title, "Water\nmolecule");
+            assert_eq!((meta.charge, meta.multiplicity), (0, 1));
+            assert_eq!(meta.frozen, [false; 3]);
+            assert!(meta.trailing.is_empty());
         }
-        assert_eq!(meta.frozen, [true, false, false]);
-        assert_eq!((meta.charge, meta.multiplicity), (-1, 2));
-        assert_eq!(meta.link0, ["%nproc=4"]);
-        assert_eq!(meta.title, "frozen water");
+        // reads atomic numbers types and fragments
+        {
+            let text = "#p HF/STO-3G\n\nt\n\n0 1\n8 0.0 0.0 0.0\nH-HO-0.4 0.0 0.0 0.96\nC(Fragment=2) 3.0 0.0 0.0\nCl1 4.7 0.0 0.0\n\n";
+            let (frame, meta) = read_input(text)?;
+            assert_eq!(frame.symbols, ["O", "H", "C", "Cl"]);
+            assert_eq!(meta.atom_labels[2], "C(Fragment=2)");
+        }
+        // reads first link1 job with crlf and continued route
+        {
+            let text = "%mem=1GB\r\n#p HF/STO-3G\r\n units=bohr opt\r\n\r\nTitle\r\nsecond line\r\n\r\n0 1\r\ncl1 0 0 0\r\n! atom comment\r\nh2 2.4D0 0 0\r\n--Link1--\r\n%chk=first.chk\r\n# geom=allcheck freq\r\n\r\n";
+            let (frame, meta) = read_input(text)?;
+            assert_eq!(frame.symbols, ["Cl", "H"]);
+            assert_eq!(frame.positions[1][0], 2.4 * ANGSTROM_PER_BOHR);
+            assert_eq!(meta.route, "#p HF/STO-3G units=bohr opt");
+            assert_eq!(meta.title, "Title\nsecond line");
+            assert!(meta.trailing.starts_with("--Link1--"));
+            assert!(meta.trailing.contains("geom=allcheck freq"));
+            assert!(read_input(&text.replace("cl1", "qq1")).is_err());
+            assert!(read_input(&text.replace("h2 2.4D0 0 0", ",")).is_err());
+        }
+        // input deck returns each explicit job
+        {
+            let deck = format!(
+                "{WATER}--Link1--\n%chk=w.chk\n# HF/STO-3G geom=allcheck freq\n\n--Link1--\n# HF/STO-3G\n\nHydrogen\n\n0 2\nH 0 0 0\n"
+            );
+            let jobs = read_inputs(&deck)?;
+            assert_eq!(jobs.len(), 2);
+            assert_eq!(jobs[0].0.symbols, ["O", "H", "H"]);
+            assert_eq!(jobs[1].0.symbols, ["H"]);
+            assert_eq!(jobs[1].1.multiplicity, 2);
+        }
+        // checkpoint routes are skipped on read and rejected on write
+        {
+            let (frame, meta) = read_input(WATER)?;
+            let options = GaussianInputOptions {
+                link0: meta.link0,
+                route: "# HF/STO-3G Geom=(Modify,Step=2)".into(),
+                title: meta.title,
+                charge: 0,
+                multiplicity: 1,
+                charge_multiplicity: vec![],
+                atom_labels: vec![],
+                oniom: vec![],
+                connectivity: false,
+                trailing: String::new(),
+            };
+            assert!(write_input(&frame, &options, &[false; 3]).is_err());
+            let deck =
+                format!("{WATER}--Link1--\n# HF/STO-3G Geom=Modify\n\nResume\n\n0 1\n\nR=1.10\n");
+            assert_eq!(read_inputs(&deck)?.len(), 1);
+        }
         Ok(())
     }
 
     #[test]
-    fn writer_requires_route_and_title() -> Result<()> {
-        let (frame, _) = read_input(WATER)?;
-        let mut options = GaussianInputOptions {
-            link0: vec![],
-            route: String::new(),
-            title: "t".into(),
-            charge: 0,
-            multiplicity: 1,
-            charge_multiplicity: vec![],
-            atom_labels: vec![],
-            oniom: vec![],
-            connectivity: false,
-            trailing: String::new(),
-        };
-        assert!(write_input(&frame, &options, &[false; 3]).is_err());
-        options.route = "# HF".into();
-        options.title = String::new();
-        assert!(write_input(&frame, &options, &[false; 3]).is_err());
+    fn input_round_trips_freeze_flags_connectivity_and_cells() -> Result<()> {
+        // round trips cartesian input with freeze flags
+        {
+            let (frame, _) = read_input(WATER)?;
+            let options = GaussianInputOptions {
+                link0: vec!["%nproc=4".into()],
+                route: "#p PBE0/def2SVP opt".into(),
+                title: "frozen water".into(),
+                charge: -1,
+                multiplicity: 2,
+                charge_multiplicity: vec![],
+                atom_labels: vec![],
+                oniom: vec![],
+                connectivity: false,
+                trailing: String::new(),
+            };
+            let text = write_input(&frame, &options, &[true, false, false])?;
+            assert!(text.ends_with("\n\n"));
+            let (back, meta) = read_input(&text)?;
+            assert_eq!(back.symbols, frame.symbols);
+            for (a, b) in back
+                .positions
+                .iter()
+                .flatten()
+                .zip(frame.positions.iter().flatten())
+            {
+                assert!(close(*a, *b, 1e-9));
+            }
+            assert_eq!(meta.frozen, [true, false, false]);
+            assert_eq!((meta.charge, meta.multiplicity), (-1, 2));
+            assert_eq!(meta.link0, ["%nproc=4"]);
+            assert_eq!(meta.title, "frozen water");
+        }
+        // writer requires route and title
+        {
+            let (frame, _) = read_input(WATER)?;
+            let mut options = GaussianInputOptions {
+                link0: vec![],
+                route: String::new(),
+                title: "t".into(),
+                charge: 0,
+                multiplicity: 1,
+                charge_multiplicity: vec![],
+                atom_labels: vec![],
+                oniom: vec![],
+                connectivity: false,
+                trailing: String::new(),
+            };
+            assert!(write_input(&frame, &options, &[false; 3]).is_err());
+            options.route = "# HF".into();
+            options.title = String::new();
+            assert!(write_input(&frame, &options, &[false; 3]).is_err());
+        }
+        // reads and writes connectivity
+        {
+            let text = "# HF/3-21G geom=connectivity\n\nethene\n\n0 1\nC 0.0 0.0 0.667\nC 0.0 0.0 -0.667\nH 0.0 0.923 1.238\nH 0.0 -0.923 1.238\nH 0.0 0.923 -1.238\nH 0.0 -0.923 -1.238\n\n1 2 2.0 3 1.0 4 1.0\n2 5 1.0 6 1.0\n3\n4\n5\n6\n\nC H 0\n6-31G(d)\n****\n\n";
+            let (frame, meta) = read_input(text)?;
+            let bonds: Vec<_> = frame
+                .topology
+                .bonds
+                .iter()
+                .map(|b| (b.i, b.j, b.order))
+                .collect();
+            assert_eq!(
+                bonds,
+                [
+                    (0, 1, 2.0),
+                    (0, 2, 1.0),
+                    (0, 3, 1.0),
+                    (1, 4, 1.0),
+                    (1, 5, 1.0)
+                ]
+            );
+            assert_eq!(meta.trailing, "C H 0\n6-31G(d)\n****");
+            let options = GaussianInputOptions {
+                link0: vec![],
+                route: "# HF/3-21G".into(),
+                title: "ethene".into(),
+                charge: 0,
+                multiplicity: 1,
+                charge_multiplicity: vec![],
+                atom_labels: vec![],
+                oniom: vec![],
+                connectivity: true,
+                trailing: meta.trailing.clone(),
+            };
+            let written = write_input(&frame, &options, &[false; 6])?;
+            let (back, meta) = read_input(&written)?;
+            assert!(route_requests_connectivity(&meta.route));
+            assert_eq!(back.topology.bonds, frame.topology.bonds);
+            assert_eq!(meta.trailing, "C H 0\n6-31G(d)\n****");
+        }
+        // writes route requested connectivity without bonds
+        {
+            let (frame, meta) = read_input(WATER)?;
+            let options = GaussianInputOptions {
+                link0: meta.link0,
+                route: "# HF/STO-3G\n geom = (connectivity) units=au ! comment".into(),
+                title: meta.title,
+                charge: meta.charge,
+                multiplicity: meta.multiplicity,
+                charge_multiplicity: vec![],
+                atom_labels: vec![],
+                oniom: vec![],
+                connectivity: false,
+                trailing: String::new(),
+            };
+            let written = write_input(&frame, &options, &[false; 3])?;
+            assert!(written.contains("\n\n1\n2\n3\n\n"));
+            let (back, _) = read_input(&written)?;
+            assert!((back.positions[1][1] - frame.positions[1][1]).abs() < 1e-9);
+            assert!(read_input(&written.replace("\n2\n", "\n4\n")).is_err());
+            assert!(!route_requests_connectivity("# Geom=GenConnectivity"));
+            assert!(!route_requests_connectivity(
+                "# Geom=Check Opt=ModConnectivity"
+            ));
+        }
+        // reads periodic translation vectors
+        {
+            let text = "# PBEPBE/6-31G\n\nLiH crystal\n\n0 1\nLi 0.0 0.0 0.0\nH 2.0 2.0 2.0\nTv 4.0 0.0 0.0\nTv 0.0 4.0 0.0\nTv 0.0 0.0 4.0\n\n";
+            let (frame, _) = read_input(text)?;
+            assert_eq!(frame.symbols.len(), 2);
+            assert_eq!(
+                frame.cell,
+                Some([[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]])
+            );
+            let options = GaussianInputOptions {
+                link0: vec![],
+                route: "# PBEPBE/6-31G".into(),
+                title: "LiH".into(),
+                charge: 0,
+                multiplicity: 1,
+                charge_multiplicity: vec![],
+                atom_labels: vec![],
+                oniom: vec![],
+                connectivity: false,
+                trailing: String::new(),
+            };
+            let (back, _) = read_input(&write_input(&frame, &options, &[false; 2])?)?;
+            assert_eq!(back.cell, frame.cell);
+            let partial =
+                "# PBEPBE/6-31G\n\nchain\n\n0 1\nH 0.0 0.0 0.0\nH 0.7 0.0 0.0\nTv 2.0 0.0 0.0\n\n";
+            let (back, meta) = read_input(partial)?;
+            assert_eq!(meta.periodic_dimensions, 1);
+            assert_eq!(back.cell.unwrap()[0], [2.0, 0.0, 0.0]);
+            let slab = partial.replace("Tv 2.0 0.0 0.0", "Tv 2.0 0.0 0.0\nTv 1.0 3.0 0.0");
+            let (back, meta) = read_input(&slab)?;
+            assert_eq!(meta.periodic_dimensions, 2);
+            let written = write_input_with_axes(&back, &options, &[false; 2], [true, true, false])?;
+            assert_eq!(written.lines().filter(|l| l.starts_with("Tv ")).count(), 2);
+            assert!(read_input(&slab.replace("1.0 3.0 0.0", "1.0 0.0 0.0")).is_err());
+        }
         Ok(())
     }
 
     #[test]
-    fn checkpoint_routes_are_skipped_on_read_and_rejected_on_write() -> Result<()> {
-        let (frame, meta) = read_input(WATER)?;
-        let options = GaussianInputOptions {
-            link0: meta.link0,
-            route: "# HF/STO-3G Geom=(Modify,Step=2)".into(),
-            title: meta.title,
-            charge: 0,
-            multiplicity: 1,
-            charge_multiplicity: vec![],
-            atom_labels: vec![],
-            oniom: vec![],
-            connectivity: false,
-            trailing: String::new(),
-        };
-        assert!(write_input(&frame, &options, &[false; 3]).is_err());
-        let deck =
-            format!("{WATER}--Link1--\n# HF/STO-3G Geom=Modify\n\nResume\n\n0 1\n\nR=1.10\n");
-        assert_eq!(read_inputs(&deck)?.len(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn reads_oniom_layers_freeze_and_charge_pairs() -> Result<()> {
-        let text = "# ONIOM(B3LYP/6-31G(d):UFF) opt\n\nONIOM test\n\n0 1 0 1 0 1\nC-C_3 -1  0.000  0.000  0.000 L\nC-C_3  0  1.540  0.000  0.000 H\nH-H_  0  2.000  1.000  0.000 H\nO-O_3 -1 -0.500  1.300  0.000 L H-H_ 2\n\n";
-        let (frame, meta) = read_input(text)?;
-        assert_eq!(frame.symbols, ["C", "C", "H", "O"]);
-        assert_eq!(meta.charge_multiplicity, [(0, 1), (0, 1), (0, 1)]);
-        assert_eq!(meta.frozen, [true, false, false, true]);
-        let layers: Vec<_> = meta
-            .oniom
-            .iter()
-            .map(|o| o.as_ref().unwrap().layer.as_str())
-            .collect();
-        assert_eq!(layers, ["L", "H", "H", "L"]);
-        let link = meta.oniom[3].as_ref().unwrap().link.as_ref().unwrap();
-        assert_eq!((link.symbol.as_str(), link.bonded_to), ("H-H_", Some(1)));
-        assert!(link.scale.is_empty());
+    fn oniom_layers_links_and_charge_pairs_round_trip() -> Result<()> {
+        // reads oniom layers freeze and charge pairs
+        {
+            let text = "# ONIOM(B3LYP/6-31G(d):UFF) opt\n\nONIOM test\n\n0 1 0 1 0 1\nC-C_3 -1  0.000  0.000  0.000 L\nC-C_3  0  1.540  0.000  0.000 H\nH-H_  0  2.000  1.000  0.000 H\nO-O_3 -1 -0.500  1.300  0.000 L H-H_ 2\n\n";
+            let (frame, meta) = read_input(text)?;
+            assert_eq!(frame.symbols, ["C", "C", "H", "O"]);
+            assert_eq!(meta.charge_multiplicity, [(0, 1), (0, 1), (0, 1)]);
+            assert_eq!(meta.frozen, [true, false, false, true]);
+            let layers: Vec<_> = meta
+                .oniom
+                .iter()
+                .map(|o| o.as_ref().unwrap().layer.as_str())
+                .collect();
+            assert_eq!(layers, ["L", "H", "H", "L"]);
+            let link = meta.oniom[3].as_ref().unwrap().link.as_ref().unwrap();
+            assert_eq!((link.symbol.as_str(), link.bonded_to), ("H-H_", Some(1)));
+            assert!(link.scale.is_empty());
+        }
+        // oniom two and three layer inputs round trip
+        {
+            let two = "# ONIOM(B3LYP/6-31G(d):UFF)\n\ntwo layers\n\n0 1 0 1 0 1\nC-C_3 0 0.000 0.000 0.000 H\nO-O_3 0 1.430 0.000 0.000 H\nC-C_3 -1 -0.770 1.230 0.000 L H-H_ 1 0.723886\nH-H_ -1 -1.800 1.000 0.000 L\n\n";
+            let meta = oniom_round_trip(two)?;
+            let link = meta.oniom[2].as_ref().unwrap().link.as_ref().unwrap();
+            assert_eq!(
+                (link.bonded_to, link.scale.as_slice()),
+                (Some(0), &[0.723886][..])
+            );
+            let three = "# ONIOM(B3LYP/6-31G(d):PM6:UFF)\n\nthree layers\n\n0 1 0 1 0 1 0 1 0 1 1 2\nC 0.0 0.0 0.0 H\nC 1.54 0.0 0.0 M H 1\nC 2.3 1.3 0.0 L H 2\nH 3.3 1.2 0.0 L\n\n";
+            let meta = oniom_round_trip(three)?;
+            assert_eq!(meta.charge_multiplicity.len(), 6);
+            assert_eq!(meta.charge_multiplicity[5], (1, 2));
+            // Gaussian supplies omitted pairs for the model systems.
+            let (frame, meta) = read_input(three)?;
+            let mut options = GaussianInputOptions {
+                link0: vec![],
+                route: meta.route.clone(),
+                title: "t".into(),
+                charge: 0,
+                multiplicity: 1,
+                charge_multiplicity: meta.charge_multiplicity[..3].to_vec(),
+                atom_labels: meta.atom_labels.clone(),
+                oniom: meta.oniom.clone(),
+                connectivity: false,
+                trailing: String::new(),
+            };
+            let (_, back) = read_input(&write_input(&frame, &options, &meta.frozen)?)?;
+            assert_eq!(back.charge_multiplicity, options.charge_multiplicity);
+            options.charge_multiplicity = vec![];
+            options.oniom[0] = None;
+            let (_, back) = read_input(&write_input(&frame, &options, &meta.frozen)?)?;
+            assert_eq!(back.charge_multiplicity, [(0, 1)]);
+            assert_eq!(back.oniom[0], None);
+            options.charge_multiplicity = vec![(0, 1); 7];
+            assert!(write_input(&frame, &options, &meta.frozen).is_err());
+        }
+        // oniom accepts full layer name and inferred link target
+        {
+            let text = "# ONIOM(HF/STO-3G:Amber)\n\nONIOM\n\n0 1\nC-CA--0.25 0 0 0 0\nc-CT 0 1.5 0 0 Low H-HC-0.1\n\n";
+            let meta = oniom_round_trip(text)?;
+            assert_eq!(meta.oniom[0], None);
+            let atom = meta.oniom[1].as_ref().unwrap();
+            assert_eq!(atom.layer, "L");
+            assert_eq!(atom.link.as_ref().unwrap().bonded_to, None);
+        }
+        // reads oniom zmatrix flags labels and format zero
+        {
+            let text = "# ONIOM(HF/STO-3G:UFF)\n\nTitle\n\n0 1\nC1 -1\nC2 C1 R\nH3 C1 R2 C2 A\nH4 C2 R2 C1 A H3 180.0 0 L H 2\n\nVariables:\nR=1.50\n! variables\nR2=1.07\n\nConstants:\nA=110.0\n";
+            let (frame, meta) = read_input(text)?;
+            assert_eq!(meta.frozen, [true, false, false, false]);
+            assert_eq!(
+                meta.oniom[3]
+                    .as_ref()
+                    .unwrap()
+                    .link
+                    .as_ref()
+                    .unwrap()
+                    .bonded_to,
+                Some(1)
+            );
+            assert!(close(
+                norm(sub(frame.positions[0], frame.positions[1])),
+                1.50,
+                1e-8
+            ));
+            assert!(read_zmatrix("C\nC 1 1.4\nH C 1.0 2 110.0\n").is_err());
+            assert!(read_zmatrix("C\nC 1 R\n\nR 1.4\nR 1.3\n").is_err());
+            assert!(read_zmatrix("C\nC 1 1.4\nH 1 1.0 2 200.0\n").is_err());
+            assert!(read_zmatrix("C\nC 1 1.4\nC 1 1.4 2 0\nH 2 1.0 3 110.0 1 45\n").is_err());
+        }
         Ok(())
     }
 
@@ -1869,368 +2040,183 @@ mod tests {
     }
 
     #[test]
-    fn oniom_two_and_three_layer_inputs_round_trip() -> Result<()> {
-        let two = "# ONIOM(B3LYP/6-31G(d):UFF)\n\ntwo layers\n\n0 1 0 1 0 1\nC-C_3 0 0.000 0.000 0.000 H\nO-O_3 0 1.430 0.000 0.000 H\nC-C_3 -1 -0.770 1.230 0.000 L H-H_ 1 0.723886\nH-H_ -1 -1.800 1.000 0.000 L\n\n";
-        let meta = oniom_round_trip(two)?;
-        let link = meta.oniom[2].as_ref().unwrap().link.as_ref().unwrap();
-        assert_eq!(
-            (link.bonded_to, link.scale.as_slice()),
-            (Some(0), &[0.723886][..])
-        );
-        let three = "# ONIOM(B3LYP/6-31G(d):PM6:UFF)\n\nthree layers\n\n0 1 0 1 0 1 0 1 0 1 1 2\nC 0.0 0.0 0.0 H\nC 1.54 0.0 0.0 M H 1\nC 2.3 1.3 0.0 L H 2\nH 3.3 1.2 0.0 L\n\n";
-        let meta = oniom_round_trip(three)?;
-        assert_eq!(meta.charge_multiplicity.len(), 6);
-        assert_eq!(meta.charge_multiplicity[5], (1, 2));
-        // Gaussian supplies omitted pairs for the model systems.
-        let (frame, meta) = read_input(three)?;
-        let mut options = GaussianInputOptions {
-            link0: vec![],
-            route: meta.route.clone(),
-            title: "t".into(),
-            charge: 0,
-            multiplicity: 1,
-            charge_multiplicity: meta.charge_multiplicity[..3].to_vec(),
-            atom_labels: meta.atom_labels.clone(),
-            oniom: meta.oniom.clone(),
-            connectivity: false,
-            trailing: String::new(),
-        };
-        let (_, back) = read_input(&write_input(&frame, &options, &meta.frozen)?)?;
-        assert_eq!(back.charge_multiplicity, options.charge_multiplicity);
-        options.charge_multiplicity = vec![];
-        options.oniom[0] = None;
-        let (_, back) = read_input(&write_input(&frame, &options, &meta.frozen)?)?;
-        assert_eq!(back.charge_multiplicity, [(0, 1)]);
-        assert_eq!(back.oniom[0], None);
-        options.charge_multiplicity = vec![(0, 1); 7];
-        assert!(write_input(&frame, &options, &meta.frozen).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn oniom_accepts_full_layer_name_and_inferred_link_target() -> Result<()> {
-        let text = "# ONIOM(HF/STO-3G:Amber)\n\nONIOM\n\n0 1\nC-CA--0.25 0 0 0 0\nc-CT 0 1.5 0 0 Low H-HC-0.1\n\n";
-        let meta = oniom_round_trip(text)?;
-        assert_eq!(meta.oniom[0], None);
-        let atom = meta.oniom[1].as_ref().unwrap();
-        assert_eq!(atom.layer, "L");
-        assert_eq!(atom.link.as_ref().unwrap().bonded_to, None);
-        Ok(())
-    }
-
-    #[test]
-    fn reads_and_writes_connectivity() -> Result<()> {
-        let text = "# HF/3-21G geom=connectivity\n\nethene\n\n0 1\nC 0.0 0.0 0.667\nC 0.0 0.0 -0.667\nH 0.0 0.923 1.238\nH 0.0 -0.923 1.238\nH 0.0 0.923 -1.238\nH 0.0 -0.923 -1.238\n\n1 2 2.0 3 1.0 4 1.0\n2 5 1.0 6 1.0\n3\n4\n5\n6\n\nC H 0\n6-31G(d)\n****\n\n";
-        let (frame, meta) = read_input(text)?;
-        let bonds: Vec<_> = frame
-            .topology
-            .bonds
-            .iter()
-            .map(|b| (b.i, b.j, b.order))
-            .collect();
-        assert_eq!(
-            bonds,
-            [
-                (0, 1, 2.0),
-                (0, 2, 1.0),
-                (0, 3, 1.0),
-                (1, 4, 1.0),
-                (1, 5, 1.0)
-            ]
-        );
-        assert_eq!(meta.trailing, "C H 0\n6-31G(d)\n****");
-        let options = GaussianInputOptions {
-            link0: vec![],
-            route: "# HF/3-21G".into(),
-            title: "ethene".into(),
-            charge: 0,
-            multiplicity: 1,
-            charge_multiplicity: vec![],
-            atom_labels: vec![],
-            oniom: vec![],
-            connectivity: true,
-            trailing: meta.trailing.clone(),
-        };
-        let written = write_input(&frame, &options, &[false; 6])?;
-        let (back, meta) = read_input(&written)?;
-        assert!(route_requests_connectivity(&meta.route));
-        assert_eq!(back.topology.bonds, frame.topology.bonds);
-        assert_eq!(meta.trailing, "C H 0\n6-31G(d)\n****");
-        Ok(())
-    }
-
-    #[test]
-    fn writes_route_requested_connectivity_without_bonds() -> Result<()> {
-        let (frame, meta) = read_input(WATER)?;
-        let options = GaussianInputOptions {
-            link0: meta.link0,
-            route: "# HF/STO-3G\n geom = (connectivity) units=au ! comment".into(),
-            title: meta.title,
-            charge: meta.charge,
-            multiplicity: meta.multiplicity,
-            charge_multiplicity: vec![],
-            atom_labels: vec![],
-            oniom: vec![],
-            connectivity: false,
-            trailing: String::new(),
-        };
-        let written = write_input(&frame, &options, &[false; 3])?;
-        assert!(written.contains("\n\n1\n2\n3\n\n"));
-        let (back, _) = read_input(&written)?;
-        assert!((back.positions[1][1] - frame.positions[1][1]).abs() < 1e-9);
-        assert!(read_input(&written.replace("\n2\n", "\n4\n")).is_err());
-        assert!(!route_requests_connectivity("# Geom=GenConnectivity"));
-        assert!(!route_requests_connectivity(
-            "# Geom=Check Opt=ModConnectivity"
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn reads_periodic_translation_vectors() -> Result<()> {
-        let text = "# PBEPBE/6-31G\n\nLiH crystal\n\n0 1\nLi 0.0 0.0 0.0\nH 2.0 2.0 2.0\nTv 4.0 0.0 0.0\nTv 0.0 4.0 0.0\nTv 0.0 0.0 4.0\n\n";
-        let (frame, _) = read_input(text)?;
-        assert_eq!(frame.symbols.len(), 2);
-        assert_eq!(
-            frame.cell,
-            Some([[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]])
-        );
-        let options = GaussianInputOptions {
-            link0: vec![],
-            route: "# PBEPBE/6-31G".into(),
-            title: "LiH".into(),
-            charge: 0,
-            multiplicity: 1,
-            charge_multiplicity: vec![],
-            atom_labels: vec![],
-            oniom: vec![],
-            connectivity: false,
-            trailing: String::new(),
-        };
-        let (back, _) = read_input(&write_input(&frame, &options, &[false; 2])?)?;
-        assert_eq!(back.cell, frame.cell);
-        let partial =
-            "# PBEPBE/6-31G\n\nchain\n\n0 1\nH 0.0 0.0 0.0\nH 0.7 0.0 0.0\nTv 2.0 0.0 0.0\n\n";
-        let (back, meta) = read_input(partial)?;
-        assert_eq!(meta.periodic_dimensions, 1);
-        assert_eq!(back.cell.unwrap()[0], [2.0, 0.0, 0.0]);
-        let slab = partial.replace("Tv 2.0 0.0 0.0", "Tv 2.0 0.0 0.0\nTv 1.0 3.0 0.0");
-        let (back, meta) = read_input(&slab)?;
-        assert_eq!(meta.periodic_dimensions, 2);
-        let written = write_input_with_axes(&back, &options, &[false; 2], [true, true, false])?;
-        assert_eq!(written.lines().filter(|l| l.starts_with("Tv ")).count(), 2);
-        assert!(read_input(&slab.replace("1.0 3.0 0.0", "1.0 0.0 0.0")).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn reads_zmatrix_with_variables_labels_and_signs() -> Result<()> {
-        let text = "# HF/STO-3G\n\nhydrogen peroxide\n\n0 1\nO1\nO2 O1 roo\nH3 O1 roh O2 aooh\nH4 2 roh 1 aooh 3 -dih\n\nroo 1.40\nroh=0.97\naooh 100.0\ndih 120.0\n\n";
-        let (frame, meta) = read_input(text)?;
-        assert_eq!(frame.symbols, ["O", "O", "H", "H"]);
-        assert_eq!(meta.atom_labels, ["O1", "O2", "H3", "H4"]);
-        let p = &frame.positions;
-        assert!(close(norm(sub(p[1], p[0])), 1.40, 1e-9));
-        assert!(close(norm(sub(p[3], p[1])), 0.97, 1e-9));
-        assert!(close(angle_deg(p[2], p[0], p[1]), 100.0, 1e-9));
-        assert!(dihedral_close(dihedral_deg(p[2], p[0], p[1], p[3]), -120.0));
-        // Gaussian frame: second atom on +z, third in the xz-plane.
-        assert!(close(p[1][0], 0.0, 1e-12) && close(p[1][1], 0.0, 1e-12) && p[1][2] > 0.0);
-        assert!(close(p[2][1], 0.0, 1e-12));
-        Ok(())
-    }
-
-    #[test]
-    fn zmatrix_inline_variables_constants_and_dummies() -> Result<()> {
-        let text = "C\nX 1 1.0\nH 1 rch 2 90.0\nH 1 rch 2 90.0 3 180.0\nVariables:\nrch 1.06\n";
-        let frame = read_zmatrix(text)?;
-        assert_eq!(frame.symbols, ["C", "H", "H"]);
-        let p = &frame.positions;
-        assert!(close(angle_deg(p[1], p[0], p[2]), 180.0, 1e-9));
-        let split = "O\nH 1 r\nH 1 r 2 a\n\nr 0.96\n\na 104.5\n";
-        let frame = read_zmatrix(split)?;
-        assert!(close(
-            angle_deg(frame.positions[1], frame.positions[0], frame.positions[2]),
-            104.5,
-            1e-9
-        ));
-        assert!(read_zmatrix("O\nH 1 r\n").is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn mixes_symbolic_cartesian_and_internal_coordinates() -> Result<()> {
-        let text = "C1 0 -x 0.0 0.0\nC2 0 x 0.0 0.0\nH3 C1 r C2 110.0\n\nx 0.75\nr 1.08\n";
-        let (frame, _) = read_input(&format!("# HF\n\nMixed coordinates\n\n0 1\n{text}"))?;
-        let p = &frame.positions;
-        assert_eq!(p[..2], [[-0.75, 0.0, 0.0], [0.75, 0.0, 0.0]]);
-        assert!(close(norm(sub(p[2], p[0])), 1.08, 1e-12));
-        assert!(close(angle_deg(p[2], p[0], p[1]), 110.0, 1e-12));
-        assert_eq!(read_zmatrix(text)?.positions, *p);
-        Ok(())
-    }
-
-    #[test]
-    fn zmconnectivity_remaps_real_centers_and_drops_dummy_bonds() -> Result<()> {
-        let text = "# HF Geom=ZMConnectivity\n\nWater\n\n0 1\nO\nX 1 1.0\nH 1 0.96 2 52.25\nH 1 0.96 2 52.25 3 180.0\n\n1 2 1.0 3 1.0 4 1.0\n2\n3\n4\n";
-        let (frame, _) = read_input(text)?;
-        assert_eq!(frame.symbols, ["O", "H", "H"]);
-        assert_eq!(
-            frame.topology.bonds,
-            [Bond::new(0, 1, 1.0, "file"), Bond::new(0, 2, 1.0, "file")]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn reads_oniom_zmatrix_flags_labels_and_format_zero() -> Result<()> {
-        let text = "# ONIOM(HF/STO-3G:UFF)\n\nTitle\n\n0 1\nC1 -1\nC2 C1 R\nH3 C1 R2 C2 A\nH4 C2 R2 C1 A H3 180.0 0 L H 2\n\nVariables:\nR=1.50\n! variables\nR2=1.07\n\nConstants:\nA=110.0\n";
-        let (frame, meta) = read_input(text)?;
-        assert_eq!(meta.frozen, [true, false, false, false]);
-        assert_eq!(
-            meta.oniom[3]
-                .as_ref()
-                .unwrap()
-                .link
-                .as_ref()
-                .unwrap()
-                .bonded_to,
-            Some(1)
-        );
-        assert!(close(
-            norm(sub(frame.positions[0], frame.positions[1])),
-            1.50,
-            1e-8
-        ));
-        assert!(read_zmatrix("C\nC 1 1.4\nH C 1.0 2 110.0\n").is_err());
-        assert!(read_zmatrix("C\nC 1 R\n\nR 1.4\nR 1.3\n").is_err());
-        assert!(read_zmatrix("C\nC 1 1.4\nH 1 1.0 2 200.0\n").is_err());
-        assert!(read_zmatrix("C\nC 1 1.4\nC 1 1.4 2 0\nH 2 1.0 3 110.0 1 45\n").is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn nearly_collinear_references_preserve_distances() -> Result<()> {
-        let symbols = ["C", "C", "C", "H"].map(String::from);
-        let positions = [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [2.0, 1e-6, 0.0],
-            [3.0, 1.0, 0.1],
-        ];
-        let adjacency = [vec![1], vec![0, 2], vec![1, 3], vec![2]];
-        let rows = cartesian_to_zmatrix(&symbols, &positions, &adjacency)?;
-        let back = zmatrix_to_cartesian(&rows)?;
-        for i in 0..positions.len() {
-            for j in 0..i {
-                assert!(close(
-                    norm(sub(positions[i], positions[j])),
-                    norm(sub(back[i], back[j])),
-                    1e-6
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn zmatrix_round_trip_reproduces_internals() -> Result<()> {
-        // Ethanol-like heavy-atom chain with hydrogens; bonds by index.
-        let symbols: Vec<String> = ["C", "C", "O", "H", "H", "H", "H", "H", "H"]
-            .map(String::from)
-            .to_vec();
-        let positions = vec![
-            [0.0, 0.0, 0.0],
-            [1.52, 0.0, 0.0],
-            [2.03, 1.33, 0.0],
-            [-0.37, 1.02, 0.1],
-            [-0.36, -0.52, 0.89],
-            [-0.38, -0.49, -0.9],
-            [1.88, -0.53, 0.88],
-            [1.9, -0.5, -0.9],
-            [2.99, 1.30, 0.05],
-        ];
-        let bonds = [
-            (0, 1),
-            (1, 2),
-            (0, 3),
-            (0, 4),
-            (0, 5),
-            (1, 6),
-            (1, 7),
-            (2, 8),
-        ];
-        let mut adjacency = vec![vec![]; 9];
-        for (i, j) in bonds {
-            adjacency[i].push(j);
-            adjacency[j].push(i);
-        }
-        let rows = cartesian_to_zmatrix(&symbols, &positions, &adjacency)?;
-        for row in &rows[1..] {
-            assert!(adjacency[row.index].contains(&row.bond_to.unwrap()));
-        }
-        let back = zmatrix_to_cartesian(&rows)?;
-        for i in 0..9 {
-            for j in 0..i {
-                assert!(close(
-                    norm(sub(back[i], back[j])),
-                    norm(sub(positions[i], positions[j])),
-                    1e-6
-                ));
-            }
-        }
-        let frame = read_zmatrix(&zmatrix_text(&rows))?;
-        for row in &rows[3..] {
+    fn zmatrix_inputs_build_cartesian_geometry() -> Result<()> {
+        // reads zmatrix with variables labels and signs
+        {
+            let text = "# HF/STO-3G\n\nhydrogen peroxide\n\n0 1\nO1\nO2 O1 roo\nH3 O1 roh O2 aooh\nH4 2 roh 1 aooh 3 -dih\n\nroo 1.40\nroh=0.97\naooh 100.0\ndih 120.0\n\n";
+            let (frame, meta) = read_input(text)?;
+            assert_eq!(frame.symbols, ["O", "O", "H", "H"]);
+            assert_eq!(meta.atom_labels, ["O1", "O2", "H3", "H4"]);
             let p = &frame.positions;
-            let (a, b, c) = (
-                row.dihedral_to.unwrap(),
-                row.angle_to.unwrap(),
-                row.bond_to.unwrap(),
-            );
-            assert!(dihedral_close(
-                dihedral_deg(p[a], p[b], p[c], p[row.index]),
-                row.dihedral_deg.unwrap()
+            assert!(close(norm(sub(p[1], p[0])), 1.40, 1e-9));
+            assert!(close(norm(sub(p[3], p[1])), 0.97, 1e-9));
+            assert!(close(angle_deg(p[2], p[0], p[1]), 100.0, 1e-9));
+            assert!(dihedral_close(dihedral_deg(p[2], p[0], p[1], p[3]), -120.0));
+            // Gaussian frame: second atom on +z, third in the xz-plane.
+            assert!(close(p[1][0], 0.0, 1e-12) && close(p[1][1], 0.0, 1e-12) && p[1][2] > 0.0);
+            assert!(close(p[2][1], 0.0, 1e-12));
+        }
+        // zmatrix inline variables constants and dummies
+        {
+            let text = "C\nX 1 1.0\nH 1 rch 2 90.0\nH 1 rch 2 90.0 3 180.0\nVariables:\nrch 1.06\n";
+            let frame = read_zmatrix(text)?;
+            assert_eq!(frame.symbols, ["C", "H", "H"]);
+            let p = &frame.positions;
+            assert!(close(angle_deg(p[1], p[0], p[2]), 180.0, 1e-9));
+            let split = "O\nH 1 r\nH 1 r 2 a\n\nr 0.96\n\na 104.5\n";
+            let frame = read_zmatrix(split)?;
+            assert!(close(
+                angle_deg(frame.positions[1], frame.positions[0], frame.positions[2]),
+                104.5,
+                1e-9
             ));
+            assert!(read_zmatrix("O\nH 1 r\n").is_err());
+        }
+        // mixes symbolic cartesian and internal coordinates
+        {
+            let text = "C1 0 -x 0.0 0.0\nC2 0 x 0.0 0.0\nH3 C1 r C2 110.0\n\nx 0.75\nr 1.08\n";
+            let (frame, _) = read_input(&format!("# HF\n\nMixed coordinates\n\n0 1\n{text}"))?;
+            let p = &frame.positions;
+            assert_eq!(p[..2], [[-0.75, 0.0, 0.0], [0.75, 0.0, 0.0]]);
+            assert!(close(norm(sub(p[2], p[0])), 1.08, 1e-12));
+            assert!(close(angle_deg(p[2], p[0], p[1]), 110.0, 1e-12));
+            assert_eq!(read_zmatrix(text)?.positions, *p);
+        }
+        // zmconnectivity remaps real centers and drops dummy bonds
+        {
+            let text = "# HF Geom=ZMConnectivity\n\nWater\n\n0 1\nO\nX 1 1.0\nH 1 0.96 2 52.25\nH 1 0.96 2 52.25 3 180.0\n\n1 2 1.0 3 1.0 4 1.0\n2\n3\n4\n";
+            let (frame, _) = read_input(text)?;
+            assert_eq!(frame.symbols, ["O", "H", "H"]);
+            assert_eq!(
+                frame.topology.bonds,
+                [Bond::new(0, 1, 1.0, "file"), Bond::new(0, 2, 1.0, "file")]
+            );
         }
         Ok(())
     }
 
+    /// Bonded chain, nearly collinear references, disconnected and linear molecules.
     #[test]
-    fn zmatrix_of_disconnected_and_linear_molecules() -> Result<()> {
-        // Water dimer without bonds between molecules, then linear acetylene.
-        let symbols: Vec<String> = ["O", "H", "H", "O", "H", "H"].map(String::from).to_vec();
-        let positions = vec![
-            [0.0, 0.0, 0.0],
-            [0.96, 0.0, 0.0],
-            [-0.24, 0.93, 0.0],
-            [2.9, 0.1, 0.2],
-            [3.3, 0.9, 0.5],
-            [3.4, -0.6, 0.6],
-        ];
-        let adjacency = vec![vec![1, 2], vec![0], vec![0], vec![4, 5], vec![3], vec![3]];
-        let rows = cartesian_to_zmatrix(&symbols, &positions, &adjacency)?;
-        assert_eq!(rows[3].bond_to, Some(1));
-        let back = zmatrix_to_cartesian(&rows)?;
-        for i in 0..6 {
-            for j in 0..i {
-                assert!(close(
-                    norm(sub(back[i], back[j])),
-                    norm(sub(positions[i], positions[j])),
-                    1e-6
+    fn cartesian_to_zmatrix_round_trip_preserves_distances() -> Result<()> {
+        // zmatrix round trip reproduces internals
+        {
+            // Ethanol-like heavy-atom chain with hydrogens; bonds by index.
+            let symbols: Vec<String> = ["C", "C", "O", "H", "H", "H", "H", "H", "H"]
+                .map(String::from)
+                .to_vec();
+            let positions = vec![
+                [0.0, 0.0, 0.0],
+                [1.52, 0.0, 0.0],
+                [2.03, 1.33, 0.0],
+                [-0.37, 1.02, 0.1],
+                [-0.36, -0.52, 0.89],
+                [-0.38, -0.49, -0.9],
+                [1.88, -0.53, 0.88],
+                [1.9, -0.5, -0.9],
+                [2.99, 1.30, 0.05],
+            ];
+            let bonds = [
+                (0, 1),
+                (1, 2),
+                (0, 3),
+                (0, 4),
+                (0, 5),
+                (1, 6),
+                (1, 7),
+                (2, 8),
+            ];
+            let mut adjacency = vec![vec![]; 9];
+            for (i, j) in bonds {
+                adjacency[i].push(j);
+                adjacency[j].push(i);
+            }
+            let rows = cartesian_to_zmatrix(&symbols, &positions, &adjacency)?;
+            for row in &rows[1..] {
+                assert!(adjacency[row.index].contains(&row.bond_to.unwrap()));
+            }
+            let back = zmatrix_to_cartesian(&rows)?;
+            for i in 0..9 {
+                for j in 0..i {
+                    assert!(close(
+                        norm(sub(back[i], back[j])),
+                        norm(sub(positions[i], positions[j])),
+                        1e-6
+                    ));
+                }
+            }
+            let frame = read_zmatrix(&zmatrix_text(&rows))?;
+            for row in &rows[3..] {
+                let p = &frame.positions;
+                let (a, b, c) = (
+                    row.dihedral_to.unwrap(),
+                    row.angle_to.unwrap(),
+                    row.bond_to.unwrap(),
+                );
+                assert!(dihedral_close(
+                    dihedral_deg(p[a], p[b], p[c], p[row.index]),
+                    row.dihedral_deg.unwrap()
                 ));
             }
         }
-        let symbols: Vec<String> = ["H", "C", "C", "H"].map(String::from).to_vec();
-        let positions = vec![
-            [0.0, 0.0, -1.66],
-            [0.0, 0.0, -0.6],
-            [0.0, 0.0, 0.6],
-            [0.0, 0.0, 1.66],
-        ];
-        let adjacency = vec![vec![1], vec![0, 2], vec![1, 3], vec![2]];
-        let rows = cartesian_to_zmatrix(&symbols, &positions, &adjacency)?;
-        let back = zmatrix_to_cartesian(&rows)?;
-        assert!(close(norm(sub(back[3], back[0])), 3.32, 1e-6));
+        // nearly collinear references preserve distances
+        {
+            let symbols = ["C", "C", "C", "H"].map(String::from);
+            let positions = [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, 1e-6, 0.0],
+                [3.0, 1.0, 0.1],
+            ];
+            let adjacency = [vec![1], vec![0, 2], vec![1, 3], vec![2]];
+            let rows = cartesian_to_zmatrix(&symbols, &positions, &adjacency)?;
+            let back = zmatrix_to_cartesian(&rows)?;
+            for i in 0..positions.len() {
+                for j in 0..i {
+                    assert!(close(
+                        norm(sub(positions[i], positions[j])),
+                        norm(sub(back[i], back[j])),
+                        1e-6
+                    ));
+                }
+            }
+        }
+        // zmatrix of disconnected and linear molecules
+        {
+            // Water dimer without bonds between molecules, then linear acetylene.
+            let symbols: Vec<String> = ["O", "H", "H", "O", "H", "H"].map(String::from).to_vec();
+            let positions = vec![
+                [0.0, 0.0, 0.0],
+                [0.96, 0.0, 0.0],
+                [-0.24, 0.93, 0.0],
+                [2.9, 0.1, 0.2],
+                [3.3, 0.9, 0.5],
+                [3.4, -0.6, 0.6],
+            ];
+            let adjacency = vec![vec![1, 2], vec![0], vec![0], vec![4, 5], vec![3], vec![3]];
+            let rows = cartesian_to_zmatrix(&symbols, &positions, &adjacency)?;
+            assert_eq!(rows[3].bond_to, Some(1));
+            let back = zmatrix_to_cartesian(&rows)?;
+            for i in 0..6 {
+                for j in 0..i {
+                    assert!(close(
+                        norm(sub(back[i], back[j])),
+                        norm(sub(positions[i], positions[j])),
+                        1e-6
+                    ));
+                }
+            }
+            let symbols: Vec<String> = ["H", "C", "C", "H"].map(String::from).to_vec();
+            let positions = vec![
+                [0.0, 0.0, -1.66],
+                [0.0, 0.0, -0.6],
+                [0.0, 0.0, 0.6],
+                [0.0, 0.0, 1.66],
+            ];
+            let adjacency = vec![vec![1], vec![0, 2], vec![1, 3], vec![2]];
+            let rows = cartesian_to_zmatrix(&symbols, &positions, &adjacency)?;
+            let back = zmatrix_to_cartesian(&rows)?;
+            assert!(close(norm(sub(back[3], back[0])), 3.32, 1e-6));
+        }
         Ok(())
     }
 
@@ -2272,62 +2258,61 @@ mod tests {
 "#;
 
     #[test]
-    fn reads_optimization_log_frames_and_energies() -> Result<()> {
-        let out = read_output(OPT_LOG)?;
-        assert_eq!(out.frames.len(), 2);
-        assert_eq!(
-            out.energies_hartree,
-            [Some(-76.4089533701), Some(-76.40897)]
-        );
-        assert_eq!(out.frames[1].symbols, ["O", "H", "H"]);
-        assert_eq!(out.frames[1].positions[1], [0.0, 0.763239, -0.477047]);
-        assert_eq!((out.meta.charge, out.meta.multiplicity), (0, 1));
-        assert!(out.meta.normal_termination);
-        Ok(())
-    }
+    fn reads_output_log_frames_energies_and_states() -> Result<()> {
+        // reads optimization log frames and energies
+        {
+            let out = read_output(OPT_LOG)?;
+            assert_eq!(out.frames.len(), 2);
+            assert_eq!(
+                out.energies_hartree,
+                [Some(-76.4089533701), Some(-76.40897)]
+            );
+            assert_eq!(out.frames[1].symbols, ["O", "H", "H"]);
+            assert_eq!(out.frames[1].positions[1], [0.0, 0.763239, -0.477047]);
+            assert_eq!((out.meta.charge, out.meta.multiplicity), (0, 1));
+            assert!(out.meta.normal_termination);
+        }
+        // reads standard orientation only logs
+        {
+            let text = OPT_LOG
+                .replace("Input orientation:", "Standard orientation:")
+                .replace("Normal termination", "Error termination via Lnk1e");
+            let out = read_output(&text)?;
+            // Every table is now a standard orientation table.
+            assert_eq!(out.frames.len(), 3);
+            assert_eq!(
+                out.energies_hartree,
+                [None, Some(-76.4089533701), Some(-76.40897)]
+            );
+            assert!(!out.meta.normal_termination);
+        }
+        // log keeps geometry energy and state of each job
+        {
+            let start = OPT_LOG.find("Standard orientation:").unwrap();
+            let end = OPT_LOG[start..].find("SCF Done:").unwrap() + start;
+            let standard = OPT_LOG[start..end].trim_end();
+            let text = format!(
+                "{OPT_LOG}Link1:  Proceeding to internal job step number  2.\n  Charge = -1 Multiplicity = 2\n{standard}\nSCF Done: E(UHF) = -7.7D1 A.U.\nError termination via Lnk1e\n"
+            );
+            let out = read_output(&text)?;
+            assert_eq!(out.frames.len(), 3);
+            assert_eq!(out.energies_hartree[2], Some(-77.0));
+            let states: Vec<_> = out
+                .frame_states
+                .iter()
+                .map(|state| (state.charge, state.multiplicity))
+                .collect();
+            assert_eq!(states, [(0, 1), (0, 1), (-1, 2)]);
+            assert_eq!((out.meta.charge, out.meta.multiplicity), (-1, 2));
+            assert!(!out.meta.normal_termination);
 
-    #[test]
-    fn reads_standard_orientation_only_logs() -> Result<()> {
-        let text = OPT_LOG
-            .replace("Input orientation:", "Standard orientation:")
-            .replace("Normal termination", "Error termination via Lnk1e");
-        let out = read_output(&text)?;
-        // Every table is now a standard orientation table.
-        assert_eq!(out.frames.len(), 3);
-        assert_eq!(
-            out.energies_hartree,
-            [None, Some(-76.4089533701), Some(-76.40897)]
-        );
-        assert!(!out.meta.normal_termination);
-        Ok(())
-    }
-
-    #[test]
-    fn log_keeps_geometry_energy_and_state_of_each_job() -> Result<()> {
-        let start = OPT_LOG.find("Standard orientation:").unwrap();
-        let end = OPT_LOG[start..].find("SCF Done:").unwrap() + start;
-        let standard = OPT_LOG[start..end].trim_end();
-        let text = format!(
-            "{OPT_LOG}Link1:  Proceeding to internal job step number  2.\n  Charge = -1 Multiplicity = 2\n{standard}\nSCF Done: E(UHF) = -7.7D1 A.U.\nError termination via Lnk1e\n"
-        );
-        let out = read_output(&text)?;
-        assert_eq!(out.frames.len(), 3);
-        assert_eq!(out.energies_hartree[2], Some(-77.0));
-        let states: Vec<_> = out
-            .frame_states
-            .iter()
-            .map(|state| (state.charge, state.multiplicity))
-            .collect();
-        assert_eq!(states, [(0, 1), (0, 1), (-1, 2)]);
-        assert_eq!((out.meta.charge, out.meta.multiplicity), (-1, 2));
-        assert!(!out.meta.normal_termination);
-
-        let truncated = format!(
-            "{OPT_LOG}Initial command:\n Charge = 0 Multiplicity = 1\nStandard orientation:\n------\n"
-        );
-        let out = read_output(&truncated)?;
-        assert_eq!(out.frames.len(), 2);
-        assert!(!out.meta.normal_termination);
+            let truncated = format!(
+                "{OPT_LOG}Initial command:\n Charge = 0 Multiplicity = 1\nStandard orientation:\n------\n"
+            );
+            let out = read_output(&truncated)?;
+            assert_eq!(out.frames.len(), 2);
+            assert!(!out.meta.normal_termination);
+        }
         Ok(())
     }
 }

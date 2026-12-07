@@ -256,6 +256,15 @@ impl Electrostatics {
             for i in 0..n {
                 for j in i + 1..n {
                     let pair = self.pair_geometry_with_translation(structure, i, j, [0.0; 3])?;
+                    let damp = [
+                        (pair.damping.f3, params.k3, params.k3s),
+                        (pair.damping.f5, params.k5, params.k5s),
+                        (pair.damping.f7, params.k7, params.k7s),
+                        (pair.damping.f9, params.k9, params.k9s),
+                    ]
+                    .map(|(v, k, ks)| {
+                        damping_curvature(v, k, ks, pair.distance, pair.reference_distance)
+                    });
                     if let Some(w) = raman.as_deref_mut() {
                         let moments = std::array::from_fn(|k| sources[[i,j][k/10]][k%10]);
                         let tangents = w.states.each_ref().map(|field| {
@@ -268,12 +277,11 @@ impl Electrostatics {
                             values
                         });
                         let [x,y,z] = pair.vec;
-                        let mut geometry = [[0.0;5];6];
-                        tb_gxtb_scalar::multipole::gxtb_raman_aes(&moments,
+                        let geometry = tb_gxtb_scalar::raman::aes(&moments,
                             &[x,y,z,sources[i][10],sources[j][10]],
-                            &[params.k3,params.k5,params.k7,params.k9,params.k3s,params.k5s,params.k7s,params.k9s,
-                                pair.reference_distance,weights[0],weights[1],weights[2],weights[3],weights[4]],
-                            &tangents,&mut [[0.0;20];6],&mut geometry);
+                            &[damp[0][0],damp[1][0],damp[2][0],damp[3][0],damp[0][1],damp[1][1],damp[2][1],damp[3][1],
+                                weights[0],weights[1],weights[2],weights[3],weights[4]],
+                            &tangents);
                         for (lane,v) in geometry.into_iter().enumerate() {
                             for a in 0..3 {
                                 w.cartesian[[3*i+a,lane]] -= v[a];
@@ -284,15 +292,6 @@ impl Electrostatics {
                             scales[[j,lane]] += v[4];
                         }
                     }
-                    let damp = [
-                        (pair.damping.f3, params.k3, params.k3s),
-                        (pair.damping.f5, params.k5, params.k5s),
-                        (pair.damping.f7, params.k7, params.k7s),
-                        (pair.damping.f9, params.k9, params.k9s),
-                    ]
-                    .map(|(v, k, ks)| {
-                        damping_curvature(v, k, ks, pair.distance, pair.reference_distance)
-                    });
                     add_pair(i, j, &|x, y, moments| {
                         let vector = std::array::from_fn(|a| HyperDual {
                             value: pair.vec[a],

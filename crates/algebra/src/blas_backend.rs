@@ -1874,87 +1874,10 @@ fn faer_sgemm_raw(
     }
 }
 
-#[cfg(test)]
-fn portable_strided_dgemm(
-    alpha: Real,
-    a: ArrayView2<'_, Real>,
-    b: ArrayView2<'_, Real>,
-    beta: Real,
-    mut c: ArrayViewMut2<'_, Real>,
-) -> bool {
-    // Keep tiny products on ndarray's scalar fallback. Larger general-stride
-    // products go directly to the same pure-Rust blocked kernel nalgebra uses,
-    // without constructing a broad slice or storage view across ndarray holes.
-    if a.nrows() <= 5 || a.ncols() <= 5 || b.ncols() <= 5 {
-        return false;
-    }
-    let [a_row_stride, a_col_stride] = *a.strides() else {
-        unreachable!("rank-two ndarray view has two strides")
-    };
-    let [b_row_stride, b_col_stride] = *b.strides() else {
-        unreachable!("rank-two ndarray view has two strides")
-    };
-    let [c_row_stride, c_col_stride] = *c.strides() else {
-        unreachable!("rank-two ndarray view has two strides")
-    };
-    if [
-        a_row_stride,
-        a_col_stride,
-        b_row_stride,
-        b_col_stride,
-        c_row_stride,
-        c_col_stride,
-    ]
-    .iter()
-    .any(|stride| *stride < 0)
-    {
-        return false;
-    }
-
-    let Some(_) = injective_positive_stride_span(
-        c.nrows(),
-        c.ncols(),
-        c_row_stride as usize,
-        c_col_stride as usize,
-    ) else {
-        return false;
-    };
-    if c_col_stride != 1 && c_row_stride != 1 {
-        return false;
-    }
-    // SAFETY: ndarray validates every logical input address. ArrayViewMut
-    // guarantees distinct logical output elements, and the explicit
-    // injectivity check above defends that requirement at this unsafe call.
-    // matrixmultiply does not retain any pointer and accesses only addresses
-    // described by the supplied shapes and strides.
-    unsafe {
-        matrixmultiply::dgemm(
-            a.nrows(),
-            a.ncols(),
-            b.ncols(),
-            alpha,
-            a.as_ptr(),
-            a_row_stride,
-            a_col_stride,
-            b.as_ptr(),
-            b_row_stride,
-            b_col_stride,
-            beta,
-            c.as_mut_ptr(),
-            c_row_stride,
-            c_col_stride,
-        );
-    }
-    true
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_os = "macos",
-        not(feature = "portable-math"),
-        not(feature = "system-openblas")
-    )
+#[cfg(all(
+    target_os = "macos",
+    not(feature = "portable-math"),
+    not(feature = "system-openblas")
 ))]
 fn portable_strided_sgemm(
     alpha: f32,
@@ -2024,13 +1947,10 @@ fn portable_strided_sgemm(
     true
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_os = "macos",
-        not(feature = "portable-math"),
-        not(feature = "system-openblas")
-    )
+#[cfg(all(
+    target_os = "macos",
+    not(feature = "portable-math"),
+    not(feature = "system-openblas")
 ))]
 fn injective_positive_stride_span(
     nrows: usize,
@@ -2056,13 +1976,10 @@ fn injective_positive_stride_span(
         .checked_add(1)
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_os = "macos",
-        not(feature = "portable-math"),
-        not(feature = "system-openblas")
-    )
+#[cfg(all(
+    target_os = "macos",
+    not(feature = "portable-math"),
+    not(feature = "system-openblas")
 ))]
 fn gcd(mut lhs: usize, mut rhs: usize) -> usize {
     while rhs != 0 {
@@ -2074,7 +1991,6 @@ fn gcd(mut lhs: usize, mut rhs: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::{s, ArrayView2, ShapeBuilder};
 
     #[test]
     fn portable_simd_exponential_matches_scalar_reference() {
@@ -2158,214 +2074,6 @@ mod tests {
         eprintln!(
             "portable f64 exp max relative error {max_f64_relative_error:e}, max ULP error {max_f64_ulp_error}"
         );
-    }
-
-    #[test]
-    fn portable_simd_f32_exponential_is_invariant_to_streaming_partitions() {
-        let mut input: Vec<f32> = (0..79)
-            .map(|index| (index as f32 * 0.371 - 13.0).sin() * 24.0)
-            .collect();
-        input[7] = -100.0;
-        input[8] = 100.0;
-        input[22] = f32::INFINITY;
-        let mut dense = vec![0.0; input.len()];
-        let mut streamed = vec![0.0; input.len()];
-        portable_simd_exp_f32(&input, &mut dense);
-
-        for (start, end) in [(0, 1), (1, 8), (8, 21), (21, 38), (38, 79)] {
-            portable_simd_exp_f32(&input[start..end], &mut streamed[start..end]);
-        }
-
-        for (index, (&dense, &streamed)) in dense.iter().zip(&streamed).enumerate() {
-            assert_eq!(
-                dense.to_bits(),
-                streamed.to_bits(),
-                "stream partition changed exp output at index {index}"
-            );
-        }
-    }
-
-    #[cfg(feature = "portable-math")]
-    #[test]
-    fn faer_sgemm_is_invariant_to_streaming_row_partitions() {
-        let rows = 1_288;
-        let split = 644;
-        let inner = 256;
-        let cols = 256;
-        let a = Array2::from_shape_fn((rows, inner), |(row, col)| {
-            ((row * 17 + col * 29 + 3) as f32 * 0.013_7).sin() * 0.125
-        });
-        let b = Array2::from_shape_fn((inner, cols), |(row, col)| {
-            ((row * 31 + col * 11 + 7) as f32 * 0.009_1).cos() * 0.125
-        });
-        let mut dense = Array2::<f32>::zeros((rows, cols));
-        let mut streamed = Array2::<f32>::zeros((rows, cols));
-
-        sgemm(1.0, a.view(), b.view(), 0.0, dense.view_mut()).unwrap();
-        sgemm(
-            1.0,
-            a.slice(s![..split, ..]),
-            b.view(),
-            0.0,
-            streamed.slice_mut(s![..split, ..]),
-        )
-        .unwrap();
-        sgemm(
-            1.0,
-            a.slice(s![split.., ..]),
-            b.view(),
-            0.0,
-            streamed.slice_mut(s![split.., ..]),
-        )
-        .unwrap();
-
-        let max_error = dense
-            .iter()
-            .zip(&streamed)
-            .map(|(dense, streamed)| (dense - streamed).abs())
-            .fold(0.0_f32, f32::max);
-        assert_eq!(
-            max_error, 0.0,
-            "row partition changed GEMM by {max_error:e}"
-        );
-    }
-
-    #[cfg(feature = "portable-math")]
-    #[test]
-    fn faer_sgemm_small_rows_are_invariant_to_streaming_partitions() {
-        for (rows, inner, cols) in [(2, 16, 16), (6, 16, 16), (10, 16, 16), (14, 16, 16)] {
-            let split = rows / 2;
-            let a = Array2::from_shape_fn((rows, inner), |(row, col)| {
-                ((row * 17 + col * 29 + 3) as f32 * 0.013_7).sin() * 0.125
-            });
-            let b = Array2::from_shape_fn((inner, cols), |(row, col)| {
-                ((row * 31 + col * 11 + 7) as f32 * 0.009_1).cos() * 0.125
-            });
-            let mut dense = Array2::<f32>::zeros((rows, cols));
-            let mut streamed = Array2::<f32>::zeros((rows, cols));
-
-            sgemm(1.0, a.view(), b.view(), 0.0, dense.view_mut()).unwrap();
-            sgemm(
-                1.0,
-                a.slice(s![..split, ..]),
-                b.view(),
-                0.0,
-                streamed.slice_mut(s![..split, ..]),
-            )
-            .unwrap();
-            sgemm(
-                1.0,
-                a.slice(s![split.., ..]),
-                b.view(),
-                0.0,
-                streamed.slice_mut(s![split.., ..]),
-            )
-            .unwrap();
-
-            let max_error = dense
-                .iter()
-                .zip(&streamed)
-                .map(|(dense, streamed)| (dense - streamed).abs())
-                .fold(0.0_f32, f32::max);
-            assert_eq!(
-                max_error, 0.0,
-                "{rows}x{inner}x{cols} row partition changed GEMM by {max_error:e}"
-            );
-        }
-    }
-
-    #[test]
-    fn portable_dgemm_accepts_holey_interleaved_views_without_spanning_holes() {
-        let mut backing = Array2::from_shape_fn((12, 6), |(row, col)| (row * 10 + col + 1) as Real);
-        let identity = Array2::<Real>::eye(6);
-        let (a, mut c) = backing.multi_slice_mut((s![..;2, ..], s![1..;2, ..]));
-        let expected = a.to_owned();
-
-        assert!(portable_strided_dgemm(
-            2.0,
-            a.view(),
-            identity.view(),
-            0.0,
-            c.view_mut(),
-        ));
-
-        assert_eq!(c, expected.mapv(|value| 2.0 * value));
-        assert_eq!(a, expected);
-    }
-
-    #[test]
-    fn portable_sgemm_accepts_holey_interleaved_views_without_spanning_holes() {
-        let mut backing = Array2::from_shape_fn((12, 6), |(row, col)| (row * 10 + col + 1) as f32);
-        let identity = Array2::<f32>::eye(6);
-        let (a, mut c) = backing.multi_slice_mut((s![..;2, ..], s![1..;2, ..]));
-        let expected = a.to_owned();
-
-        assert!(portable_strided_sgemm(
-            2.0,
-            a.view(),
-            identity.view(),
-            0.0,
-            c.view_mut(),
-        ));
-
-        assert_eq!(c, expected.mapv(|value| 2.0 * value));
-        assert_eq!(a, expected);
-    }
-
-    #[test]
-    fn portable_dgemm_accepts_overlapping_and_broadcast_inputs() {
-        let overlapping_data = (0..11).map(|value| value as Real).collect::<Vec<_>>();
-        let overlapping =
-            ArrayView2::from_shape((6, 6).strides((1, 1)), &overlapping_data).unwrap();
-        let broadcast_source = Array2::<Real>::ones((1, 6));
-        let broadcast = broadcast_source.broadcast((6, 6)).unwrap();
-        let identity = Array2::<Real>::eye(6);
-        let mut output = Array2::<Real>::zeros((6, 6));
-
-        assert!(portable_strided_dgemm(
-            1.0,
-            overlapping,
-            identity.view(),
-            0.0,
-            output.view_mut(),
-        ));
-        assert_eq!(output, overlapping);
-        assert!(portable_strided_dgemm(
-            1.0,
-            broadcast,
-            identity.view(),
-            0.0,
-            output.view_mut(),
-        ));
-        assert_eq!(output, broadcast);
-    }
-
-    #[test]
-    fn portable_sgemm_accepts_overlapping_and_broadcast_inputs() {
-        let overlapping_data = (0..11).map(|value| value as f32).collect::<Vec<_>>();
-        let overlapping =
-            ArrayView2::from_shape((6, 6).strides((1, 1)), &overlapping_data).unwrap();
-        let broadcast_source = Array2::<f32>::ones((1, 6));
-        let broadcast = broadcast_source.broadcast((6, 6)).unwrap();
-        let identity = Array2::<f32>::eye(6);
-        let mut output = Array2::<f32>::zeros((6, 6));
-
-        assert!(portable_strided_sgemm(
-            1.0,
-            overlapping,
-            identity.view(),
-            0.0,
-            output.view_mut(),
-        ));
-        assert_eq!(output, overlapping);
-        assert!(portable_strided_sgemm(
-            1.0,
-            broadcast,
-            identity.view(),
-            0.0,
-            output.view_mut(),
-        ));
-        assert_eq!(output, broadcast);
     }
 }
 

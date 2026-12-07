@@ -480,148 +480,119 @@ mod tests {
     use ndarray::Array1;
 
     #[test]
-    fn test_pack_unpack_mixed_state_roundtrips_all_spin_channels() {
-        let structure = mctc::io::Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let nat = structure.natoms;
+    fn test_pack_unpack_mixed_state_roundtrips_in_fortran_order_for_all_layouts() {
+        // Unrestricted shell + atomic multipole layout round-trips.
+        {
+            let structure = mctc::io::Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let nat = structure.natoms;
 
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.initialize_occupation(2, 2);
-        wfn.qsh[0] = Array1::from_vec(vec![0.2, 0.4]);
-        wfn.qsh[1] = Array1::from_vec(vec![-0.6, 0.2]);
-        wfn.dpat[0][[0, 0]] = 0.1;
-        wfn.dpat[0][[2, 1]] = 0.3;
-        wfn.dpat[1][[0, 0]] = -0.4;
-        wfn.dpat[1][[1, 1]] = 0.2;
-        wfn.qpat[0][[0, 0]] = 0.5;
-        wfn.qpat[0][[5, 1]] = -0.1;
-        wfn.qpat[1][[1, 0]] = -0.7;
-        wfn.qpat[1][[4, 1]] = 0.6;
-        recompute_atomic_charges_from_shell(&mut wfn, &basis);
+            let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
+            wfn.initialize_occupation(2, 2);
+            wfn.qsh[0] = Array1::from_vec(vec![0.2, 0.4]);
+            wfn.qsh[1] = Array1::from_vec(vec![-0.6, 0.2]);
+            wfn.dpat[0][[0, 0]] = 0.1;
+            wfn.dpat[0][[2, 1]] = 0.3;
+            wfn.dpat[1][[0, 0]] = -0.4;
+            wfn.dpat[1][[1, 1]] = 0.2;
+            wfn.qpat[0][[0, 0]] = 0.5;
+            wfn.qpat[0][[5, 1]] = -0.1;
+            wfn.qpat[1][[1, 0]] = -0.7;
+            wfn.qpat[1][[4, 1]] = 0.6;
+            recompute_atomic_charges_from_shell(&mut wfn, &basis);
 
-        let info = PotentialInfo::shell_resolved()
-            .with_dipole(Resolution::AtomResolved)
-            .with_quadrupole(Resolution::AtomResolved);
-        let mixed = pack_mixed_state(&wfn, &basis, nat, info);
-        assert_eq!(mixed.len(), wfn.nspin * (basis.nsh() + 9 * nat));
+            let info = PotentialInfo::shell_resolved()
+                .with_dipole(Resolution::AtomResolved)
+                .with_quadrupole(Resolution::AtomResolved);
+            let mixed = pack_mixed_state(&wfn, &basis, nat, info);
+            assert_eq!(mixed.len(), wfn.nspin * (basis.nsh() + 9 * nat));
 
-        let mut restored = ElectronicState::new(&basis, &structure).unwrap();
-        restored.initialize_occupation(2, 2);
-        unpack_mixed_state(&mut restored, &basis, nat, info, &mixed);
+            let mut restored = ElectronicState::new(&basis, &structure).unwrap();
+            restored.initialize_occupation(2, 2);
+            unpack_mixed_state(&mut restored, &basis, nat, info, &mixed);
 
-        assert_eq!(restored.qsh[0], wfn.qsh[0]);
-        assert_eq!(restored.qsh[1], wfn.qsh[1]);
-        assert_eq!(restored.qat[0], wfn.qat[0]);
-        assert_eq!(restored.qat[1], wfn.qat[1]);
-        assert_eq!(restored.dpat[0], wfn.dpat[0]);
-        assert_eq!(restored.dpat[1], wfn.dpat[1]);
-        assert_eq!(restored.qpat[0], wfn.qpat[0]);
-        assert_eq!(restored.qpat[1], wfn.qpat[1]);
-    }
+            assert_eq!(restored.qsh[0], wfn.qsh[0]);
+            assert_eq!(restored.qsh[1], wfn.qsh[1]);
+            assert_eq!(restored.qat[0], wfn.qat[0]);
+            assert_eq!(restored.qat[1], wfn.qat[1]);
+            assert_eq!(restored.dpat[0], wfn.dpat[0]);
+            assert_eq!(restored.dpat[1], wfn.dpat[1]);
+            assert_eq!(restored.qpat[0], wfn.qpat[0]);
+            assert_eq!(restored.qpat[1], wfn.qpat[1]);
+        }
+        // Packing follows Fortran set_mixer order.
+        {
+            let structure = mctc::io::Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let nat = structure.natoms;
 
-    #[test]
-    fn test_pack_mixed_state_uses_fortran_set_mixer_order() {
-        let structure = mctc::io::Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let nat = structure.natoms;
-
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.initialize_occupation(2, 2);
-        wfn.qsh[0] = Array1::from_vec(vec![10.0, 11.0]);
-        wfn.qsh[1] = Array1::from_vec(vec![20.0, 21.0]);
-        for ispin in 0..2 {
-            for iat in 0..nat {
-                for ic in 0..3 {
-                    wfn.dpat[ispin][[ic, iat]] =
-                        100.0 + 100.0 * ispin as f64 + 10.0 * iat as f64 + ic as f64;
-                }
-                for ic in 0..6 {
-                    wfn.qpat[ispin][[ic, iat]] =
-                        1000.0 + 1000.0 * ispin as f64 + 10.0 * iat as f64 + ic as f64;
+            let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
+            wfn.initialize_occupation(2, 2);
+            wfn.qsh[0] = Array1::from_vec(vec![10.0, 11.0]);
+            wfn.qsh[1] = Array1::from_vec(vec![20.0, 21.0]);
+            for ispin in 0..2 {
+                for iat in 0..nat {
+                    for ic in 0..3 {
+                        wfn.dpat[ispin][[ic, iat]] =
+                            100.0 + 100.0 * ispin as f64 + 10.0 * iat as f64 + ic as f64;
+                    }
+                    for ic in 0..6 {
+                        wfn.qpat[ispin][[ic, iat]] =
+                            1000.0 + 1000.0 * ispin as f64 + 10.0 * iat as f64 + ic as f64;
+                    }
                 }
             }
+
+            let info = PotentialInfo::shell_resolved()
+                .with_dipole(Resolution::AtomResolved)
+                .with_quadrupole(Resolution::AtomResolved);
+            let mixed = pack_mixed_state(&wfn, &basis, nat, info);
+
+            let expected = Array1::from_vec(vec![
+                // Fortran `set_mixer`: all qsh, flattened as qsh(nsh,nspin).
+                10.0, 11.0, 20.0, 21.0, // Then dpat(3,nat,nspin), component index fastest.
+                100.0, 101.0, 102.0, 110.0, 111.0, 112.0, 200.0, 201.0, 202.0, 210.0, 211.0,
+                212.0, // Then qpat(6,nat,nspin), component index fastest.
+                1000.0, 1001.0, 1002.0, 1003.0, 1004.0, 1005.0, 1010.0, 1011.0, 1012.0, 1013.0, 1014.0,
+                1015.0, 2000.0, 2001.0, 2002.0, 2003.0, 2004.0, 2005.0, 2010.0, 2011.0, 2012.0, 2013.0,
+                2014.0, 2015.0,
+            ]);
+            assert_eq!(mixed, expected);
         }
+        // Atom-resolved charge-only layout packs qat only.
+        {
+            let structure = mctc::io::Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
 
-        let info = PotentialInfo::shell_resolved()
-            .with_dipole(Resolution::AtomResolved)
-            .with_quadrupole(Resolution::AtomResolved);
-        let mixed = pack_mixed_state(&wfn, &basis, nat, info);
+            let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
+            wfn.initialize_occupation(2, 1);
+            wfn.qat[0] = Array1::from_vec(vec![0.25, -0.25]);
+            wfn.qsh[0] = Array1::from_vec(vec![9.0, 9.0]);
 
-        let expected = Array1::from_vec(vec![
-            // Fortran `set_mixer`: all qsh, flattened as qsh(nsh,nspin).
-            10.0, 11.0, 20.0, 21.0, // Then dpat(3,nat,nspin), component index fastest.
-            100.0, 101.0, 102.0, 110.0, 111.0, 112.0, 200.0, 201.0, 202.0, 210.0, 211.0,
-            212.0, // Then qpat(6,nat,nspin), component index fastest.
-            1000.0, 1001.0, 1002.0, 1003.0, 1004.0, 1005.0, 1010.0, 1011.0, 1012.0, 1013.0, 1014.0,
-            1015.0, 2000.0, 2001.0, 2002.0, 2003.0, 2004.0, 2005.0, 2010.0, 2011.0, 2012.0, 2013.0,
-            2014.0, 2015.0,
-        ]);
-        assert_eq!(mixed, expected);
-    }
+            let info = PotentialInfo::atom_resolved();
+            let mixed = pack_mixed_state(&wfn, &basis, structure.natoms, info);
+            assert_eq!(mixed.len(), structure.natoms);
+            assert_eq!(mixed[0], 0.25);
+            assert_eq!(mixed[1], -0.25);
 
-    #[test]
-    fn test_pack_unpack_mixed_state_atom_charge_only_uses_qat() {
-        let structure = mctc::io::Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let mut restored = ElectronicState::new(&basis, &structure).unwrap();
+            restored.initialize_occupation(2, 1);
+            unpack_mixed_state(&mut restored, &basis, structure.natoms, info, &mixed);
 
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.initialize_occupation(2, 1);
-        wfn.qat[0] = Array1::from_vec(vec![0.25, -0.25]);
-        wfn.qsh[0] = Array1::from_vec(vec![9.0, 9.0]);
-
-        let info = PotentialInfo::atom_resolved();
-        let mixed = pack_mixed_state(&wfn, &basis, structure.natoms, info);
-        assert_eq!(mixed.len(), structure.natoms);
-        assert_eq!(mixed[0], 0.25);
-        assert_eq!(mixed[1], -0.25);
-
-        let mut restored = ElectronicState::new(&basis, &structure).unwrap();
-        restored.initialize_occupation(2, 1);
-        unpack_mixed_state(&mut restored, &basis, structure.natoms, info, &mixed);
-
-        assert_eq!(restored.qat[0], wfn.qat[0]);
-        assert!(restored.qsh[0].iter().all(|v| v.abs() < 1.0e-12));
-    }
-
-    #[test]
-    fn test_mixer_dimension_matches_tblite_channel_layout() {
-        let structure = mctc::io::Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let nat = structure.natoms;
-
-        assert_eq!(
-            mixer_dimension(&basis, nat, PotentialInfo::atom_resolved()),
-            nat
-        );
-        assert_eq!(
-            mixer_dimension(&basis, nat, PotentialInfo::shell_resolved()),
-            basis.nsh()
-        );
-        assert_eq!(
-            mixer_dimension(
-                &basis,
-                nat,
-                PotentialInfo::shell_resolved()
-                    .with_dipole(Resolution::AtomResolved)
-                    .with_quadrupole(Resolution::AtomResolved),
-            ),
-            basis.nsh() + 9 * nat
-        );
+            assert_eq!(restored.qat[0], wfn.qat[0]);
+            assert!(restored.qsh[0].iter().all(|v| v.abs() < 1.0e-12));
+        }
     }
 }

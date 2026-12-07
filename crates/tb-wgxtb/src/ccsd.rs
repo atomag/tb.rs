@@ -2353,7 +2353,7 @@ impl Rccsd {
 
     /// Solve the RCCSD equations starting from an optional amplitude guess.
     pub fn kernel_with_guess(&self, guess: Option<RccsdAmplitudes>) -> Result<RccsdResult> {
-        #[cfg(any(test, feature = "test-instrumentation"))]
+        #[cfg(test)]
         super::execution_audit::record(1);
         let (e_mp2, mut amps) = match guess {
             Some(g) => (self.energy(&g), g),
@@ -2547,7 +2547,7 @@ pub fn d2_diagnostic(t2: &Array4<Real>, nocc: usize, nvir: usize) -> Real {
 /// Evaluate the Restricted `CCSD(T)` perturbative triples energy correction in Hartree
 /// (`pyscf/cc/ccsd_t.py::kernel`).
 pub fn ccsd_t(eris: &RccsdEris, amps: &RccsdAmplitudes) -> Result<Real> {
-    #[cfg(any(test, feature = "test-instrumentation"))]
+    #[cfg(test)]
     super::execution_audit::record(2);
     let t1 = &amps.t1;
     let t2 = &amps.t2;

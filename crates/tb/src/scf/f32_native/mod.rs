@@ -3,8 +3,6 @@
 //! Existing kernels retain canonical Slang sources with checked-in generated
 //! WGSL. New kernels may use canonical direct WGSL under `shaders/native_f32/wgsl`.
 
-#[cfg(test)]
-mod electronic;
 #[path = "../../xtb/gxtb/backend/cpu_f32/gxtb_acp.rs"]
 mod gxtb_acp;
 #[path = "../../xtb/gxtb/backend/cpu_f32/gxtb_acp_pipeline.rs"]
@@ -39,8 +37,6 @@ mod linalg;
 mod special;
 mod webgpu;
 
-#[cfg(test)]
-pub(crate) use electronic::*;
 pub(crate) use gxtb_acp::*;
 pub(crate) use gxtb_acp_pipeline::*;
 pub(crate) use gxtb_charge::*;

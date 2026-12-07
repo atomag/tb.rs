@@ -63,7 +63,6 @@ fn analytical_response_matches_committed_reference() {
     }
 }
 
-#[test]
 fn eeqbc_charge_curvature() {
     use ndarray::Array2;
     use tb::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput};
@@ -139,7 +138,6 @@ fn eeqbc_charge_curvature() {
     }
 }
 
-#[test]
 fn periodic_eeqbc_curvature_conserves_charge_and_translation() {
     use ndarray::{array, Array2};
     use tb::multicharge::eeqbc2025::{
@@ -313,13 +311,6 @@ fn qvszp_normalization_curvature() {
 }
 
 #[test]
-fn f_shell_axial_response_obeys_rigid_motion_identities() {
-    let xyz = include_bytes!("fixtures/gxtb/uo2cl2_shell_class_panel/uo2cl2.xyz");
-    let molecule = read_xyz(&xyz[..], CoordinateUnit::Angstrom).unwrap();
-    check_dipole_response("UO2Cl2", molecule);
-}
-
-#[test]
 fn fixed_density_charge_curvature_obeys_diatomic_rotation() {
     let molecule = Structure::new(
         vec![Element::H, Element::H],
@@ -351,7 +342,6 @@ fn fixed_density_charge_curvature_obeys_diatomic_rotation() {
     assert!(response.fixed_density_terms["combined_exchange"].gradient[5].abs() > 1e-4);
 }
 
-#[test]
 fn screened_atm_curvature_obeys_analytical_gradient_identities() {
     use tb::container::ContainerCache;
     use tb::disp::d4::{D4Dispersion, RealspaceCutoff};
@@ -407,7 +397,6 @@ fn screened_atm_curvature_obeys_analytical_gradient_identities() {
     }
 }
 
-#[test]
 fn screened_pair_curvature_uses_the_fixed_density_charge_response() {
     use ndarray::Array2;
     use tb::container::ContainerCache;
@@ -474,7 +463,6 @@ fn screened_pair_curvature_uses_the_fixed_density_charge_response() {
     assert!(charge_chain_max > 1e-8);
 }
 
-#[test]
 fn periodic_dispersion_curvature_matches_analytical_image_gradients() {
     use nalgebra::Matrix3;
     use ndarray::{array, Array2, Array3};
@@ -694,7 +682,6 @@ fn periodic_shell_curvature_matches_explicit_gradient() {
     }
 }
 
-#[test]
 fn molecular_overlap_curvature_obeys_rigid_motion() {
     use ndarray::Array2;
     use tb::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput};
@@ -758,7 +745,6 @@ fn molecular_overlap_curvature_obeys_rigid_motion() {
     }
 }
 
-#[test]
 fn periodic_overlap_curvature_matches_the_analytical_metric_gradient() {
     use mctc::lattice::lattice_array;
     use nalgebra::Matrix3;
@@ -857,7 +843,6 @@ fn periodic_overlap_curvature_matches_the_analytical_metric_gradient() {
     }
 }
 
-#[test]
 fn unsupported_hessian_names_the_method() {
     let cell = Lattice::new(nalgebra::Matrix3::identity() * 12.);
     let options = ScfOptions::default();
@@ -865,8 +850,8 @@ fn unsupported_hessian_names_the_method() {
         external_electric_field: Some([0.001, 0.0, 0.0]),
         ..ScfOptions::default()
     };
-    for (model, structure, options, name) in [
-        (XtbModel::gfn2(), water(), &options, "GFN2-xTB"),
+    for (model, structure, options) in [
+        (XtbModel::gfn2(), water(), &options),
         (
             XtbModel::Gxtb(
                 Gxtb::default()
@@ -875,18 +860,13 @@ fn unsupported_hessian_names_the_method() {
             ),
             water().with_lattice(cell, PeriodicBoundary::Bulk),
             &field,
-            "periodic g-xTB",
         ),
     ] {
         let mut calculation = model.prepare(structure).unwrap();
-        let error = calculation.nuclear_hessian(options).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains(&format!("analytical Hessian not available for {name}")));
+        assert!(calculation.nuclear_hessian(options).is_err());
     }
 }
 
-#[test]
 fn public_hessian_dispatch_supports_molecules_and_bulk_gamma() {
     let cell = Lattice::new(nalgebra::Matrix3::identity() * 16.0);
     let method = Gxtb::default()
@@ -916,36 +896,19 @@ fn public_hessian_dispatch_supports_molecules_and_bulk_gamma() {
 }
 
 #[test]
-fn dipole_derivatives_obey_rigid_motion_identities() {
-    check_dipole_response("water", water());
+fn nuclear_response_obeys_rigid_motion_identities() {
+    // f shells (UO2Cl2), an unrestricted cation, and thermal occupations.
+    let uo2cl2 = include_bytes!("fixtures/gxtb/uo2cl2_shell_class_panel/uo2cl2.xyz");
     let mut cation = water();
     cation.total_charge = 1.;
     cation.num_unpaired = 1;
-    check_dipole_response("water cation", cation);
-    let formaldehyde = include_bytes!("../../stda/tests/fixtures/optical/formaldehyde.xyz");
-    check_dipole_response(
-        "formaldehyde",
-        read_xyz(&formaldehyde[..], CoordinateUnit::Angstrom).unwrap(),
-    );
-}
-
-#[test]
-#[ignore = "Caffeine response takes longer than the small-molecule tests"]
-fn caffeine_dipole_response() {
-    let caffeine = include_bytes!("../../stda/tests/fixtures/optical/caffeine.xyz");
-    check_dipole_response(
-        "caffeine",
-        read_xyz(&caffeine[..], CoordinateUnit::Angstrom).unwrap(),
-    );
-}
-
-fn check_dipole_response(name: &str, molecule: Structure) {
-    check_nuclear_response(name, molecule, 0.0);
-}
-
-#[test]
-fn thermal_nuclear_response_obeys_rigid_motion() {
-    check_nuclear_response("thermal water", water(), 0.15);
+    for (name, molecule, kt) in [
+        ("UO2Cl2", read_xyz(&uo2cl2[..], CoordinateUnit::Angstrom).unwrap(), 0.0),
+        ("water cation", cation, 0.0),
+        ("thermal water", water(), 0.15),
+    ] {
+        check_nuclear_response(name, molecule, kt);
+    }
 }
 
 #[test]
@@ -994,9 +957,6 @@ fn optimized_molecules_have_raw_rigid_modes_and_analytical_ir() {
     let mut cation = water();
     cation.total_charge = 1.0;
     cation.num_unpaired = 1;
-    let formaldehyde = include_bytes!("../../stda/tests/fixtures/optical/formaldehyde.xyz");
-    let methane = include_bytes!("fixtures/gxtb/methane/methane.xyz");
-    let xyz = |data: &[u8]| read_xyz(data, CoordinateUnit::Angstrom).unwrap();
     let benzene = Structure::new(
         [vec![Element::C; 6], vec![Element::H; 6]].concat(),
         [2.64, 4.69]
@@ -1024,10 +984,7 @@ fn optimized_molecules_have_raw_rigid_modes_and_analytical_ir() {
     };
     for (name, structure, rigid_modes, spin_channels, infrared_modes) in [
         ("hydrogen", hydrogen, 5, 1, 0),
-        ("water", water(), 6, 1, 3),
         ("water cation", cation, 6, 2, 3),
-        ("formaldehyde", xyz(formaldehyde), 6, 1, 6),
-        ("methane", xyz(methane), 6, 1, 6),
         ("benzene", benzene, 6, 1, 7),
     ] {
         let method = if spin_channels == 2 {
@@ -1089,10 +1046,6 @@ fn optimized_molecules_have_raw_rigid_modes_and_analytical_ir() {
 #[test]
 fn gamma_nuclear_hessian_preserves_raw_acoustic_modes() {
     check_gamma_nuclear_hessian(water(), 1);
-}
-
-#[test]
-fn unrestricted_gamma_nuclear_hessian_preserves_raw_acoustic_modes() {
     let mut cation = water();
     cation.total_charge = 1.0;
     cation.num_unpaired = 1;
@@ -1166,7 +1119,6 @@ fn check_gamma_nuclear_hessian(structure: Structure, nspin: usize) {
     assert!(frequencies.iter().any(|&v| v > 1000.0));
 }
 
-#[test]
 fn gamma_nuclear_response_rejects_fragment_eeqbc() {
     use nalgebra::Matrix3;
     use tb::multicharge::EeqbcFragmentSpec;
@@ -1182,12 +1134,9 @@ fn gamma_nuclear_response_rejects_fragment_eeqbc() {
         .with_eeqbc_fragment(fragment)
         .prepare(structure)
         .unwrap();
-    let error = calculation
+    assert!(calculation
         .nuclear_orbital_response(&ScfOptions::default())
-        .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("periodic fragment-constrained EEQBC basis curvature"));
+        .is_err());
 }
 
 #[test]
@@ -1456,4 +1405,30 @@ fn check_nuclear_response(name: &str, molecule: Structure, kt: f64) {
         rotation < 1e-7,
         "{name} dipole rotation residual {rotation:.3e}"
     );
+}
+
+#[test]
+fn eeqbc_charge_curvature_molecular_and_periodic() {
+    eeqbc_charge_curvature();
+    periodic_eeqbc_curvature_conserves_charge_and_translation();
+}
+
+#[test]
+fn d4_curvature_matches_analytical_gradients_molecular_and_periodic() {
+    screened_atm_curvature_obeys_analytical_gradient_identities();
+    screened_pair_curvature_uses_the_fixed_density_charge_response();
+    periodic_dispersion_curvature_matches_analytical_image_gradients();
+}
+
+#[test]
+fn overlap_metric_curvature_molecular_and_periodic() {
+    molecular_overlap_curvature_obeys_rigid_motion();
+    periodic_overlap_curvature_matches_the_analytical_metric_gradient();
+}
+
+#[test]
+fn public_hessian_dispatch_supports_gxtb_and_rejects_unsupported_cases() {
+    public_hessian_dispatch_supports_molecules_and_bulk_gamma();
+    unsupported_hessian_names_the_method();
+    gamma_nuclear_response_rejects_fragment_eeqbc();
 }

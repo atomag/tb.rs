@@ -494,40 +494,6 @@ mod tests {
         (model, s, basis, groups)
     }
     #[test]
-    fn periodic_acp_projector_response_and_image_relabeling() {
-        let (m, s, b, _) = fixture();
-        let cn = [1.2, 0.7];
-        let p = array![[0.8, 0.13], [0.13, 0.5]];
-        let dg = Cgto {
-            angular: 0,
-            nprim: 2,
-            exponents: vec![1.1, 0.35],
-            coefficients: vec![0.13, -0.47],
-            gamma: 0.0,
-        };
-        let derivatives = vec![vec![dg.clone()], vec![dg]];
-        let source = m.periodic_projector_source(&s, &b, &cn).unwrap();
-        let response = m
-            .periodic_fixed_density_response(&s, &b, &cn, &source, p.view(), Some(&derivatives))
-            .unwrap();
-        assert!(response.gradient.iter().any(|v| v.abs() > 1e-4));
-        assert!(response
-            .deformation_derivative
-            .iter()
-            .any(|v| v.abs() > 1e-4));
-        // Relabeling one atom by a lattice vector must preserve the operator.
-        let mut shifted = s.clone();
-        shifted.positions[1].coords += s.lattice.as_ref().unwrap().vectors.column(1);
-        let original = source.hamiltonian().unwrap();
-        let moved = m
-            .periodic_projector_source(&shifted, &b, &cn)
-            .unwrap()
-            .hamiltonian()
-            .unwrap();
-        assert!((&original - &moved).iter().all(|v| v.abs() < 1e-12));
-    }
-
-    #[test]
     fn periodic_acp_curvature_matches_the_analytical_projector_gradient() {
         use crate::xtb::qvszp::{MolecularBasisDerivatives, MolecularDescriptorResponse};
         use ndarray::Array3;

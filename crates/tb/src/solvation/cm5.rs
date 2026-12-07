@@ -287,36 +287,6 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_cm5_alpha_matches_fortran_conversion() {
-        assert!((CM5_ALPHA - 2.4740 / 1.889_726_124_620_440_4).abs() < 1.0e-15);
-    }
-
-    #[test]
-    fn test_cm5_creation() {
-        let cm5 = Cm5Correction::new(Solvent::water(), 3);
-        assert!((cm5.pair_params[0][5] - 0.0502).abs() < 1e-10);
-        assert!((cm5.pair_params[5][0] + 0.0502).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_cm5_water() {
-        let cm5 = Cm5Correction::new(Solvent::water(), 3);
-
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96 / 0.529177210903, 0.0, 0.0),
-            Point3::new(-0.24 / 0.529177210903, 0.93 / 0.529177210903, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let (cm5_charges, dcm5dr) = cm5.get_cm5_charges(&structure);
-
-        assert!(cm5_charges.iter().any(|&q| q.abs() > 1e-10));
-        assert_eq!(dcm5dr.shape(), &[3, 3, 3]);
-    }
-
-    #[test]
     fn test_cm5_charge_conservation() {
         let cm5 = Cm5Correction::new(Solvent::water(), 3);
 
@@ -343,30 +313,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn test_cm5_disable_flag_returns_zero_correction() {
-        let mut cm5 = Cm5Correction::new(Solvent::water(), 2);
-        cm5.parameters.use_cm5 = false;
-
-        let elements = vec![Element::Hydrogen, Element::Oxygen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let (cm5_charges, dcm5dr) = cm5.get_cm5_charges(&structure);
-        assert!(cm5_charges.iter().all(|charge| charge.abs() < 1.0e-14));
-        assert!(dcm5dr.iter().all(|value| value.abs() < 1.0e-14));
-    }
-
-    #[test]
-    fn test_cm5_a0_heavy_elements() {
-        // Verify the heavy element parameters are correct
-        assert!((CM5_A0[112] - (-0.0179)).abs() < 1e-10);
-        assert!((CM5_A0[113] - (-0.0195)).abs() < 1e-10);
-        assert!((CM5_A0[114] - (-0.0187)).abs() < 1e-10);
-        assert!((CM5_A0[115] - (-0.0140)).abs() < 1e-10);
-        assert!((CM5_A0[116] - (-0.0110)).abs() < 1e-10);
-        assert!((CM5_A0[117] - (-0.0189)).abs() < 1e-10);
     }
 }

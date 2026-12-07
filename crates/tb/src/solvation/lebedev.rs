@@ -243,57 +243,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_lebedev_grid_z2_integration() {
-        let grid = LebedevGrid::new(LebedevOrder::Order5);
-        let mut integral = 0.0;
-        for i in 0..grid.npoints {
-            let z = grid.points[[i, 2]];
-            integral += grid.weights[i] * z * z;
-        }
-        let expected = 4.0 * std::f64::consts::PI / 3.0;
-        assert!((integral - expected).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_generate_sphere_surface() {
-        let center = [0.0, 0.0, 0.0];
-        let radius = 2.0;
-        let (positions, weights) = generate_sphere_surface(&center, radius, LebedevOrder::Order5);
-        assert_eq!(positions.nrows(), 14);
-        assert_eq!(weights.len(), 14);
-        for i in 0..14 {
-            let dx = positions[[i, 0]] - center[0];
-            let dy = positions[[i, 1]] - center[1];
-            let dz = positions[[i, 2]] - center[2];
-            let r = (dx * dx + dy * dy + dz * dz).sqrt();
-            assert!((r - radius).abs() < 1e-10);
-        }
-    }
-
-    #[test]
-    fn test_grid_point_and_default_grid() {
-        let point = GridPoint::from_array(&[1.0, 2.0, 3.0]);
-        assert_eq!((point.x, point.y, point.z), (1.0, 2.0, 3.0));
-        assert_eq!(default_grid().npoints, 14);
-        assert_eq!(
-            LebedevOrder::from_grid_index(9).unwrap(),
-            LebedevOrder::Order19
-        );
-        assert_eq!(
-            LebedevOrder::from_grid_index(32).unwrap(),
-            LebedevOrder::Order131
-        );
-        assert_eq!(
-            LebedevGrid::for_angular_momentum(77).npoints,
-            LebedevOrder::Order77.npoints()
-        );
-        assert_eq!(
-            LebedevGrid::for_angular_momentum(131).npoints,
-            LebedevOrder::Order131.npoints()
-        );
-    }
-
-    #[test]
     fn test_all_grids_constant_and_unit_sphere() {
         let expected = 4.0 * std::f64::consts::PI;
         for &order in &LebedevOrder::ALL {

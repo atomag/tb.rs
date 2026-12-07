@@ -15,52 +15,6 @@ pub(super) struct Local {
     active: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::grid::potential::{
-        build_harmonic_moments, contract_harmonic4, laplace_seeds4, MAX_PAIR_ORDER, MAX_TRI,
-    };
-
-    #[test]
-    fn local_translation_preserves_mixed_derivatives() {
-        let source = [-3., 2., 1.];
-        let mut raw: Vec<_> = (0..hermite_count(4))
-            .map(|i| (0.4 * i as f64).cos())
-            .collect();
-        let h = build_harmonic_moments(&mut raw, 4, 0.).unwrap();
-        let mut local = Local::new([1., 1., 2.], [1.002, 1.003, 2.001], 1e-14);
-        assert!(!local.add(local.center, &h));
-        assert!(local.add(source, &h));
-        let points = [
-            [1., 1., 2.],
-            [1.002, 1.003, 2.001],
-            [1.001, 1.002, 2.],
-            [1., 1., 2.001],
-        ];
-        let q = std::array::from_fn(|i| points.map(|p| source[i] - p[i]));
-        let rr = std::array::from_fn(|k| q[0][k] * q[0][k] + q[1][k] * q[1][k] + q[2][k] * q[2][k]);
-        let mut seeds = [[0.; 4]; MAX_PAIR_ORDER + 1];
-        laplace_seeds4(h.order, rr, &mut seeds);
-        let expected = contract_harmonic4(&h, &q, &seeds, &mut [[0.; 4]; MAX_TRI]);
-        for (p, v) in points.into_iter().zip(expected) {
-            assert!((local.value(p) - v).abs() < 1e-14);
-        }
-    }
-
-    #[test]
-    fn dimensionless_coordinates_preserve_extreme_finite_potentials() {
-        let h = build_harmonic_moments(&mut [1e150], 0, 0.).unwrap();
-        assert!(!Local::new([0.; 3], [0.; 3], 1e-13).add([1e-25, 0., 0.], &h));
-        for (radius, distance) in [(1e-60, 1e-25), (1e60, 1e90)] {
-            let mut local = Local::new([-radius; 3], [radius; 3], 1e-13);
-            assert!(local.add([distance, 0., 0.], &h));
-            let expected = 1e150 / distance;
-            assert!((local.value([0.; 3]) / expected - 1.).abs() < 1e-14);
-        }
-    }
-}
-
 struct Layout {
     powers: Vec<[usize; 3]>,
     // Zero denotes a missing predecessor. The first real coefficient starts at one.

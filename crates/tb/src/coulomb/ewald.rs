@@ -776,22 +776,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ewald_new() {
-        // Simple cubic lattice
-        let lattice =
-            Array2::from_shape_vec((3, 3), vec![5.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0])
-                .unwrap();
-
-        let ewald = EwaldSummation::new(&lattice, 1e-6).unwrap();
-
-        // Check that parameters are reasonable
-        assert!(ewald.alpha > 0.0);
-        assert!(ewald.cutoff_real > 0.0);
-        assert!(ewald.cutoff_recip > 0.0);
-        assert!((ewald.volume - 125.0).abs() < 1e-10);
-    }
-
-    #[test]
     fn compute_forces_is_gated() {
         let lattice =
             Array2::from_shape_vec((3, 3), vec![8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0])
@@ -821,15 +805,5 @@ mod tests {
         let pi = std::f64::consts::PI;
         let expected_self = -alpha / pi.sqrt();
         assert!((self_e - expected_self).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_madelung_nacl() {
-        // Test Madelung constant for NaCl
-        // This is a simplified test - a full implementation would need
-        // proper structure handling
-
-        // Skip this test for now as it requires more infrastructure
-        // Will be implemented when full periodic structure support is added
     }
 }

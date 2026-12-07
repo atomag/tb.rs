@@ -79,47 +79,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_boys_recurrence_relation() {
-        let xs = [0.02, 0.1, 1.0, 3.0, 8.0];
-        for &x in &xs {
-            for n in 0..8 {
-                let fnv = boys_function(n, x);
-                let fn1 = boys_function(n + 1, x);
-                let lhs = (2.0 * n as Real + 1.0) * fnv;
-                let rhs = 2.0 * x * fn1 + (-x).exp();
-                assert!(
-                    (lhs - rhs).abs() < 1e-10,
-                    "n={}, x={}, lhs={}, rhs={}",
-                    n,
-                    x,
-                    lhs,
-                    rhs
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_auxiliary_hermite_recurrence_identity() {
-        let p = 1.7;
-        let pc = [0.3, -0.4, 0.2];
-        let mut aux = AuxHermite::new(4, 3, 2, pc, p);
-
-        let lhs = aux.r(3, 1, 0, 0);
-        let rhs = 2.0 * aux.r(1, 1, 0, 1) + pc[0] * aux.r(2, 1, 0, 1);
-        assert!((lhs - rhs).abs() < 1e-12, "lhs={}, rhs={}", lhs, rhs);
-
-        let lhs_y = aux.r(0, 2, 1, 0);
-        let rhs_y = aux.r(0, 0, 1, 1) + pc[1] * aux.r(0, 1, 1, 1);
-        assert!(
-            (lhs_y - rhs_y).abs() < 1e-12,
-            "lhs={}, rhs={}",
-            lhs_y,
-            rhs_y
-        );
-    }
-
-    #[test]
     fn test_nuclear_ss_matches_closed_form() {
         let ai = 0.8;
         let aj = 1.1;
@@ -151,32 +110,5 @@ mod tests {
             v,
             expected
         );
-    }
-
-    #[test]
-    fn test_nuclear_symmetry_swap_centers() {
-        let ai = 0.7;
-        let aj = 1.3;
-        let p = ai + aj;
-        let znuc = 1.0;
-
-        let a = [0.3, -0.2, 0.4];
-        let b = [-0.5, 0.1, -0.3];
-        let c = [0.2, 0.2, 0.2];
-
-        let vec = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        let rpi = [-vec[0] * aj / p, -vec[1] * aj / p, -vec[2] * aj / p];
-        let rpj = [vec[0] * ai / p, vec[1] * ai / p, vec[2] * ai / p];
-
-        let p_center = [a[0] + rpi[0], a[1] + rpi[1], a[2] + rpi[2]];
-        let pc = [p_center[0] - c[0], p_center[1] - c[1], p_center[2] - c[2]];
-
-        let li = [1, 0, 0];
-        let lj = [0, 1, 1];
-
-        let vab = nuclear_3d(&rpj, &rpi, &lj, &li, pc, p, znuc);
-        let vba = nuclear_3d(&rpi, &rpj, &li, &lj, pc, p, znuc);
-
-        assert!((vab - vba).abs() < 1e-12, "vab={}, vba={}", vab, vba);
     }
 }

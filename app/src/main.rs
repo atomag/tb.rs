@@ -384,34 +384,6 @@ mod tests {
     }
 
     #[test]
-    fn property_command_parses_atomic_polarizability_contract() {
-        let cli = Cli::try_parse_from([
-            "tb",
-            "property",
-            "tests/parity_systems/BF3.xyz",
-            "--kind",
-            "atomic-d4-polarizabilities",
-            "--output",
-            "alpha.txt",
-        ])
-        .expect("tb property should accept atomic D4 polarizability requests");
-
-        match cli.command {
-            Commands::Property {
-                kind,
-                output,
-                method,
-                ..
-            } => {
-                assert!(matches!(kind, PropertyKind::AtomicD4Polarizabilities));
-                assert_eq!(output, Some(PathBuf::from("alpha.txt")));
-                assert!(matches!(method, Method::Gfn2));
-            }
-            _ => panic!("expected property command"),
-        }
-    }
-
-    #[test]
     fn property_command_parses_custom_stda_parameter_files() {
         let cli = Cli::try_parse_from([
             "tb",

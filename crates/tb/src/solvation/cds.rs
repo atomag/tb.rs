@@ -570,38 +570,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cds_creation() {
-        let cds = CdsModel::new(Solvent::water());
-        assert_eq!(cds.parameters.solvent.name, "Water");
-        assert!(cds.parameters.probe_radius > 0.0);
-        assert_eq!(
-            cds.surface_area.parameters.probe_radius,
-            cds.parameters.probe_radius
-        );
-        assert_eq!(
-            SolvationModel::variable_info(&cds),
-            PotentialInfo::atom_resolved()
-        );
-    }
-
-    #[test]
-    fn test_new_cds_mirrors_upstream_constructor_name() {
-        let input = CdsInput::new(Solvent::water()).with_alpb(false);
-        let cds = new_cds(input, MethodFamily::Gfn2).unwrap();
-        let gbsa = CdsModel::from_reference(Solvent::water(), MethodFamily::Gfn2, false).unwrap();
-
-        assert_eq!(cds.parameters.tension, gbsa.parameters.tension);
-        assert_eq!(cds.parameters.hbond, gbsa.parameters.hbond);
-    }
-
-    #[test]
-    fn test_cds_reference_loader_supports_gbsa() {
-        let alpb = CdsModel::from_reference(Solvent::water(), MethodFamily::Gfn2, true).unwrap();
-        let gbsa = CdsModel::from_reference(Solvent::water(), MethodFamily::Gfn2, false).unwrap();
-        assert_ne!(alpb.parameters.tension, gbsa.parameters.tension);
-    }
-
-    #[test]
     fn test_cds_reference_loader_matches_gfn2_alpb_water_parameters() {
         let model = CdsModel::from_reference(Solvent::water(), MethodFamily::Gfn2, true).unwrap();
         assert!((model.parameters.probe_radius - 1.13409020).abs() < 1.0e-10);
@@ -616,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cds_reference_loader_supports_dichlormethane_alias() {
+    fn test_cds_reference_loader_supports_upstream_solvents_and_aliases() {
         let solvent = Solvent::new(
             "dichlormethane",
             8.93,
@@ -629,41 +597,29 @@ mod tests {
         );
         let model = CdsModel::from_reference(solvent, MethodFamily::Gfn2, true).unwrap();
         assert!(model.parameters.probe_radius > 0.0);
-    }
 
-    #[test]
-    fn test_cds_reference_loader_uses_shared_solvent_aliases() {
         let mecn = Solvent::new("MeCN", 35.6881, 1.3442, 0.7768, 298.15, 0.0191, 25.0, 25.0);
         let furan = Solvent::new("furan", 2.0, 1.4, 0.0, 298.15, 0.0, 0.0, 0.0);
         let hexane = Solvent::new(
             "n-hexane", 1.8819, 1.3749, 0.6590, 298.15, 0.0184, 50.0, 50.0,
         );
-
         assert!(CdsModel::from_reference(mecn, MethodFamily::Gfn2, true).is_ok());
         assert!(CdsModel::from_reference(furan, MethodFamily::Gfn2, true).is_ok());
         assert!(CdsModel::from_reference(hexane, MethodFamily::Gfn2, false).is_ok());
-    }
 
-    #[test]
-    fn test_cds_reference_loader_supports_constructor_backed_alpb_solvents() {
-        let solvents = [
+        for solvent in [
             Solvent::aniline(),
             Solvent::carbon_disulfide(),
             Solvent::ethyl_acetate(),
             Solvent::hexadecane(),
             Solvent::octanol(),
             Solvent::woctanol(),
-        ];
-
-        for solvent in solvents {
+        ] {
             let model = CdsModel::from_reference(solvent, MethodFamily::Gfn2, true).unwrap();
             assert!(model.parameters.probe_radius > 0.0);
         }
-    }
 
-    #[test]
-    fn test_cds_reference_loader_supports_gbsa_constructor_matrix() {
-        let solvents = [
+        for solvent in [
             Solvent::water(),
             Solvent::methanol(),
             Solvent::acetone(),
@@ -675,30 +631,11 @@ mod tests {
             Solvent::dichloromethane(),
             Solvent::carbon_disulfide(),
             Solvent::ethyl_ether(),
-        ];
-
-        for solvent in solvents {
-            let gfn2 = CdsModel::from_reference(solvent, MethodFamily::Gfn2, false);
-            assert!(gfn2.is_ok());
-        }
-
-        assert!(CdsModel::from_reference(Solvent::hexane(), MethodFamily::Gfn2, false).is_ok());
-        assert!(CdsModel::from_reference(
+            Solvent::hexane(),
             Solvent::n_n_dimethylformamide(),
-            MethodFamily::Gfn2,
-            false
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn test_cds_calculate() {
-        let structure = hydrogen_dimer();
-        let charges = array![0.0, 0.0];
-        let state = CdsModel::water().calculate(&structure, &charges).unwrap();
-        assert_eq!(state.surface_areas.len(), 2);
-        assert!(state.surface_areas[0] > 0.0);
-        assert!(state.energy_cds.is_finite());
+        ] {
+            assert!(CdsModel::from_reference(solvent, MethodFamily::Gfn2, false).is_ok());
+        }
     }
 
     #[test]

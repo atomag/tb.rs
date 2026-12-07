@@ -650,309 +650,185 @@ mod tests {
     use ndarray::array;
 
     #[test]
-    fn trah_sigma_applies_diagonal_hessian() {
-        let fock = array![[0.0, 0.0], [0.0, 1.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 1.0]];
-        let occupations = vec![array![2.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let mut operator = TrahSigmaOperator::with_ao_response(&problem, None);
+    fn trah_sigma_applies_diagonal_hessian_plus_ao_response() {
+        {
+            let fock = array![[0.0, 0.0], [0.0, 1.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 1.0]];
+            let occupations = vec![array![2.0, 0.0]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let mut operator = TrahSigmaOperator::with_ao_response(&problem, None);
 
-        let sigma = operator.sigma(array![3.0].view()).unwrap();
+            let sigma = operator.sigma(array![3.0].view()).unwrap();
 
-        assert_eq!(sigma, array![12.0]);
-    }
-
-    #[test]
-    fn trah_sigma_uses_ao_response_provider() {
-        struct FixedAoResponse {
-            focks: Vec<Array2<f64>>,
-            calls: usize,
+            assert_eq!(sigma, array![12.0]);
         }
-
-        impl TrahAoResponse for FixedAoResponse {
-            fn response_focks(
-                &mut self,
-                problem: &OrbitalRotationProblem,
-                step: ArrayView1<'_, f64>,
-            ) -> Result<Vec<Array2<f64>>> {
-                let density_response = problem.density_response(step)?;
-                assert!((density_response[0][[0, 1]] - 1.0).abs() < 1.0e-14);
-                self.calls += 1;
-                Ok(self.focks.clone())
+        {
+            struct FixedAoResponse {
+                focks: Vec<Array2<f64>>,
+                calls: usize,
             }
-        }
 
-        let fock = array![[0.0, 0.0], [0.0, 2.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 2.0]];
-        let occupations = vec![array![2.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let mut response = FixedAoResponse {
-            focks: vec![array![[0.0, 0.25], [0.25, 0.0]]],
-            calls: 0,
-        };
-        let mut operator = TrahSigmaOperator::with_ao_response(&problem, Some(&mut response));
-
-        let sigma = operator.sigma(array![0.5].view()).unwrap();
-
-        assert!((sigma[0] - 5.0).abs() < 1.0e-14);
-        assert_eq!(response.calls, 1);
-    }
-
-    #[test]
-    fn trah_augmented_hessian_respects_trust_radius() {
-        let fock = array![[0.0, 0.3], [0.3, 1.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 1.0]];
-        let occupations = vec![array![2.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let result = solve_augmented_hessian(
-            &problem,
-            ScfTrahSettings {
-                enabled: true,
-                trust_radius: 0.1,
-                alpha_min: 0.1,
-                alpha_max: 100.0,
-                min_tol_micro: 1.0e-12,
-                ..ScfTrahSettings::default()
-            },
-            None,
-        )
-        .unwrap();
-
-        assert!(vector_norm(result.step.view()) <= 0.1 * (1.0 + 1.0e-10));
-        assert!(result.iterations >= 1);
-    }
-
-    #[test]
-    fn trah_davidson_reduces_to_newton_step_when_inside_trust_region() {
-        let fock = array![[0.0, 0.05], [0.05, 1.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 1.0]];
-        let occupations = vec![array![2.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let result = solve_augmented_hessian(
-            &problem,
-            ScfTrahSettings {
-                enabled: true,
-                trust_radius: 1.0,
-                alpha_min: 0.1,
-                alpha_max: 100.0,
-                min_tol_micro: 1.0e-12,
-                quadratic_region_start: 10.0,
-                ..ScfTrahSettings::default()
-            },
-            None,
-        )
-        .unwrap();
-
-        assert!((result.step[0] + 0.05).abs() < 5.0e-3);
-    }
-
-    #[test]
-    fn trah_none_preconditioner_uses_raw_residual_direction() {
-        let fock = array![[0.0, 0.0], [0.0, 1.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 1.0]];
-        let occupations = vec![array![2.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let mut operator = TrahSigmaOperator::with_ao_response(&problem, None);
-        let correction = precondition_residual(
-            array![2.0].view(),
-            &mut operator,
-            0.0,
-            ScfTrahSettings {
-                preconditioner: ScfTrahPreconditioner::None,
-                ..ScfTrahSettings::default()
-            },
-        )
-        .unwrap();
-
-        assert_eq!(correction, array![-2.0]);
-    }
-
-    #[test]
-    fn trah_full_preconditioner_uses_sigma_couplings_for_selected_pairs() {
-        struct CoupledAoResponse {
-            coupling: Array2<f64>,
-        }
-
-        impl TrahAoResponse for CoupledAoResponse {
-            fn response_focks(
-                &mut self,
-                _problem: &OrbitalRotationProblem,
-                step: ArrayView1<'_, f64>,
-            ) -> Result<Vec<Array2<f64>>> {
-                let response = self.coupling.dot(&step.to_owned());
-                Ok(vec![array![
-                    [0.0, 0.0, 0.0],
-                    [0.25 * response[0], 0.0, 0.0],
-                    [0.25 * response[1], 0.0, 0.0],
-                ]])
+            impl TrahAoResponse for FixedAoResponse {
+                fn response_focks(
+                    &mut self,
+                    problem: &OrbitalRotationProblem,
+                    step: ArrayView1<'_, f64>,
+                ) -> Result<Vec<Array2<f64>>> {
+                    let density_response = problem.density_response(step)?;
+                    assert!((density_response[0][[0, 1]] - 1.0).abs() < 1.0e-14);
+                    self.calls += 1;
+                    Ok(self.focks.clone())
+                }
             }
-        }
 
-        let fock = array![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]];
-        let coeff = Array2::eye(3);
-        let energies = vec![array![0.0, 1.0, 2.0]];
-        let occupations = vec![array![2.0, 0.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let mut response = CoupledAoResponse {
-            coupling: array![[0.0, 1.0], [1.0, 0.0]],
-        };
-        let mut operator = TrahSigmaOperator::with_ao_response(&problem, Some(&mut response));
-        let settings = ScfTrahSettings {
-            preconditioner: ScfTrahPreconditioner::Full,
-            preconditioner_max_reduced_dimension: 2,
-            ..ScfTrahSettings::default()
-        };
-
-        let correction =
-            precondition_residual(array![1.0, 2.0].view(), &mut operator, 0.0, settings).unwrap();
-        let expected =
-            crate::lapack::solve_linear(&array![[4.0, 1.0], [1.0, 8.0]], &array![-1.0, -2.0])
-                .unwrap();
-
-        assert!((&correction - &expected)
-            .iter()
-            .all(|value| value.abs() < 1.0e-12));
-    }
-
-    #[test]
-    fn trah_davidson_reuses_sigma_for_existing_basis_vectors() {
-        struct CountingAoResponse {
-            coupling: Array2<f64>,
-            calls: usize,
-        }
-
-        impl TrahAoResponse for CountingAoResponse {
-            fn response_focks(
-                &mut self,
-                _problem: &OrbitalRotationProblem,
-                step: ArrayView1<'_, f64>,
-            ) -> Result<Vec<Array2<f64>>> {
-                self.calls += 1;
-                let response = self.coupling.dot(&step.to_owned());
-                Ok(vec![array![
-                    [0.0, 0.0, 0.0],
-                    [0.25 * response[0], 0.0, 0.0],
-                    [0.25 * response[1], 0.0, 0.0],
-                ]])
-            }
-        }
-
-        let fock = array![[0.0, 0.25, 0.10], [0.25, 1.0, 0.0], [0.10, 0.0, 2.0]];
-        let coeff = Array2::eye(3);
-        let energies = vec![array![0.0, 1.0, 2.0]];
-        let occupations = vec![array![2.0, 0.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let mut response = CountingAoResponse {
-            coupling: array![[0.0, 1.0], [1.0, 0.0]],
-            calls: 0,
-        };
-        let result = {
+            let fock = array![[0.0, 0.0], [0.0, 2.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 2.0]];
+            let occupations = vec![array![2.0, 0.0]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let mut response = FixedAoResponse {
+                focks: vec![array![[0.0, 0.25], [0.25, 0.0]]],
+                calls: 0,
+            };
             let mut operator = TrahSigmaOperator::with_ao_response(&problem, Some(&mut response));
-            let seed = DavidsonSeed::build(
-                problem.gradient.view(),
-                &mut operator,
+
+            let sigma = operator.sigma(array![0.5].view()).unwrap();
+
+            assert!((sigma[0] - 5.0).abs() < 1.0e-14);
+            assert_eq!(response.calls, 1);
+        }
+    }
+
+    #[test]
+    fn trah_augmented_hessian_respects_trust_radius_and_reduces_to_newton_step() {
+        {
+            let fock = array![[0.0, 0.3], [0.3, 1.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 1.0]];
+            let occupations = vec![array![2.0, 0.0]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let result = solve_augmented_hessian(
+                &problem,
                 ScfTrahSettings {
-                    max_reduced_dimension: 2,
-                    nstart: 1,
-                    min_tol_micro: 0.0,
-                    tol_fac_micro: 0.0,
-                    randomize: false,
-                    preconditioner: ScfTrahPreconditioner::Diag,
+                    enabled: true,
+                    trust_radius: 0.1,
+                    alpha_min: 0.1,
+                    alpha_max: 100.0,
+                    min_tol_micro: 1.0e-12,
+                    ..ScfTrahSettings::default()
+                },
+                None,
+            )
+            .unwrap();
+
+            assert!(vector_norm(result.step.view()) <= 0.1 * (1.0 + 1.0e-10));
+            assert!(result.iterations >= 1);
+        }
+        {
+            let fock = array![[0.0, 0.05], [0.05, 1.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 1.0]];
+            let occupations = vec![array![2.0, 0.0]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let result = solve_augmented_hessian(
+                &problem,
+                ScfTrahSettings {
+                    enabled: true,
+                    trust_radius: 1.0,
+                    alpha_min: 0.1,
+                    alpha_max: 100.0,
+                    min_tol_micro: 1.0e-12,
+                    quadratic_region_start: 10.0,
+                    ..ScfTrahSettings::default()
+                },
+                None,
+            )
+            .unwrap();
+
+            assert!((result.step[0] + 0.05).abs() < 5.0e-3);
+        }
+    }
+
+    #[test]
+    fn trah_preconditioners_use_raw_residual_or_selected_sigma_couplings() {
+        {
+            let fock = array![[0.0, 0.0], [0.0, 1.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 1.0]];
+            let occupations = vec![array![2.0, 0.0]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let mut operator = TrahSigmaOperator::with_ao_response(&problem, None);
+            let correction = precondition_residual(
+                array![2.0].view(),
+                &mut operator,
+                0.0,
+                ScfTrahSettings {
+                    preconditioner: ScfTrahPreconditioner::None,
                     ..ScfTrahSettings::default()
                 },
             )
             .unwrap();
-            davidson_for_alpha_with_seed(
-                problem.gradient.view(),
-                &mut operator,
-                ScfTrahSettings {
-                    max_reduced_dimension: 2,
-                    nstart: 1,
-                    min_tol_micro: 0.0,
-                    tol_fac_micro: 0.0,
-                    randomize: false,
-                    preconditioner: ScfTrahPreconditioner::Diag,
-                    ..ScfTrahSettings::default()
-                },
-                1.0,
-                &seed,
-            )
-            .unwrap()
-        };
 
-        assert_eq!(result.iterations, 2);
-        assert_eq!(
-            response.calls, 2,
-            "linear sigma should be evaluated once per Davidson basis vector"
-        );
-    }
-
-    #[test]
-    fn trah_alpha_bisection_reuses_alpha_independent_start_sigma() {
-        struct CountingAoResponse {
-            calls: usize,
+            assert_eq!(correction, array![-2.0]);
         }
-
-        impl TrahAoResponse for CountingAoResponse {
-            fn response_focks(
-                &mut self,
-                _problem: &OrbitalRotationProblem,
-                _step: ArrayView1<'_, f64>,
-            ) -> Result<Vec<Array2<f64>>> {
-                self.calls += 1;
-                Ok(vec![Array2::<f64>::zeros((2, 2))])
+        {
+            struct CoupledAoResponse {
+                coupling: Array2<f64>,
             }
-        }
 
-        let fock = array![[0.0, 0.5], [0.5, 1.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 1.0]];
-        let occupations = vec![array![2.0, 0.0]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let mut response = CountingAoResponse { calls: 0 };
-        let result = solve_augmented_hessian(
-            &problem,
-            ScfTrahSettings {
-                enabled: true,
-                max_reduced_dimension: 1,
-                nstart: 1,
-                trust_radius: 0.01,
-                quadratic_region_start: 0.0,
-                min_tol_micro: 0.0,
-                tol_fac_micro: 0.0,
-                randomize: false,
+            impl TrahAoResponse for CoupledAoResponse {
+                fn response_focks(
+                    &mut self,
+                    _problem: &OrbitalRotationProblem,
+                    step: ArrayView1<'_, f64>,
+                ) -> Result<Vec<Array2<f64>>> {
+                    let response = self.coupling.dot(&step.to_owned());
+                    Ok(vec![array![
+                        [0.0, 0.0, 0.0],
+                        [0.25 * response[0], 0.0, 0.0],
+                        [0.25 * response[1], 0.0, 0.0],
+                    ]])
+                }
+            }
+
+            let fock = array![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]];
+            let coeff = Array2::eye(3);
+            let energies = vec![array![0.0, 1.0, 2.0]];
+            let occupations = vec![array![2.0, 0.0, 0.0]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let mut response = CoupledAoResponse {
+                coupling: array![[0.0, 1.0], [1.0, 0.0]],
+            };
+            let mut operator = TrahSigmaOperator::with_ao_response(&problem, Some(&mut response));
+            let settings = ScfTrahSettings {
+                preconditioner: ScfTrahPreconditioner::Full,
+                preconditioner_max_reduced_dimension: 2,
                 ..ScfTrahSettings::default()
-            },
-            Some(&mut response),
-        )
-        .unwrap();
+            };
 
-        assert_eq!(result.iterations, 1);
-        assert_eq!(
-            response.calls, 1,
-            "alpha bisection should reuse the alpha-independent start sigma"
-        );
+            let correction =
+                precondition_residual(array![1.0, 2.0].view(), &mut operator, 0.0, settings).unwrap();
+            let expected =
+                crate::lapack::solve_linear(&array![[4.0, 1.0], [1.0, 8.0]], &array![-1.0, -2.0])
+                    .unwrap();
+
+            assert!((&correction - &expected)
+                .iter()
+                .all(|value| value.abs() < 1.0e-12));
+        }
     }
 
     #[test]

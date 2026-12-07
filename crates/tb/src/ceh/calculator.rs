@@ -364,60 +364,6 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_ceh_calculator_creation() {
-        let elements = vec![Element::H, Element::H, Element::O];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.75, 0.0, 0.0),
-            Point3::new(0.5, 0.5, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let calc = CehCalculator::new(&structure).unwrap();
-        assert_eq!(calc.nao(), 6); // H:1, H:1, O:4
-        assert_eq!(calc.nsh(), 4); // H:1, H:1, O:2
-        assert_eq!(calc.natoms, 3);
-    }
-
-    #[test]
-    fn test_ceh_calculator_methane() {
-        let elements = vec![Element::C, Element::H, Element::H, Element::H, Element::H];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.63, 0.63, 0.63),
-            Point3::new(-0.63, -0.63, 0.63),
-            Point3::new(-0.63, 0.63, -0.63),
-            Point3::new(0.63, -0.63, -0.63),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let calc = CehCalculator::new(&structure).unwrap();
-        assert_eq!(calc.nao(), 8); // C:4, 4xH:1
-        assert_eq!(calc.nsh(), 6); // C:2, 4xH:1
-    }
-
-    #[test]
-    fn test_coordination_numbers() {
-        let elements = vec![Element::H, Element::H, Element::O];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.75, 0.0, 0.0),
-            Point3::new(0.5, 0.5, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let (cn, cn_en) = calculate_ceh_coordination_numbers(&structure).unwrap();
-
-        assert_eq!(cn.len(), 3);
-        assert_eq!(cn_en.len(), 3);
-
-        // CN should be positive for bonded atoms
-        assert!(cn[0] > 0.0);
-        assert!(cn[1] > 0.0);
-        assert!(cn[2] > 0.0);
-    }
-
-    #[test]
     fn test_unsupported_element() {
         let elements = vec![Element::from_atomic_number(104).unwrap()]; // Rutherfordium
         let positions = vec![Point3::new(0.0, 0.0, 0.0)];

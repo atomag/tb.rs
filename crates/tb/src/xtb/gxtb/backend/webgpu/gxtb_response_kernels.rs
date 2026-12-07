@@ -4,9 +4,6 @@ use super::*;
 use crate::xtb::gxtb::response::resident::Sources;
 
 #[cfg(test)]
-#[path = "gxtb_response_kernel_tests.rs"]
-mod tests;
-#[cfg(test)]
 #[path = "gxtb_direct_response_tests.rs"]
 mod direct_tests;
 
@@ -51,10 +48,6 @@ impl Step {
             bind_group,
             groups,
         })
-    }
-    #[cfg(test)]
-    pub(crate) fn workgroups(&self) -> [u32; 3] {
-        self.groups
     }
     pub(crate) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {

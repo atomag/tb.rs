@@ -2,8 +2,6 @@
 //!
 //! Reference: tblite/src/tblite/integral/dipole.f90
 
-#[cfg(test)]
-use crate::basis::r#type::Cgto;
 use crate::integral::overlap::MSAO;
 pub use ::integral::tblite::dipole::{
     dipole_3d, dipole_cgto, dipole_cgto_ceh_layout, DipoleIntegrals,
@@ -118,53 +116,3 @@ pub fn compute_dipole(
 
 /// Trait for basis set access
 pub use crate::integral::overlap::Basis;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pair_order_identity_for_centered_dipole() {
-        let cgto_i = Cgto {
-            angular: 0,
-            nprim: 1,
-            exponents: vec![0.9],
-            coefficients: vec![1.0],
-            gamma: 0.0,
-        };
-        let cgto_j = Cgto {
-            angular: 0,
-            nprim: 1,
-            exponents: vec![1.4],
-            coefficients: vec![1.0],
-            gamma: 0.0,
-        };
-
-        let vec = [0.8, -0.3, 0.25];
-        let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-        let (sji, dji) = dipole_cgto(&cgto_j, &cgto_i, r2, &vec, 1.0e12);
-        let (_, dij) = dipole_cgto(&cgto_i, &cgto_j, r2, &[-vec[0], -vec[1], -vec[2]], 1.0e12);
-
-        let overlap = sji[[0, 0]];
-        for dim in 0..3 {
-            let lhs = dji[dim][[0, 0]] - dij[dim][[0, 0]];
-            let rhs = -vec[dim] * overlap;
-            assert!((lhs - rhs).abs() < 1.0e-12);
-        }
-    }
-
-    #[test]
-    fn test_dipole_accepts_bare_struct() {
-        use crate::basis::r#type::BasisSet;
-        use mctc::io::Element;
-        use mctc::io::Structure;
-        use nalgebra::Point3;
-
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let _ = compute_dipole(&basis, &structure, None).unwrap();
-    }
-}

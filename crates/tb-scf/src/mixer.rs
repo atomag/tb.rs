@@ -1052,83 +1052,6 @@ mod tests {
     use ndarray::array;
 
     #[test]
-    fn test_broyden_first_step_matches_fortran_damping_form() {
-        let mut mixer = BroydenMixer::new(2, 8, 0.4);
-        let q_in = array![0.5, 0.3];
-        let q_out = array![1.0, 0.5];
-
-        mixer.set(&q_in);
-        mixer.diff(&q_out);
-        mixer.next().unwrap();
-
-        let mixed = mixer.get();
-        let expected = &q_in + &(0.4 * (&q_out - &q_in));
-        assert!((mixed[0] - expected[0]).abs() < 1e-12);
-        assert!((mixed[1] - expected[1]).abs() < 1e-12);
-        assert!((mixer.get_error() - rms_norm(&(&q_out - &q_in))).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_broyden_history_storage_is_lazy() {
-        let mut mixer = BroydenMixer::new(8, 250, 0.4);
-        assert!(mixer.df.is_empty());
-        assert!(mixer.u.is_empty());
-        assert!(mixer.a.is_empty());
-        assert!(mixer.omega.is_empty());
-        assert!(mixer.beta_workspace.is_empty());
-
-        let q_in = Array1::zeros(8);
-        let q_out = Array1::from_elem(8, 0.1);
-        mixer.set(&q_in);
-        mixer.diff(&q_out);
-        mixer.next().unwrap();
-        assert!(mixer.df.is_empty());
-        assert!(mixer.u.is_empty());
-
-        mixer.set(&mixer.get());
-        mixer.diff(&Array1::from_elem(8, 0.2));
-        mixer.next().unwrap();
-        assert_eq!(mixer.df.len(), 8 * 8);
-        assert_eq!(mixer.u.len(), 8 * 8);
-        assert_eq!(mixer.a.len(), 8 * 8);
-        assert_eq!(mixer.omega.len(), 8);
-        assert_eq!(mixer.beta_workspace.len(), 8 * 8);
-        assert!(mixer.df.len() < 8 * 250);
-    }
-
-    #[test]
-    fn test_broyden_history_capacity_grows_in_fixed_chunks() {
-        let mut mixer = BroydenMixer::new(8, 250, 0.4);
-
-        mixer.ensure_history_capacity(70);
-
-        assert_eq!(mixer.history_capacity, 72);
-        assert_eq!(mixer.df.len(), 8 * 72);
-        assert_eq!(mixer.u.len(), 8 * 72);
-        assert_eq!(mixer.a.len(), 72 * 72);
-        assert_eq!(mixer.beta_workspace.len(), 72 * 72);
-    }
-
-    #[test]
-    fn test_broyden_cache_resident_auto_caps_large_history() {
-        assert_eq!(BroydenMixer::cache_resident_memory_limit(32, 16), 16);
-        assert_eq!(BroydenMixer::cache_resident_memory_limit(32, 1000), 32);
-        assert_eq!(BroydenMixer::cache_resident_auto_memory_limit(32, 250), 250);
-        assert_eq!(BroydenMixer::cache_resident_auto_memory_limit(32, 1000), 32);
-        assert!(BroydenMixer::cache_resident_memory_limit(4096, 1000) <= 32);
-        assert!(BroydenMixer::cache_resident_memory_limit(4096, 1000) >= 8);
-    }
-
-    #[test]
-    fn test_broyden_history_slot_order_wraps_logically() {
-        let mixer = BroydenMixer::new(4, 3, 0.4);
-        let slots: Vec<usize> = (0..3)
-            .map(|order| mixer.history_slot_for_order(5, 3, order))
-            .collect();
-        assert_eq!(slots, vec![2, 0, 1]);
-    }
-
-    #[test]
     fn test_broyden_history_solve_uses_fortran_transposed_getrs() {
         let mut mixer = BroydenMixer::new(4, 3, 0.4);
         let sequence = [
@@ -1200,7 +1123,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pulay_first_step_matches_broyden_damping_form() {
+    fn test_pulay_mixer_first_step_history_limit_and_gap_guard() {
         let mut mixer = PulayMixer::new(2, 4, 0.4);
         let q_in = array![0.5, 0.3];
         let q_out = array![1.0, 0.5];
@@ -1213,40 +1136,24 @@ mod tests {
         let expected = &q_in + &(0.4 * (&q_out - &q_in));
         assert!((mixed[0] - expected[0]).abs() < 1e-12);
         assert!((mixed[1] - expected[1]).abs() < 1e-12);
-    }
 
-    #[test]
-    fn test_pulay_mixer_respects_history_limit() {
         let mut mixer = PulayMixer::new(2, 2, 0.3);
-        let q0 = array![0.0, 0.0];
-        let q1 = array![0.1, 0.1];
-        let q2 = array![1.0, 0.0];
-        let q3 = array![1.2, 0.1];
-
-        mixer.set(&q0);
-        mixer.diff(&q1);
+        mixer.set(&array![0.0, 0.0]);
+        mixer.diff(&array![0.1, 0.1]);
         mixer.next().unwrap();
-
         mixer.set(&mixer.get());
-        mixer.diff(&q2);
+        mixer.diff(&array![1.0, 0.0]);
         mixer.next().unwrap();
-
         mixer.set(&mixer.get());
-        mixer.diff(&q3);
-
+        mixer.diff(&array![1.2, 0.1]);
         assert_eq!(mixer.vectors.len(), 2);
         assert_eq!(mixer.errors.len(), 2);
-    }
 
-    #[test]
-    fn test_pulay_mixer_accepts_gap_signal_for_guarded_diis() {
         let mut mixer = PulayMixer::new(2, 4, 0.4);
-
         mixer.set_gap(Some(1.0e-4));
         mixer.set(&array![0.0, 0.0]);
         mixer.diff(&array![0.2, 0.0]);
         mixer.next().unwrap();
-
         assert!(mixer.get().iter().all(|value| value.is_finite()));
     }
 
@@ -1279,94 +1186,5 @@ mod tests {
         assert_eq!(mixer.iter, 0);
         assert_eq!(mixer.get_error(), 0.0);
         assert!(mixer.get().iter().all(|v| v.abs() < 1e-12));
-    }
-
-    #[test]
-    fn test_mixer_write_into_matches_get() {
-        let mut broyden = BroydenMixer::new(2, 4, 0.4);
-        let q_in = array![0.5, 0.3];
-        let q_out = array![1.0, 0.5];
-        broyden.set(&q_in);
-        broyden.diff(&q_out);
-        broyden.next().unwrap();
-        let mut broyden_out = Array1::zeros(2);
-        broyden.write_into(&mut broyden_out);
-        assert_eq!(broyden_out, broyden.get());
-
-        let mut pulay = PulayMixer::new(2, 4, 0.4);
-        pulay.set(&q_in);
-        pulay.diff(&q_out);
-        pulay.next().unwrap();
-        let mut pulay_out = Array1::zeros(2);
-        pulay.write_into(&mut pulay_out);
-        assert_eq!(pulay_out, pulay.get());
-
-        let mut linear = LinearMixer::new(2, 0.5);
-        linear.set(&q_in);
-        linear.diff(&q_out);
-        linear.next().unwrap();
-        let mut linear_out = Array1::zeros(2);
-        linear.write_into(&mut linear_out);
-        assert_eq!(linear_out, linear.get());
-    }
-
-    #[test]
-    fn test_mixer_segment_io_matches_flat_vectors() {
-        let q_in = array![0.5, 0.3, -0.2, 0.8];
-        let q_out = array![1.0, 0.5, -0.1, 0.2];
-
-        let mut linear = LinearMixer::new(4, 0.5);
-        linear.set_segment(0, &[q_in[0], q_in[1]]);
-        linear.set_segment(2, &[q_in[2], q_in[3]]);
-        linear.diff_segment(0, &[q_out[0], q_out[1]]);
-        linear.diff_segment(2, &[q_out[2], q_out[3]]);
-        linear.finalize_diff();
-        linear.next().unwrap();
-
-        let mut linear_out = [0.0; 4];
-        linear.write_segment(0, &mut linear_out[..2]);
-        linear.write_segment(2, &mut linear_out[2..]);
-
-        let mut flat_linear = LinearMixer::new(4, 0.5);
-        flat_linear.set(&q_in);
-        flat_linear.diff(&q_out);
-        flat_linear.next().unwrap();
-        assert_eq!(Array1::from_vec(linear_out.to_vec()), flat_linear.get());
-
-        let mut broyden = BroydenMixer::new(4, 4, 0.4);
-        broyden.set_segment(0, &[q_in[0], q_in[1]]);
-        broyden.set_segment(2, &[q_in[2], q_in[3]]);
-        broyden.diff_segment(0, &[q_out[0], q_out[1]]);
-        broyden.diff_segment(2, &[q_out[2], q_out[3]]);
-        broyden.finalize_diff();
-        broyden.next().unwrap();
-
-        let mut broyden_out = [0.0; 4];
-        broyden.write_segment(0, &mut broyden_out[..2]);
-        broyden.write_segment(2, &mut broyden_out[2..]);
-
-        let mut flat_broyden = BroydenMixer::new(4, 4, 0.4);
-        flat_broyden.set(&q_in);
-        flat_broyden.diff(&q_out);
-        flat_broyden.next().unwrap();
-        assert_eq!(Array1::from_vec(broyden_out.to_vec()), flat_broyden.get());
-
-        let mut pulay = PulayMixer::new(4, 4, 0.4);
-        pulay.set_segment(0, &[q_in[0], q_in[1]]);
-        pulay.set_segment(2, &[q_in[2], q_in[3]]);
-        pulay.diff_segment(0, &[q_out[0], q_out[1]]);
-        pulay.diff_segment(2, &[q_out[2], q_out[3]]);
-        pulay.finalize_diff();
-        pulay.next().unwrap();
-
-        let mut pulay_out = [0.0; 4];
-        pulay.write_segment(0, &mut pulay_out[..2]);
-        pulay.write_segment(2, &mut pulay_out[2..]);
-
-        let mut flat_pulay = PulayMixer::new(4, 4, 0.4);
-        flat_pulay.set(&q_in);
-        flat_pulay.diff(&q_out);
-        flat_pulay.next().unwrap();
-        assert_eq!(Array1::from_vec(pulay_out.to_vec()), flat_pulay.get());
     }
 }

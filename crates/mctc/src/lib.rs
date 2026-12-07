@@ -16,6 +16,7 @@ pub mod hyperdual;
 pub mod io;
 pub mod lattice;
 pub mod ncoord;
+pub mod table;
 
 pub use env::{Error, Result};
 pub use io::{Element, Structure};

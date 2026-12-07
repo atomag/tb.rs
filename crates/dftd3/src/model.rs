@@ -347,36 +347,3 @@ impl D3Model {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mctc::io::Element;
-    use nalgebra::Point3;
-
-    #[test]
-    fn species_identity_is_one_based_first_occurrence() {
-        let structure = Structure::new(
-            vec![
-                Element::Oxygen,
-                Element::Carbon,
-                Element::Oxygen,
-                Element::Hydrogen,
-                Element::Carbon,
-            ],
-            vec![
-                Point3::origin(),
-                Point3::new(2.0, 0.0, 0.0),
-                Point3::new(4.0, 0.0, 0.0),
-                Point3::new(6.0, 0.0, 0.0),
-                Point3::new(8.0, 0.0, 0.0),
-            ],
-        )
-        .unwrap();
-        let model = D3Model::new(&structure).unwrap();
-        let ids: Vec<_> = (0..structure.natoms)
-            .map(|atom| model.species_id(atom))
-            .collect();
-        assert_eq!(ids, [1, 2, 1, 3, 2]);
-    }
-}

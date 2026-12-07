@@ -151,32 +151,26 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// Kernels inside an external parallel region or a cohort worker stay
+    /// serial, and a subteam caps the worker count.
     #[test]
-    fn parallel_for_visits_each_worker_once() {
-        let counts = (0..4).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>();
-
-        parallel_for(4, |worker| {
-            counts[worker].fetch_add(1, Ordering::Relaxed);
+    fn nested_regions_stay_serial_and_subteams_cap_workers() {
+        let request = Some(ThreadRequest::Count(4));
+        crate::threading::with_parallel_region(|| {
+            assert_eq!(thread_count_for_request(8, 200_000, 20_000, request, 8), 1);
         });
 
+        let counts = (0..2)
+            .map(|_| AtomicUsize::new(usize::MAX))
+            .collect::<Vec<_>>();
+        parallel_for(2, |worker| {
+            let count = thread_count_for_request(8, 200_000, 20_000, request, 8);
+            counts[worker].store(count, Ordering::Relaxed);
+        });
         for count in counts {
             assert_eq!(count.load(Ordering::Relaxed), 1);
         }
-    }
 
-    #[test]
-    fn parallel_for_zero_workers_does_nothing() {
-        let count = AtomicUsize::new(0);
-
-        parallel_for(0, |_| {
-            count.fetch_add(1, Ordering::Relaxed);
-        });
-
-        assert_eq!(count.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn subteam_limits_thread_count() {
         with_subteam(0, 3, || {
             assert_eq!(
                 thread_count_for_request(
@@ -189,20 +183,5 @@ mod tests {
                 3
             );
         });
-    }
-
-    #[test]
-    fn thread_count_stays_serial_inside_parallel_worker() {
-        let counts = (0..2).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>();
-
-        parallel_for(2, |worker| {
-            let count =
-                thread_count_for_request(8, 200_000, 20_000, Some(ThreadRequest::Count(4)), 8);
-            counts[worker].store(count, Ordering::Relaxed);
-        });
-
-        for count in counts {
-            assert_eq!(count.load(Ordering::Relaxed), 1);
-        }
     }
 }

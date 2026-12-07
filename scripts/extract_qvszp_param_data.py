@@ -21,6 +21,8 @@ import argparse
 import subprocess
 from pathlib import Path
 
+from extract_gxtb_xtb_tables import packed_lines, rust_float, rust_packed_const
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASIS = REPO_ROOT / "ref/qvSZP/q-vSZP_basis/basisq_gxtb"
@@ -29,21 +31,11 @@ DEFAULT_OUTPUT = REPO_ROOT / "crates/tb-gxtb/src/data/qvszp_param_data.rs"
 MAX_ELEM = 103
 
 
-def rust_float(value: float) -> str:
-    if value == 0.0:
-        return "0.0"
-    formatted = format(value, ".17g")
-    if "." not in formatted and "e" not in formatted and "E" not in formatted:
-        formatted += ".0"
-    return formatted
-
-
 def rust_scalar_array(name: str, values: list[float], ty: str) -> str:
-    body = "\n".join(
-        "    " + ", ".join(rust_float(value) for value in values[idx : idx + 8]) + ","
-        for idx in range(0, len(values), 8)
+    return rust_packed_const(
+        f"pub const {name}: [{ty}; MAX_ELEM]",
+        packed_lines([rust_float(value) for value in values]),
     )
-    return f"pub const {name}: [{ty}; MAX_ELEM] = [\n{body}\n];\n"
 
 
 def rustfmt_module(content: str) -> str:

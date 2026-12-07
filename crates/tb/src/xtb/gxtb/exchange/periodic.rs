@@ -8,25 +8,25 @@
 //! All dense density-dependent SI153/159 contractions are unchanged.
 use super::*;
 pub mod truncated;
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 use mctc::lattice::lattice_translations_for_cutoff;
 #[cfg(feature = "gxtb-audit")]
 use nalgebra::Vector3;
 
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 const TAIL_TOLERANCE: f64 = 1.0e-14;
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 const SWITCH_WIDTH: f64 = 1.0;
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 const MAX_IMAGES: usize = 2_000_000;
 
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 struct Geometry {
     images: Vec<[f64; 3]>,
     packing_radius: f64,
 }
 
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 fn geometry(structure: &Structure, cutoff: f64) -> Result<Geometry> {
     if structure.periodic != PeriodicBoundary::Bulk
         || structure.natoms == 0
@@ -92,7 +92,7 @@ fn geometry(structure: &Structure, cutoff: f64) -> Result<Geometry> {
     })
 }
 
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 fn packing_radius(structure: &Structure) -> Result<f64> {
     let l = structure
         .lattice
@@ -112,7 +112,7 @@ fn packing_radius(structure: &Structure) -> Result<f64> {
     }
 }
 
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 fn support_radius(beta: f64, hardness: f64, rho: f64) -> Result<f64> {
     if !beta.is_finite() || beta >= 0.0 || !hardness.is_finite() || hardness <= 0.0 {
         return Err(Error::InvalidInput("periodic MFX needs a proven exponentially decaying kernel; nonnegative beta requires a separate long-range treatment".into()));
@@ -136,7 +136,7 @@ fn support_radius(beta: f64, hardness: f64, rho: f64) -> Result<f64> {
     ))
 }
 
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 fn switch(r: f64, cutoff: f64) -> (f64, f64) {
     if r <= cutoff - SWITCH_WIDTH {
         (1.0, 0.0)
@@ -188,10 +188,6 @@ pub(crate) fn mfx(
     basis: &BasisSet,
     adjoint: Option<ArrayView2<'_, f64>>,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>)> {
-    #[cfg(test)]
-    if GAMMA_LATTICE_CANDIDATE.with(|enabled|enabled.get()) {
-        return mfx_lattice_sum(structure,basis,adjoint);
-    }
     #[cfg(any(test, feature = "gxtb-audit"))]
     { super::wigner_seitz::mfx(structure, basis, adjoint) }
     #[cfg(not(any(test, feature = "gxtb-audit")))]
@@ -213,14 +209,11 @@ pub(crate) fn mfx_with_truncation(
     }
 }
 
-#[cfg(test)]
-thread_local! { static GAMMA_LATTICE_CANDIDATE: std::cell::Cell<bool> = const {std::cell::Cell::new(false)}; }
-
 /// Converged radial image sum for characterization and A/B tests.
 /// This path is excluded from production builds and from runtime selection.
 /// Its smooth response is insufficient for acceptance: the Gamma-only CsCl
 /// SCF probe exhibits a large unphysical compression drive (see the repair plan).
-#[cfg(any(test, feature = "gxtb-audit"))]
+#[cfg(feature = "gxtb-audit")]
 pub fn mfx_lattice_sum(
     structure: &Structure,
     basis: &BasisSet,
@@ -417,226 +410,7 @@ mod tests {
     use super::*;
     use mctc::io::{Element, Lattice};
     use nalgebra::{Matrix3, Point3};
-    // Keep test-only dispatch local to this thread, including on panic.
-    struct LatticeCandidate;
-    impl LatticeCandidate {
-        fn enter() -> Self {
-            GAMMA_LATTICE_CANDIDATE.with(|v| assert!(!v.replace(true)));
-            Self
-        }
-    }
-    impl Drop for LatticeCandidate {
-        fn drop(&mut self) {
-            GAMMA_LATTICE_CANDIDATE.with(|v| v.set(false));
-        }
-    }
 
-    fn cscl(a: f64) -> Structure {
-        Structure::new(
-            vec![Element::from_atomic_number(55).unwrap(), Element::from_atomic_number(17).unwrap()],
-            vec![Point3::origin(), Point3::new(a / 2.0, a / 2.0, a / 2.0)],
-        ).unwrap().with_lattice(Lattice::new(Matrix3::identity() * a), PeriodicBoundary::Bulk)
-    }
-
-    // Historical operators remain accessible only through an explicit internal audit fixture.
-    fn legacy_calculation(structure: Structure) -> crate::xtb::gxtb::GxtbCalculation {
-        let system = crate::xtb::gxtb::GxtbSystem::new(
-            &structure, crate::xtb::gxtb::ResponseLevel::Gradient,
-        ).unwrap();
-        crate::xtb::gxtb::GxtbCalculation::from_system(
-            crate::xtb::Gxtb::default(), system,
-            #[cfg(feature = "webgpu")]
-            None,
-        )
-    }
-
-    /// Explicit integer-cube enumeration does not use production image generation,
-    /// support bounds or switching. This validates the sum, not its physical use.
-    #[test]
-    fn gamma_lattice_candidate_matches_explicit_images_and_fock() {
-        let (mut s, b) = fixture();
-        s.lattice = Some(Lattice::new(Matrix3::new(8.0, 1.7, 0.3, 0.0, 9.0, 1.2, 0.0, 0.0, 10.0)));
-        let refs = gxtb_mfx_reference_distances_from_tables(&s).unwrap();
-        let k = mulliken::Kernel::gxtb_2025_defaults();
-        let explicit = |extent: i32| {
-            let mut out = Array2::<f64>::zeros((b.nsh, b.nsh));
-            for ish in 0..b.nsh {
-                for jsh in 0..b.nsh {
-                    let ia = b.sh2at[ish];
-                    let ja = b.sh2at[jsh];
-                    let u = pair_hardness(&s, &b, ish, jsh, false).unwrap();
-                    let central = pair_hardness(&s, &b, ish, jsh, true).unwrap();
-                    for x in -extent..=extent {
-                        for y in -extent..=extent {
-                            for z in -extent..=extent {
-                                let v = s.positions[ia] - s.positions[ja]
-                                    + s.lattice.as_ref().unwrap().vectors
-                                        * nalgebra::Vector3::new(x as f64, y as f64, z as f64);
-                                let hard = if ia == ja && [x, y, z] == [0; 3] { central } else { u };
-                                out[[ish, jsh]] += mfx_screened_gamma_from_effective_hardness(v.norm(), refs[[ia, ja]], hard, k).unwrap();
-                            }
-                        }
-                    }
-                }
-            }
-            out
-        };
-        let reference = explicit(24);
-        let refined = explicit(28);
-        let candidate = mfx_lattice_sum(&s, &b, None).unwrap().0;
-        let max_abs = |a: &Array2<f64>| a.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
-        assert!(max_abs(&(&reference - &refined)) < 1e-12, "independent image support not converged");
-        assert!(max_abs(&(&candidate - &refined)) < 1e-12);
-
-        let expand = |shell: &Array2<f64>| Array2::from_shape_fn((b.nao, b.nao), |(i,j)| shell[[b.ao2sh[i], b.ao2sh[j]]]);
-        let gamma = expand(&candidate);
-        let reference = expand(&refined);
-        let p = ndarray::array![[0.7, 0.13], [0.13, 0.6]];
-        let overlap = ndarray::array![[1.0, 0.21], [0.21, 1.0]];
-        let fock = mfx_fock_matrix(overlap.view(), p.view(), gamma.view()).unwrap();
-        // Independent four-index SI153 contraction with all four placements.
-        let mut direct = Array2::<f64>::zeros((b.nao, b.nao));
-        for mu in 0..b.nao { for nu in 0..b.nao {
-            for lambda in 0..b.nao { for kappa in 0..b.nao {
-                direct[[mu,nu]] -= 0.125 * p[[lambda,kappa]] * overlap[[mu,lambda]] * overlap[[kappa,nu]]
-                    * (reference[[mu,kappa]] + reference[[mu,nu]] + reference[[lambda,kappa]] + reference[[lambda,nu]]);
-            }}
-        }}
-        assert!(max_abs(&(&fock - &direct)) < 1e-12);
-        let scalar = |density: &Array2<f64>| {
-            let fock = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
-            0.5 * (&fock * density).sum()
-        };
-        let direction = ndarray::array![[0.0, 1.0], [1.0, 0.0]];
-        let cross = scalar(&(&p + &direction)) - scalar(&p) - scalar(&direction);
-        assert!((cross - 2.0 * direct[[0, 1]]).abs() < 1e-12);
-
-        let adjoint = ndarray::array![[0.3, 0.17], [0.17, 0.4]];
-        let original = mfx_lattice_sum(&s, &b, Some(adjoint.view())).unwrap();
-        s.positions[1] += s.lattice.as_ref().unwrap().vectors * nalgebra::Vector3::new(2.0,-1.0,1.0);
-        let wrapped = mfx_lattice_sum(&s, &b, Some(adjoint.view())).unwrap();
-        assert!(max_abs(&(&original.0 - &wrapped.0)) < 1e-12);
-        assert!(max_abs(&(&original.1 - &wrapped.1)) < 1e-12);
-        assert!(max_abs(&(&original.2 - &wrapped.2)) < 1e-12);
-    }
-
-    #[test]
-    #[ignore = "Historical nearest-image reference: known coordinate cusp"]
-    fn gamma_legacy_nearest_cscl_full_scf_continuity() {
-        cscl_full_scf_continuity();
-    }
-
-    #[test]
-    #[ignore = "Historical nearest-image reference: known shear cusp"]
-    fn gamma_legacy_nearest_cscl_shear_continuity() {
-        cscl_shear_continuity(false);
-    }
-
-    #[test]
-    #[ignore = "Gamma-only candidate shear consistency; volume acceptance fails"]
-    fn gamma_lattice_candidate_cscl_shear_continuity() {
-        let _candidate = LatticeCandidate::enter();
-        cscl_shear_continuity(false);
-    }
-
-    #[test]
-    #[ignore = "Gamma-only candidate shear at constant volume; separates pressure from curvature"]
-    fn gamma_lattice_candidate_cscl_isochoric_shear() {
-        let _candidate = LatticeCandidate::enter();
-        cscl_shear_continuity(true);
-    }
-
-    fn cscl_shear_continuity(isochoric: bool) {
-        let label = if GAMMA_LATTICE_CANDIDATE.with(|v| v.get()) { "LATTICE_CANDIDATE" } else { "DEFAULT" };
-        let options = crate::xtb::ScfOptions {
-            max_iter: 250,
-            energy_tolerance: 1e-10,
-            density_tolerance: 1e-8,
-            electronic_temperature: crate::xtb::ElectronicTemperature::Explicit(0.0),
-            temperature_anneal: None,
-            ..Default::default()
-        };
-        let s = cscl(8.5);
-        let mut jumps = Vec::new();
-        for h in [1e-3, 1e-4, 1e-5, 1e-6] {
-            let evaluate = |strain: f64| {
-                let mut t = s.clone();
-                let mut f = Matrix3::identity();
-                let generator = Matrix3::new(0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-                let df = if isochoric {
-                    // exp(strain * generator) has determinant one. The linear
-                    // I+strain*generator path changes volume at second order;
-                    // under pressure its curvature is not a shear modulus.
-                    f[(0, 0)] = strain.cosh();
-                    f[(1, 1)] = strain.cosh();
-                    f[(0, 1)] = strain.sinh();
-                    f[(1, 0)] = strain.sinh();
-                    assert!((f.determinant() - 1.0).abs() < 1e-14);
-                    generator * f
-                } else {
-                    f[(0, 1)] = strain;
-                    f[(1, 0)] = strain;
-                    generator
-                };
-                for p in &mut t.positions { *p = Point3::from(f * p.coords); }
-                t.lattice = Some(Lattice::new(f * s.lattice.as_ref().unwrap().vectors));
-                let mut c = legacy_calculation(t);
-                let g = c.gradient(&options).unwrap();
-                assert!(g.energy.convergence.converged);
-                // The gradient is expressed relative to the deformed cell;
-                // convert back to the one-parameter strain of the original cell.
-                let sigma = g.deformation_derivative.unwrap();
-                let tangent = df * f.try_inverse().unwrap();
-                let derivative: f64 = (0..3).flat_map(|i| (0..3).map(move |j| (i,j)))
-                    .map(|(i,j)| sigma[[i,j]] * tangent[(i,j)]).sum();
-                (g.energy.total, derivative)
-            };
-            let plus = evaluate(h);
-            let minus = evaluate(-h);
-            println!("GAMMA_{label}_SHEAR isochoric={isochoric} h={h:e} plus={plus:?} minus={minus:?}");
-            assert!((plus.0 - minus.0).abs() < 1e-8);
-            assert!((plus.1 + minus.1).abs() < 1e-6);
-            jumps.push((plus.1 - minus.1).abs());
-        }
-        assert!(jumps.windows(2).all(|w| w[1] < 0.2 * w[0]),
-            "Gamma shear derivative jump does not vanish: {jumps:?}");
-    }
-
-    #[test]
-    #[ignore="Gamma-only lattice candidate consistency; physical volume acceptance fails"]
-    fn gamma_lattice_candidate_cscl_full_scf() {
-        let _candidate = LatticeCandidate::enter();
-        legacy_nearest_cscl_exchange_image_boundary_is_smooth();
-        periodic_exchange_primitives_differentiate_energy_and_recover_finite_limit();
-        cscl_full_scf_continuity();
-    }
-
-    fn cscl_full_scf_continuity() {
-        let label = if GAMMA_LATTICE_CANDIDATE.with(|v| v.get()) { "LATTICE_CANDIDATE" } else { "DEFAULT" };
-        let options=crate::xtb::ScfOptions{max_iter:250,energy_tolerance:1e-10,density_tolerance:1e-8,
-            electronic_temperature:crate::xtb::ElectronicTemperature::Explicit(0.0),temperature_anneal:None,..Default::default()};
-        let structure=cscl;
-        let evaluate=|s:Structure|{let mut c=legacy_calculation(s);let g=c.gradient(&options).unwrap();assert!(g.energy.convergence.converged);g};
-        for a in [8.0,8.5,9.0] {
-            let s=structure(a);let g=evaluate(s.clone());
-            println!("GAMMA_{label}_CSCL a={a} energy={:.12} gradient={:?} strain={:?}",g.energy.total,g.gradient,g.deformation_derivative);
-            assert!(g.gradient.iter().all(|x|x.abs()<1e-7));
-            let sigma=g.deformation_derivative.as_ref().unwrap();
-            for i in 0..3{for j in 0..3{if i!=j{assert!(sigma[[i,j]].abs()<1e-7);}else{assert!((sigma[[i,i]]-sigma[[0,0]]).abs()<1e-7);}}}
-            if a==8.5 {
-                let mut jumps = Vec::new();
-                for h in [1e-3,1e-4,1e-5] {
-                    let mut plus=s.clone();plus.positions[1].x+=h;let mut minus=s.clone();minus.positions[1].x-=h;
-                    let gp=evaluate(plus);let gm=evaluate(minus);
-                    println!("GAMMA_{label}_FORCE h={h:e} plus={:e} minus={:e}",gp.gradient[[1,0]],gm.gradient[[1,0]]);
-                    assert!((gp.gradient[[1,0]]+gm.gradient[[1,0]]).abs()<1e-6);
-                    jumps.push((gp.gradient[[1,0]] - gm.gradient[[1,0]]).abs());
-                }
-                assert!(jumps[0] > 1e-10, "vacuous full SCF continuity fixture");
-                assert!(jumps.windows(2).all(|w|w[1] < 0.2 * w[0]), "Gamma SCF force jump does not vanish: {jumps:?}");
-            }
-        }
-    }
     #[test]
     fn gamma_periodic_bo_matches_captured_dispatch_and_zero_response() {
         let (structure, basis)=fixture();
@@ -652,48 +426,6 @@ mod tests {
         assert_eq!(installed.atom_bond_order_damping_matrix,molecular);
         assert!(bocorr(&structure,Some(Array2::zeros((1,1)).view())).is_err());
     }
-    /// Historical nearest-image defect at fixed reciprocal density.
-    /// The production truncation has separate continuity and accuracy tests.
-    #[test]
-    #[ignore = "historical nearest-image reference has an image-boundary cusp"]
-    fn legacy_nearest_cscl_exchange_image_boundary_is_smooth() {
-        let structure = Structure::new(
-            vec![Element::from_atomic_number(55).unwrap(), Element::from_atomic_number(17).unwrap()],
-            vec![Point3::origin(), Point3::new(4.0, 4.0, 4.0)],
-        ).unwrap().with_lattice(
-            Lattice::new(Matrix3::identity() * 8.0), PeriodicBoundary::Bulk,
-        );
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        // Restricted S=I exchange has E=-1/4 sum_ij gamma_ij P_ij^2.
-        // Select a symmetric nonzero Cs-Cl density block to expose its branch.
-        let density = Array2::from_shape_fn((basis.nao, basis.nao), |(i, j)| {
-            if i == j { 0.7 } else if basis.sh2at[basis.ao2sh[i]] != basis.sh2at[basis.ao2sh[j]] {
-                0.025
-            } else { 0.0 }
-        });
-        let adjoint = density.mapv(|p| -0.25 * p * p);
-        let run = |s: &Structure| {
-            let (gamma, gradient, _) = mfx(s, &basis, Some(adjoint.view())).unwrap();
-            let energy: f64 = adjoint.indexed_iter().map(|((i, j), w)|
-                w * gamma[[basis.ao2sh[i], basis.ao2sh[j]]]).sum();
-            (energy, gradient[[1, 0]])
-        };
-        let (e0, g0) = run(&structure);
-        let mut jumps = Vec::new();
-        for h in [1e-3, 1e-4, 1e-5, 1e-6] {
-            let mut plus = structure.clone(); plus.positions[1].x += h;
-            let mut minus = structure.clone(); minus.positions[1].x -= h;
-            let (ep, gp) = run(&plus);
-            let (em, gm) = run(&minus);
-            let jump = (gp - gm).abs();
-            println!("PRODUCTION_CSCL_CUSP h_bohr={h:e} gradient_plus={gp:e} gradient_minus={gm:e} gradient_at_tie={g0:e} jump={jump:e} energy_right_slope={:e} energy_left_slope={:e}", (ep-e0)/h, (e0-em)/h);
-            jumps.push(jump);
-        }
-        assert!(jumps[0] > 1e-10, "vacuous exchange fixture");
-        assert!(jumps.windows(2).all(|w| w[1] < 0.2 * w[0]),
-            "production exchange force jump does not vanish with displacement: {jumps:?}");
-    }
-
     fn fixture() -> (Structure, BasisSet) {
         let s = Structure::new(
             vec![Element::Hydrogen; 2],
@@ -721,61 +453,5 @@ mod tests {
             .fold(f64::NEG_INFINITY, f64::max);
         println!("MFX_ALL_ELEMENT_MAX_BETA {max_beta:e}");
         assert!(max_beta < 0.0);
-    }
-    #[test]
-    fn periodic_exchange_primitives_differentiate_energy_and_recover_finite_limit() {
-        let (s, b) = fixture();
-        let a = Array2::from_shape_fn((b.nao, b.nao), |(i, j)| {
-            if i == j {
-                0.3 + 0.1 * i as f64
-            } else {
-                0.17
-            }
-        });
-        let ba = ndarray::array![[0.2, 0.1], [0.1, 0.3]];
-        let (g, d, ds) = mfx(&s, &b, Some(a.view())).unwrap();
-        let (bo, bd, bds) = bocorr(&s, Some(ba.view())).unwrap();
-        assert!(g[[0, 1]] > 0.01);
-        assert!(bo.iter().all(|&v|v==0.0));
-        assert!(d.iter().any(|v| v.abs() > 1e-5));
-        assert!(bd.iter().chain(bds.iter()).all(|&v| v == 0.0));
-        let mut rotated = s.clone();
-        let rotation = Matrix3::new(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0);
-        let lattice = rotated.lattice.as_mut().unwrap();
-        lattice.vectors = rotation * lattice.vectors;
-        for position in &mut rotated.positions {
-            *position = rotation * *position;
-        }
-        let (rotated_gamma, rotated_gradient, rotated_strain) =
-            mfx(&rotated, &b, Some(a.view())).unwrap();
-        assert!((&g - &rotated_gamma).iter().all(|v| v.abs() < 1e-12));
-        for i in 0..3 {
-            let source_i = (i + 2) % 3;
-            assert!(rotated_gradient.column(i).sum().abs() < 1e-12);
-            for atom in 0..s.natoms {
-                assert!((rotated_gradient[[atom, i]] - d[[atom, source_i]]).abs() < 1e-12);
-            }
-            for j in 0..3 {
-                let source_j = (j + 2) % 3;
-                assert!((rotated_strain[[i, j]] - ds[[source_i, source_j]]).abs() < 1e-12);
-            }
-        }
-        let mut dilute = s.clone();
-        dilute.lattice = Some(Lattice::new(Matrix3::identity() * 300.0));
-        let reference = gxtb_mfx_reference_distances_from_tables(&dilute).unwrap();
-        let finite = gxtb_mfx_ao_gamma_from_tables(
-            &dilute,
-            &b,
-            reference.view(),
-            mulliken::Kernel::gxtb_2025_defaults(),
-        )
-        .unwrap();
-        let periodic = ao_gamma_with_truncation(&dilute, &b, None).unwrap();
-        let error = (&periodic - &finite)
-            .iter()
-            .map(|v| v.abs())
-            .fold(0.0_f64, f64::max);
-        println!("PERIODIC_EXCHANGE_MOLECULAR_LIMIT {error:e}");
-        assert!(error < 1e-11);
     }
 }

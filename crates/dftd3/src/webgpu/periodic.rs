@@ -249,26 +249,6 @@ impl GpuPeriodicD3 {
         Self::with_capacity_damping(context, structure, damping, cutoff, convention, per_lane).await
     }
 
-    #[cfg(test)]
-    async fn with_capacity(
-        context: Arc<GpuD3Context>,
-        structure: &Structure,
-        parameters: D3Parameters,
-        cutoff: D3Cutoff,
-        convention: PeriodicGradientConvention,
-        per_lane: u32,
-    ) -> GpuResult<Self> {
-        Self::with_capacity_damping(
-            context,
-            structure,
-            D3DampingParameters::Bj(parameters),
-            cutoff,
-            convention,
-            per_lane,
-        )
-        .await
-    }
-
     async fn with_capacity_damping(
         context: Arc<GpuD3Context>,
         structure: &Structure,

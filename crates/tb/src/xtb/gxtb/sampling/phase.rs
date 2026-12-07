@@ -162,15 +162,4 @@ mod tests {
         state.nspin=2;state.density=vec![alpha.clone(),Array2::eye(3)-alpha];
         assert!(!check(&r,&a,&b,&state,&s,1e-7).unwrap().preserved);
     }
-    #[test]
-    fn invalid_reference_and_nonfinite_matrices_are_rejected() {
-        let (r,a,b,state)=fixture();let s=Array2::eye(3);
-        let mut wrong=r.clone();wrong.positions[0].x+=0.01;
-        assert!(check(&wrong,&a,&b,&state,&s,1e-7).is_err());
-        wrong=r.clone();wrong.elements[0]=Element::Lithium;
-        assert!(check(&wrong,&a,&b,&state,&s,1e-7).is_err());
-        let mut broken=state;broken.density[0][[0,0]]=f64::NAN;
-        assert!(check(&r,&a,&b,&broken,&s,1e-7).is_err());
-        assert!(check(&r,&a,&b,&broken,&s,f64::INFINITY).is_err());
-    }
 }

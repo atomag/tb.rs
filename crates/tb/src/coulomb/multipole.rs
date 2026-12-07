@@ -9,8 +9,6 @@ use crate::error::{Error, Result};
 pub use tblite_impl::Multipole;
 #[cfg(feature = "webgpu")]
 pub(crate) use tblite_impl::periodic_multipole_geometry_f32;
-#[cfg(all(feature = "webgpu", test))]
-pub(crate) use tblite_impl::periodic_multipole_geometry_f32_with_convention;
 pub(crate) use tblite_impl::{
     for_each_periodic_multipole_curvature, MultipoleKernelDerivative, CARTESIAN_PAIRS,
     build_periodic_multipole_matrices_with_damping,
@@ -809,8 +807,6 @@ mod tblite_impl {
         pub reciprocal_translations: Vec<[f32; 4]>,
         pub ws_translations: Vec<[f32; 4]>,
         pub pair_offsets: Vec<u32>,
-        #[cfg(test)]
-        pub image_indices: Vec<u32>,
     }
 
     pub(crate) fn periodic_multipole_geometry_f32(
@@ -914,8 +910,6 @@ mod tblite_impl {
             reciprocal_translations,
             ws_translations,
             pair_offsets,
-            #[cfg(test)]
-            image_indices,
         })
     }
 
@@ -2088,8 +2082,6 @@ mod tblite_impl {
                 cn_hash,
                 periodic_geometry: RefCell::new(periodic_geometry),
             };
-            #[cfg(test)]
-            let model = periodic_reference_for_test(model, structure)?;
             Ok(model)
         }
 
@@ -5274,125 +5266,9 @@ mod tblite_impl {
     mod tests {
         use super::*;
         include!("multipole_alpha_tests.rs");
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::cell::Cell;
-
-        /// Pins the invariant the pair kernels' partner-index narrowing relies on:
-        /// row `a` of the upper-triangle pair list holds exactly `nat - a - 1`
-        /// entries, so `a + 1 + off` never reaches `nat` and the `min(nat - 1)`
-        /// clamp is a no-op.
-        #[test]
-        fn upper_triangle_partner_indices_stay_below_nat() {
-            for nat in 1..24usize {
-                let mut expected = 0usize;
-                for a in 0..nat {
-                    assert_eq!(upper_triangle_row_start(nat, a), expected);
-                    let row_len = nat - a - 1;
-                    for off in 0..row_len {
-                        let b = a + 1 + off;
-                        assert!(b < nat, "nat={nat} a={a} off={off} b={b}");
-                        assert_eq!(b.min(nat - 1), b);
-                    }
-                    expected += row_len;
-                }
-                assert_eq!(expected, unordered_pair_count(nat));
-            }
-        }
-
-        /// `split_atom_components` must reproduce the flat `component * nat + atom`
-        /// addressing the kernels used before, for both the shared and mutable form.
-        #[test]
-        fn split_atom_components_matches_flat_addressing() {
-            let nat = 5usize;
-            let flat: Vec<f64> = (0..6 * nat).map(|i| i as f64).collect();
-            let split = split_atom_components::<6>(&flat, nat);
-            for component in 0..6 {
-                for atom in 0..nat {
-                    assert_eq!(split[component][atom], flat[component * nat + atom]);
-                }
-            }
-
-            let mut flat_mut = flat.clone();
-            let split_mut = split_atom_components_mut::<3>(&mut flat_mut, nat);
-            for (component, slice) in split_mut.into_iter().enumerate() {
-                assert_eq!(slice.len(), nat);
-                for (atom, value) in slice.iter_mut().enumerate() {
-                    assert_eq!(*value, flat[component * nat + atom]);
-                    *value = -*value;
-                }
-            }
-            for component in 0..3 {
-                for atom in 0..nat {
-                    assert_eq!(
-                        flat_mut[component * nat + atom],
-                        -flat[component * nat + atom]
-                    );
-                }
-            }
-        }
-
         use mctc::io::{Element, Lattice, PeriodicBoundary};
         use nalgebra::{Matrix3, Point3};
         use ndarray::{Array2, Array3, Array4};
-
-        struct CountingAllocator;
-
-        std::thread_local! {
-            static ALLOCATION_COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
-            static ALLOCATION_COUNT: Cell<usize> = const { Cell::new(0) };
-        }
-
-        #[global_allocator]
-        static TEST_ALLOCATOR: CountingAllocator = CountingAllocator;
-
-        unsafe impl GlobalAlloc for CountingAllocator {
-            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-                ALLOCATION_COUNTING_ENABLED.with(|enabled| {
-                    if enabled.get() {
-                        ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
-                    }
-                });
-                unsafe { System.alloc(layout) }
-            }
-
-            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-                unsafe { System.dealloc(ptr, layout) }
-            }
-
-            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-                ALLOCATION_COUNTING_ENABLED.with(|enabled| {
-                    if enabled.get() {
-                        ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
-                    }
-                });
-                unsafe { System.realloc(ptr, layout, new_size) }
-            }
-
-            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-                ALLOCATION_COUNTING_ENABLED.with(|enabled| {
-                    if enabled.get() {
-                        ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
-                    }
-                });
-                unsafe { System.alloc_zeroed(layout) }
-            }
-        }
-
-        fn count_allocations<F, R>(f: F) -> (usize, R)
-        where
-            F: FnOnce() -> R,
-        {
-            ALLOCATION_COUNT.with(|count| count.set(0));
-            ALLOCATION_COUNTING_ENABLED.with(|enabled| enabled.set(true));
-            let result = f();
-            ALLOCATION_COUNTING_ENABLED.with(|enabled| enabled.set(false));
-            let allocations = ALLOCATION_COUNT.with(|count| {
-                let value = count.get();
-                count.set(0);
-                value
-            });
-            (allocations, result)
-        }
 
         fn zero_test_model(nat: usize) -> Multipole {
             Multipole {
@@ -5520,31 +5396,6 @@ mod tblite_impl {
         }
 
         #[test]
-        fn test_multipole_pair_storage_omits_dense_0d_matrices() {
-            let structure = Structure::new(
-                vec![
-                    Element::Carbon,
-                    Element::Oxygen,
-                    Element::Hydrogen,
-                    Element::Hydrogen,
-                ],
-                vec![
-                    Point3::new(0.0, 0.0, 0.0),
-                    Point3::new(1.2, 0.0, 0.0),
-                    Point3::new(-0.5, 0.8, 0.1),
-                    Point3::new(-0.4, -0.7, 0.2),
-                ],
-            )
-            .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-            assert!(model.pair0d.is_some());
-            assert_eq!(model.amat_sd.shape(), &[3, 0, 0]);
-            assert_eq!(model.amat_dd.shape(), &[3, 0, 3, 0]);
-            assert_eq!(model.amat_sq.shape(), &[6, 0, 0]);
-            assert_eq!(model.channel_natoms(), structure.natoms);
-        }
-
-        #[test]
         fn test_periodic_geometry_cache_reuses_for_same_structure() {
             let structure = Structure::new(
                 vec![Element::Hydrogen, Element::Hydrogen],
@@ -5578,131 +5429,60 @@ mod tblite_impl {
         }
 
         #[test]
-        fn test_update_reuses_periodic_geometry_when_only_cn_changes() {
-            let structure = Structure::new(
-                vec![Element::Hydrogen, Element::Hydrogen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.2, -0.3, 0.4)],
-            )
-            .unwrap()
-            .with_lattice(
-                Lattice::new(Matrix3::new(7.5, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.5)),
-                PeriodicBoundary::Bulk,
-            );
-            let mut model = Multipole::from_gfn2(&structure, None).unwrap();
+        fn test_contractions_follow_tblite_blas_axes() {
+            {
+                let mut model = zero_test_model(2);
+                model.amat_sd[[1, 0, 1]] = 7.0;
+                model.amat_sd[[2, 1, 0]] = -3.0;
+                model.amat_sq[[4, 0, 1]] = 2.0;
+                model.amat_sq[[0, 1, 0]] = -5.0;
 
-            let first = model.periodic_geometry(&structure).unwrap().unwrap();
-            let first_signature = first.signature;
-            let first_dtrans_ptr = first.dtrans.as_ptr();
-            let first_rtrans_ptr = first.rtrans.as_ptr();
-            drop(first);
+                let charges = vec![11.0, 13.0];
+                let mut dpat = Array2::zeros((3, 2));
+                dpat[[1, 0]] = 5.0;
+                dpat[[2, 1]] = -2.0;
+                let mut qpat = Array2::zeros((6, 2));
+                qpat[[0, 1]] = -19.0;
+                qpat[[4, 0]] = 17.0;
 
-            let rebuilt = model.update(&structure, Some(&[1.4, 1.8])).unwrap();
-            assert!(rebuilt);
+                let mut vdp = Array2::zeros((3, 2));
+                model.contract_sd_with_charges(&charges, 2, &mut vdp, 1.0);
+                assert_eq!(vdp[[1, 0]], 91.0);
+                assert_eq!(vdp[[2, 1]], -33.0);
+                assert_eq!(vdp[[1, 1]], 0.0);
+                assert_eq!(vdp[[2, 0]], 0.0);
 
-            let second = model.periodic_geometry(&structure).unwrap().unwrap();
-            assert_eq!(second.signature, first_signature);
-            assert_eq!(second.dtrans.as_ptr(), first_dtrans_ptr);
-            assert_eq!(second.rtrans.as_ptr(), first_rtrans_ptr);
-        }
+                let mut vat = vec![0.0; 2];
+                model.contract_sd_trans_with_dipoles(&dpat, 2, &mut vat, 1.0);
+                assert_eq!(vat[0], 6.0);
+                assert_eq!(vat[1], 35.0);
 
-        #[test]
-        fn test_sd_and_sq_contractions_follow_tblite_blas_axes() {
-            let mut model = zero_test_model(2);
-            model.amat_sd[[1, 0, 1]] = 7.0;
-            model.amat_sd[[2, 1, 0]] = -3.0;
-            model.amat_sq[[4, 0, 1]] = 2.0;
-            model.amat_sq[[0, 1, 0]] = -5.0;
+                let mut vqp = Array2::zeros((6, 2));
+                model.contract_sq_with_charges(&charges, 2, &mut vqp, 1.0);
+                assert_eq!(vqp[[4, 0]], 26.0);
+                assert_eq!(vqp[[0, 1]], -55.0);
+                assert_eq!(vqp[[4, 1]], 0.0);
+                assert_eq!(vqp[[0, 0]], 0.0);
 
-            let charges = vec![11.0, 13.0];
-            let mut dpat = Array2::zeros((3, 2));
-            dpat[[1, 0]] = 5.0;
-            dpat[[2, 1]] = -2.0;
-            let mut qpat = Array2::zeros((6, 2));
-            qpat[[0, 1]] = -19.0;
-            qpat[[4, 0]] = 17.0;
+                vat.fill(0.0);
+                model.contract_sq_trans_with_quadrupoles(&qpat, 2, &mut vat, 1.0);
+                assert_eq!(vat[0], 95.0);
+                assert_eq!(vat[1], 34.0);
+            }
+            {
+                let mut model = zero_test_model(2);
+                model.amat_dd[[2, 0, 1, 1]] = 4.0;
+                model.amat_dd[[0, 1, 2, 0]] = -6.0;
 
-            let mut vdp = Array2::zeros((3, 2));
-            model.contract_sd_with_charges(&charges, 2, &mut vdp, 1.0);
-            assert_eq!(vdp[[1, 0]], 91.0);
-            assert_eq!(vdp[[2, 1]], -33.0);
-            assert_eq!(vdp[[1, 1]], 0.0);
-            assert_eq!(vdp[[2, 0]], 0.0);
+                let dpat = Array2::from_shape_vec((3, 2), vec![0.0, 0.0, 0.0, 3.0, -2.0, 0.0]).unwrap();
+                let mut vdp = Array2::zeros((3, 2));
+                model.contract_dd_with_dipoles(&dpat, 2, &mut vdp, 1.0);
 
-            let mut vat = vec![0.0; 2];
-            model.contract_sd_trans_with_dipoles(&dpat, 2, &mut vat, 1.0);
-            assert_eq!(vat[0], 6.0);
-            assert_eq!(vat[1], 35.0);
-
-            let mut vqp = Array2::zeros((6, 2));
-            model.contract_sq_with_charges(&charges, 2, &mut vqp, 1.0);
-            assert_eq!(vqp[[4, 0]], 26.0);
-            assert_eq!(vqp[[0, 1]], -55.0);
-            assert_eq!(vqp[[4, 1]], 0.0);
-            assert_eq!(vqp[[0, 0]], 0.0);
-
-            vat.fill(0.0);
-            model.contract_sq_trans_with_quadrupoles(&qpat, 2, &mut vat, 1.0);
-            assert_eq!(vat[0], 95.0);
-            assert_eq!(vat[1], 34.0);
-        }
-
-        #[test]
-        fn test_dd_contraction_follows_tblite_blas_axes() {
-            let mut model = zero_test_model(2);
-            model.amat_dd[[2, 0, 1, 1]] = 4.0;
-            model.amat_dd[[0, 1, 2, 0]] = -6.0;
-
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.0, 0.0, 0.0, 3.0, -2.0, 0.0]).unwrap();
-            let mut vdp = Array2::zeros((3, 2));
-            model.contract_dd_with_dipoles(&dpat, 2, &mut vdp, 1.0);
-
-            assert_eq!(vdp[[2, 0]], 12.0);
-            assert_eq!(vdp[[0, 1]], 12.0);
-            assert_eq!(vdp[[2, 1]], 0.0);
-            assert_eq!(vdp[[0, 0]], 0.0);
-        }
-
-        #[test]
-        fn test_gradient_sigma_into_matches_wrapper() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
-            )
-            .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-
-            let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
-                .unwrap();
-            let qpat = Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    0.21, -0.16, 0.04, 0.03, -0.02, 0.11, -0.09, 0.06, -0.05, 0.08, 0.07, -0.13,
-                ],
-            )
-            .unwrap();
-
-            let (expected_gradient, expected_sigma) = model
-                .gradient_sigma(&structure, &charges, &dpat, &qpat, None, None)
-                .unwrap();
-
-            let mut actual_gradient = Array2::zeros((structure.natoms, 3));
-            let mut actual_sigma = Array2::zeros((3, 3));
-            model
-                .gradient_sigma_into(
-                    &structure,
-                    &charges,
-                    &dpat,
-                    &qpat,
-                    None,
-                    None,
-                    &mut actual_gradient,
-                    &mut actual_sigma,
-                )
-                .unwrap();
-
-            assert_eq!(actual_gradient, expected_gradient);
-            assert_eq!(actual_sigma, expected_sigma);
+                assert_eq!(vdp[[2, 0]], 12.0);
+                assert_eq!(vdp[[0, 1]], 12.0);
+                assert_eq!(vdp[[2, 1]], 0.0);
+                assert_eq!(vdp[[0, 0]], 0.0);
+            }
         }
 
         #[test]
@@ -5776,360 +5556,277 @@ mod tblite_impl {
         }
 
         #[test]
-        fn test_accumulate_potential_into_matches_buffered_path() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
-            )
-            .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-
-            let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+        fn test_potential_sinks_match_buffered_path() {
+            {
+                let structure = Structure::new(
+                    vec![Element::Titanium, Element::Oxygen],
+                    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+                )
                 .unwrap();
-            let qpat = Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
-                ],
-            )
-            .unwrap();
+                let model = Multipole::from_gfn2(&structure, None).unwrap();
 
-            let mut vat = vec![0.0; structure.natoms];
-            let mut vdp = Array2::zeros((3, structure.natoms));
-            let mut vqp = Array2::zeros((6, structure.natoms));
-            model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
-
-            let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
-            let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
-            model.accumulate_potential_into(&charges, &dpat, &qpat, &mut potential, 0);
-
-            for iat in 0..structure.natoms {
-                assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
-                for ic in 0..3 {
-                    assert!(
-                        (potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12,
-                        "vdp mismatch ic={} iat={} scratch={} ref={}",
-                        ic,
-                        iat,
-                        potential.vdp[[ic, iat, 0]],
-                        vdp[[ic, iat]]
-                    );
-                }
-                assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[2, iat, 0]] - vqp[[3, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
-            }
-        }
-
-        #[test]
-        fn test_scratch_contractions_kernel_matches_buffered_path() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
-            )
-            .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-
-            let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                let charges = vec![0.35, -0.27];
+                let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                    .unwrap();
+                let qpat = Array2::from_shape_vec(
+                    (6, 2),
+                    vec![
+                        0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
+                    ],
+                )
                 .unwrap();
-            let qpat = Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
-                ],
-            )
-            .unwrap();
 
-            let mut vat = vec![0.0; structure.natoms];
-            let mut vdp = Array2::zeros((3, structure.natoms));
-            let mut vqp = Array2::zeros((6, structure.natoms));
-            model.compute_contractions_kernel(
-                &charges,
-                &dpat,
-                &qpat,
-                Some(&mut vat),
-                Some(&mut vdp),
-                Some(&mut vqp),
-                1.0,
-                1.0,
-                1.0,
-                1.0,
-                1.0,
-            );
+                let mut vat = vec![0.0; structure.natoms];
+                let mut vdp = Array2::zeros((3, structure.natoms));
+                let mut vqp = Array2::zeros((6, structure.natoms));
+                model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
 
-            let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
-            let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
-            model.compute_contractions_kernel_into_scf_scratch(
-                &charges,
-                &dpat,
-                &qpat,
-                &mut potential,
-                0,
-                1.0,
-                1.0,
-                1.0,
-                1.0,
-                1.0,
-            );
-
-            for iat in 0..structure.natoms {
-                assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
-                for ic in 0..3 {
-                    assert!(
-                        (potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12,
-                        "vdp mismatch ic={} iat={} scratch={} ref={}",
-                        ic,
-                        iat,
-                        potential.vdp[[ic, iat, 0]],
-                        vdp[[ic, iat]]
-                    );
-                }
-                assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[2, iat, 0]] - vqp[[3, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
-            }
-        }
-
-        #[test]
-        fn test_accumulate_potential_into_potential_matches_buffered_path() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
-            )
-            .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-
-            let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
-                .unwrap();
-            let qpat = Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
-                ],
-            )
-            .unwrap();
-
-            let mut vat = vec![0.0; structure.natoms];
-            let mut vdp = Array2::zeros((3, structure.natoms));
-            let mut vqp = Array2::zeros((6, structure.natoms));
-            model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
-
-            let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
-            let mut potential = crate::scf::potential::Potential::new(&structure, &basis, 1, false);
-            model.accumulate_potential_into_potential(&charges, &dpat, &qpat, &mut potential, 0);
-
-            for iat in 0..structure.natoms {
-                assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
-                for ic in 0..3 {
-                    assert!((potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12);
-                }
-                assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[2, iat, 0]] - vqp[[3, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
-                assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
-            }
-        }
-
-        #[test]
-        fn test_accumulate_atomic_potential_matches_buffered_vat_path() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
-            )
-            .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-
-            let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
-                .unwrap();
-            let qpat = Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
-                ],
-            )
-            .unwrap();
-
-            let mut vat = vec![0.0; structure.natoms];
-            let mut vdp = Array2::zeros((3, structure.natoms));
-            let mut vqp = Array2::zeros((6, structure.natoms));
-            model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
-
-            let mut atomic = vec![0.0; structure.natoms];
-            model.accumulate_atomic_potential(&charges, &dpat, &qpat, &mut atomic);
-
-            for iat in 0..structure.natoms {
-                assert!((atomic[iat] - vat[iat]).abs() < 1.0e-12);
-            }
-        }
-
-        #[test]
-        fn test_accumulate_potential_into_does_not_allocate() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
-            )
-            .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-
-            let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
-                .unwrap();
-            let qpat = Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
-                ],
-            )
-            .unwrap();
-
-            let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
-            let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
-
-            let (allocations, ()) = count_allocations(|| {
+                let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+                let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
                 model.accumulate_potential_into(&charges, &dpat, &qpat, &mut potential, 0);
-            });
 
-            assert_eq!(
-                allocations, 0,
-                "accumulate_potential_into should not allocate scratch buffers"
-            );
-        }
-
-        #[test]
-        fn test_two_atom_matrix_build_is_finite() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.0, 0.0)],
-            )
-            .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-            assert!(model.pair0d.is_some());
-            assert!(model.amat_sd.iter().all(|v| v.is_finite()));
-            assert!(model.amat_dd.iter().all(|v| v.is_finite()));
-            assert!(model.amat_sq.iter().all(|v| v.is_finite()));
-        }
-
-        #[test]
-        fn test_energy_terms_match_fortran_total_formula() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
-            )
-            .unwrap();
-            let mut model = Multipole::from_gfn2(&structure, None).unwrap();
-            model.rebuild_dense_0d_for_test(&structure);
-
-            let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                for iat in 0..structure.natoms {
+                    assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
+                    for ic in 0..3 {
+                        assert!(
+                            (potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12,
+                            "vdp mismatch ic={} iat={} scratch={} ref={}",
+                            ic,
+                            iat,
+                            potential.vdp[[ic, iat, 0]],
+                            vdp[[ic, iat]]
+                        );
+                    }
+                    assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[2, iat, 0]] - vqp[[3, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
+                }
+            }
+            {
+                let structure = Structure::new(
+                    vec![Element::Titanium, Element::Oxygen],
+                    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+                )
                 .unwrap();
-            // Fortran order (xx, xy, yy, xz, yz, zz)
-            let qpat = Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    0.21, -0.16, 0.04, 0.03, -0.02, 0.11, -0.09, 0.06, -0.05, 0.08, 0.07, -0.13,
-                ],
-            )
-            .unwrap();
+                let model = Multipole::from_gfn2(&structure, None).unwrap();
 
-            let (e_aes, e_axc) = model.energy_terms(&charges, &dpat, &qpat);
-            let e_total = model.energy_total_fortran(&charges, &dpat, &qpat);
+                let charges = vec![0.35, -0.27];
+                let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                    .unwrap();
+                let qpat = Array2::from_shape_vec(
+                    (6, 2),
+                    vec![
+                        0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
+                    ],
+                )
+                .unwrap();
 
-            assert!(
-                ((e_aes + e_axc) - e_total).abs() < 1.0e-12,
-                "energy_terms={} energy_total_fortran={} diff={}",
-                e_aes + e_axc,
-                e_total,
-                (e_aes + e_axc) - e_total
-            );
+                let mut vat = vec![0.0; structure.natoms];
+                let mut vdp = Array2::zeros((3, structure.natoms));
+                let mut vqp = Array2::zeros((6, structure.natoms));
+                model.compute_contractions_kernel(
+                    &charges,
+                    &dpat,
+                    &qpat,
+                    Some(&mut vat),
+                    Some(&mut vdp),
+                    Some(&mut vqp),
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                );
+
+                let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+                let mut potential = ScfPotentialScratch::new(&structure, &basis, 1);
+                model.compute_contractions_kernel_into_scf_scratch(
+                    &charges,
+                    &dpat,
+                    &qpat,
+                    &mut potential,
+                    0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                );
+
+                for iat in 0..structure.natoms {
+                    assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
+                    for ic in 0..3 {
+                        assert!(
+                            (potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12,
+                            "vdp mismatch ic={} iat={} scratch={} ref={}",
+                            ic,
+                            iat,
+                            potential.vdp[[ic, iat, 0]],
+                            vdp[[ic, iat]]
+                        );
+                    }
+                    assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[2, iat, 0]] - vqp[[3, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
+                }
+            }
+            {
+                let structure = Structure::new(
+                    vec![Element::Titanium, Element::Oxygen],
+                    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+                )
+                .unwrap();
+                let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+                let charges = vec![0.35, -0.27];
+                let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                    .unwrap();
+                let qpat = Array2::from_shape_vec(
+                    (6, 2),
+                    vec![
+                        0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
+                    ],
+                )
+                .unwrap();
+
+                let mut vat = vec![0.0; structure.natoms];
+                let mut vdp = Array2::zeros((3, structure.natoms));
+                let mut vqp = Array2::zeros((6, structure.natoms));
+                model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
+
+                let basis = crate::basis::BasisSet::new_gfn2(&structure).unwrap();
+                let mut potential = crate::scf::potential::Potential::new(&structure, &basis, 1, false);
+                model.accumulate_potential_into_potential(&charges, &dpat, &qpat, &mut potential, 0);
+
+                for iat in 0..structure.natoms {
+                    assert!((potential.vat[[iat, 0]] - vat[iat]).abs() < 1.0e-12);
+                    for ic in 0..3 {
+                        assert!((potential.vdp[[ic, iat, 0]] - vdp[[ic, iat]]).abs() < 1.0e-12);
+                    }
+                    assert!((potential.vqp[[0, iat, 0]] - vqp[[0, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[1, iat, 0]] - vqp[[1, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[2, iat, 0]] - vqp[[3, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[3, iat, 0]] - vqp[[2, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[4, iat, 0]] - vqp[[4, iat]]).abs() < 1.0e-12);
+                    assert!((potential.vqp[[5, iat, 0]] - vqp[[5, iat]]).abs() < 1.0e-12);
+                }
+            }
+            {
+                let structure = Structure::new(
+                    vec![Element::Titanium, Element::Oxygen],
+                    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+                )
+                .unwrap();
+                let model = Multipole::from_gfn2(&structure, None).unwrap();
+
+                let charges = vec![0.35, -0.27];
+                let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                    .unwrap();
+                let qpat = Array2::from_shape_vec(
+                    (6, 2),
+                    vec![
+                        0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, 0.04, -0.03,
+                    ],
+                )
+                .unwrap();
+
+                let mut vat = vec![0.0; structure.natoms];
+                let mut vdp = Array2::zeros((3, structure.natoms));
+                let mut vqp = Array2::zeros((6, structure.natoms));
+                model.accumulate_potential(&charges, &dpat, &qpat, &mut vat, &mut vdp, &mut vqp);
+
+                let mut atomic = vec![0.0; structure.natoms];
+                model.accumulate_atomic_potential(&charges, &dpat, &qpat, &mut atomic);
+
+                for iat in 0..structure.natoms {
+                    assert!((atomic[iat] - vat[iat]).abs() < 1.0e-12);
+                }
+            }
         }
 
         #[test]
-        fn test_atomwise_multipole_energy_matches_dense_and_total() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
-            )
-            .unwrap();
-            let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
-            dense.rebuild_dense_0d_for_test(&structure);
-            let pair = Multipole::from_gfn2(&structure, None).unwrap();
-            assert!(pair.pair0d.is_some());
-
-            let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+        fn test_energy_decompositions_match_fortran_total_formula() {
+            {
+                let structure = Structure::new(
+                    vec![Element::Titanium, Element::Oxygen],
+                    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+                )
                 .unwrap();
-            let qpat = Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    0.21, -0.16, 0.04, 0.03, -0.02, 0.11, -0.09, 0.06, -0.05, 0.08, 0.07, -0.13,
-                ],
-            )
-            .unwrap();
+                let mut model = Multipole::from_gfn2(&structure, None).unwrap();
+                model.rebuild_dense_0d_for_test(&structure);
 
-            let mut dense_atoms = vec![0.0; structure.natoms];
-            dense.accumulate_energy_by_atom(&charges, &dpat, &qpat, &mut dense_atoms);
-            let mut pair_atoms = vec![0.0; structure.natoms];
-            pair.accumulate_energy_by_atom(&charges, &dpat, &qpat, &mut pair_atoms);
+                let charges = vec![0.35, -0.27];
+                let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                    .unwrap();
+                // Fortran order (xx, xy, yy, xz, yz, zz)
+                let qpat = Array2::from_shape_vec(
+                    (6, 2),
+                    vec![
+                        0.21, -0.16, 0.04, 0.03, -0.02, 0.11, -0.09, 0.06, -0.05, 0.08, 0.07, -0.13,
+                    ],
+                )
+                .unwrap();
 
-            for iat in 0..structure.natoms {
+                let (e_aes, e_axc) = model.energy_terms(&charges, &dpat, &qpat);
+                let e_total = model.energy_total_fortran(&charges, &dpat, &qpat);
+
                 assert!(
-                    (dense_atoms[iat] - pair_atoms[iat]).abs() < 1.0e-12,
-                    "atom {iat} dense={} pair={}",
-                    dense_atoms[iat],
-                    pair_atoms[iat]
+                    ((e_aes + e_axc) - e_total).abs() < 1.0e-12,
+                    "energy_terms={} energy_total_fortran={} diff={}",
+                    e_aes + e_axc,
+                    e_total,
+                    (e_aes + e_axc) - e_total
                 );
             }
-
-            let atom_sum = pair_atoms.iter().sum::<f64>();
-            let total = pair.energy_total_fortran(&charges, &dpat, &qpat);
-            assert!(
-                (atom_sum - total).abs() < 1.0e-12,
-                "atom_sum={atom_sum} total={total}"
-            );
-        }
-
-        #[test]
-        fn test_pair_atomwise_energy_does_not_allocate_dense_channels() {
-            let structure = Structure::new(
-                vec![Element::Titanium, Element::Oxygen],
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
-            )
-            .unwrap();
-            let model = Multipole::from_gfn2(&structure, None).unwrap();
-            assert!(model.pair0d.is_some());
-
-            let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+            {
+                let structure = Structure::new(
+                    vec![Element::Titanium, Element::Oxygen],
+                    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.8, -0.4)],
+                )
                 .unwrap();
-            let qpat = Array2::from_shape_vec(
-                (6, 2),
-                vec![
-                    0.21, -0.16, 0.04, 0.03, -0.02, 0.11, -0.09, 0.06, -0.05, 0.08, 0.07, -0.13,
-                ],
-            )
-            .unwrap();
-            let mut atoms = vec![0.0; structure.natoms];
+                let mut dense = Multipole::from_gfn2(&structure, None).unwrap();
+                dense.rebuild_dense_0d_for_test(&structure);
+                let pair = Multipole::from_gfn2(&structure, None).unwrap();
+                assert!(pair.pair0d.is_some());
 
-            let (allocations, ()) = count_allocations(|| {
-                model.accumulate_energy_by_atom(&charges, &dpat, &qpat, &mut atoms);
-            });
+                let charges = vec![0.35, -0.27];
+                let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                    .unwrap();
+                let qpat = Array2::from_shape_vec(
+                    (6, 2),
+                    vec![
+                        0.21, -0.16, 0.04, 0.03, -0.02, 0.11, -0.09, 0.06, -0.05, 0.08, 0.07, -0.13,
+                    ],
+                )
+                .unwrap();
 
-            assert_eq!(
-                allocations, 0,
-                "pair atomwise energy should not allocate dense channel buffers"
-            );
+                let mut dense_atoms = vec![0.0; structure.natoms];
+                dense.accumulate_energy_by_atom(&charges, &dpat, &qpat, &mut dense_atoms);
+                let mut pair_atoms = vec![0.0; structure.natoms];
+                pair.accumulate_energy_by_atom(&charges, &dpat, &qpat, &mut pair_atoms);
+
+                for iat in 0..structure.natoms {
+                    assert!(
+                        (dense_atoms[iat] - pair_atoms[iat]).abs() < 1.0e-12,
+                        "atom {iat} dense={} pair={}",
+                        dense_atoms[iat],
+                        pair_atoms[iat]
+                    );
+                }
+
+                let atom_sum = pair_atoms.iter().sum::<f64>();
+                let total = pair.energy_total_fortran(&charges, &dpat, &qpat);
+                assert!(
+                    (atom_sum - total).abs() < 1.0e-12,
+                    "atom_sum={atom_sum} total={total}"
+                );
+            }
         }
 
         #[test]

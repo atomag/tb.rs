@@ -14,8 +14,6 @@ workspace = true
 [features]
 default = []
 runtime-diagnostics = ["tb-core/runtime-diagnostics"]
-binary-audit-tests = []
-diagnostic-tests = []
 
 [dev-dependencies]
 serde_json.workspace = true

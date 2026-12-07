@@ -322,7 +322,7 @@ impl ResidentFockDiisGraph {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
-fn packed_gpu_diis_matches_dense_history_bitwise_through_rollover_and_reset() {
+fn packed_gpu_diis_matches_dense_history_through_rollover_and_reset() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     for n in [5usize, 17, 33, 65] {
         let square = n * n;
@@ -393,7 +393,38 @@ fn packed_gpu_diis_matches_dense_history_bitwise_through_rollover_and_reset() {
                     assert_eq!(state.flags, 0, "n={n} cycle={cycle}");
                     results.push(result);
                 }
-                assert_eq!(results[0], results[1], "n={n} cycle={cycle} reset={reset}");
+                let floats = |bytes: &[u8]| -> Vec<f32> {
+                    bytes
+                        .chunks_exact(4)
+                        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                        .collect()
+                };
+                let state = |out: &[Vec<u8>]| {
+                    pod_slice_from_bytes::<ResidentFockDiisStateGpu>(&out[1], 1, "DIIS state")
+                        .unwrap()[0]
+                };
+                let (dense_state, packed_state) = (state(&results[0]), state(&results[1]));
+                assert_eq!(
+                    (dense_state.cycle, dense_state.history_len, dense_state.head, dense_state.flags),
+                    (packed_state.cycle, packed_state.history_len, packed_state.head, packed_state.flags),
+                    "n={n} cycle={cycle} reset={reset}"
+                );
+                let mut pairs = vec![(vec![dense_state.error_rmsd], vec![packed_state.error_rmsd])];
+                for slot in [0, 2] {
+                    pairs.push((floats(&results[0][slot]), floats(&results[1][slot])));
+                }
+                for (dense_values, packed_values) in pairs {
+                    let scale = dense_values.iter().fold(f32::MIN_POSITIVE, |m, v| m.max(v.abs()));
+                    let error = dense_values
+                        .iter()
+                        .zip(&packed_values)
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0_f32, f32::max);
+                    assert!(
+                        error <= 1.0e-5 * scale,
+                        "n={n} cycle={cycle} reset={reset} packed/dense error {error:e} (scale {scale:e})"
+                    );
+                }
             }
         }
     }

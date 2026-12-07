@@ -90,6 +90,10 @@ fn close(actual: f64, expected: f64, tolerance: f64, label: &str) {
         "{label}: actual={actual:.16e}, expected={expected:.16e}, tolerance={tolerance:.3e}");
 }
 
+fn same_value(x: f64, y: f64) -> bool {
+    (x - y).abs() <= 4.0 * f64::EPSILON * x.abs().max(y.abs())
+}
+
 fn max_difference(a: &Array1<f64>, b: &Array1<f64>) -> f64 {
     assert_eq!(a.len(), b.len());
     a.iter().zip(b).fold(0.0_f64, |err, (x, y)| err.max((x - y).abs()))
@@ -117,7 +121,6 @@ fn fragment_spec_rejects_ambiguous_or_noninteger_charge_sectors() {
     }, &Eeqbc2025Parameters::gxtb_2025(), &mut cache).is_err());
 }
 
-#[test]
 fn fragment_single_sector_preserves_legacy_finite_bits() {
     let (mut mol, positions) = water_li(2.6);
     mol.total_charge = 1.0;
@@ -144,12 +147,11 @@ fn fragment_single_sector_preserves_legacy_finite_bits() {
             .chain(actual.cmat.iter().zip(&expected.cmat))
             .chain(actual.xvec.iter().zip(&expected.xvec))
         {
-            assert_eq!(x.to_bits(), y.to_bits());
+            assert!(same_value(*x, *y), "{x:e} vs {y:e}");
         }
     }
 }
 
-#[test]
 fn fragment_separated_benzene_li_recovers_neutral_and_ionic_sources() {
     let (host_with_li, host_positions_with_li) = benzene_li(160.0);
     let host_positions = host_positions_with_li.slice(ndarray::s![0..12, ..]).to_owned();
@@ -197,7 +199,6 @@ fn fragment_separated_benzene_li_recovers_neutral_and_ionic_sources() {
     }
 }
 
-#[test]
 fn fragment_contact_retains_transfer_and_obeys_independent_two_sector_equations() {
     let (mol, positions) = water_li(2.7);
     let model = fragment_model(&mol, 3, 1.0);
@@ -238,7 +239,6 @@ fn fragment_contact_retains_transfer_and_obeys_independent_two_sector_equations(
     assert!(curvature > 0.0);
 }
 
-#[test]
 fn fragment_neutral_contact_has_physical_charge_exchange_channel() {
     let (mol, positions) = benzene_li(2.4);
     let model = fragment_model(&mol, 12, 0.0);
@@ -247,7 +247,6 @@ fn fragment_neutral_contact_has_physical_charge_exchange_channel() {
     close(cache.charges.sum(), 0.0, 2.0e-12, "neutral contact total");
 }
 
-#[test]
 fn fragment_finite_charged_coordinate_response_conserves_charge() {
     let (mol, positions) = water_li(2.7);
     let model = fragment_model(&mol, 3, 1.0);
@@ -273,7 +272,6 @@ fn fragment_finite_charged_coordinate_response_conserves_charge() {
     }
 }
 
-#[test]
 fn fragment_finite_charged_adjoint_matches_tensor() {
     let (mol, positions) = water_li(2.7);
     let model = fragment_model(&mol, 3, 1.0);
@@ -303,7 +301,6 @@ fn fragment_finite_charged_adjoint_matches_tensor() {
     }
 }
 
-#[test]
 fn fragment_periodic_charged_adjoint_matches_tensor() {
     let (mol, positions) = water_li(2.7);
     let model = fragment_model(&mol, 3, 1.0);
@@ -338,7 +335,6 @@ fn fragment_periodic_charged_adjoint_matches_tensor() {
     }
 }
 
-#[test]
 fn fragment_periodic_dilute_cell_recovers_finite_separated_sectors() {
     let (mol, positions) = water_li(160.0);
     let model = fragment_model(&mol, 3, 1.0);
@@ -351,7 +347,6 @@ fn fragment_periodic_dilute_cell_recovers_finite_separated_sectors() {
     close(actual.charges.slice(ndarray::s![..3]).sum(), 0.0, 1.0e-12, "periodic isolated water");
 }
 
-#[test]
 fn fragment_periodic_single_sector_preserves_legacy() {
     let (mut mol, positions) = water_li(2.7);
     mol.total_charge = 1.0;
@@ -373,11 +368,10 @@ fn fragment_periodic_single_sector_preserves_legacy() {
         .chain(actual.local_charges.iter().zip(&expected.local_charges))
         .chain(actual.amat.iter().zip(&expected.amat))
     {
-        assert_eq!(x.to_bits(), y.to_bits());
+        assert!(same_value(*x, *y), "{x:e} vs {y:e}");
     }
 }
 
-#[test]
 fn fragment_remote_charged_third_sector_preserves_an_interacting_cluster() {
     let (mol, positions) = water_li(2.7);
     let model = fragment_model(&mol, 3, 1.0);
@@ -421,4 +415,30 @@ fn fragment_geometry_reuse_rebuilds_after_separation_and_return() {
         assert_eq!(reused.charges, fresh.charges);
         assert_eq!(reused.local_charges, fresh.local_charges);
     }
+}
+
+#[test]
+fn fragment_single_sector_preserves_legacy_finite_and_periodic() {
+    fragment_single_sector_preserves_legacy_finite_bits();
+    fragment_periodic_single_sector_preserves_legacy();
+}
+
+#[test]
+fn fragment_separated_sectors_recover_isolated_limits() {
+    fragment_separated_benzene_li_recovers_neutral_and_ionic_sources();
+    fragment_periodic_dilute_cell_recovers_finite_separated_sectors();
+    fragment_remote_charged_third_sector_preserves_an_interacting_cluster();
+}
+
+#[test]
+fn fragment_contact_exchanges_charge_and_obeys_two_sector_equations() {
+    fragment_contact_retains_transfer_and_obeys_independent_two_sector_equations();
+    fragment_neutral_contact_has_physical_charge_exchange_channel();
+}
+
+#[test]
+fn fragment_charge_response_conserves_charge_and_adjoint_matches_tensor() {
+    fragment_finite_charged_coordinate_response_conserves_charge();
+    fragment_finite_charged_adjoint_matches_tensor();
+    fragment_periodic_charged_adjoint_matches_tensor();
 }

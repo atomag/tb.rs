@@ -1,5 +1,3 @@
-cargo-features = ["profile-rustflags"]
-
 [workspace]
 members = [
     "tools/architecture-audit",
@@ -21,35 +19,13 @@ members = [
 ]
 resolver = "2"
 
-# Enzyme differentiates the CLI kernels during the fat-LTO link, so dev and
-# release keep fat LTO.
 [profile.dev]
-lto = "fat"
 debug = 0
 opt-level = 3
 
-# Tests do not enable Enzyme. Without LTO each test binary skips a whole-program link.
 [profile.test]
-lto = false
 debug = 0
 opt-level = 3
-
-# Enable Enzyme for the scalar kernels and the packages that link their derivatives.
-[profile.dev.package.tb-gxtb-scalar]
-rustflags = ["-Zautodiff=Enable", "-Clto=fat", "-Cembed-bitcode=yes"]
-
-[profile.dev.package.tb-cli]
-rustflags = ["-Zautodiff=Enable"]
-
-# Tests build without the `enzyme` feature, so the scalar kernels need no autodiff LTO.
-[profile.test.package.tb-gxtb-scalar]
-rustflags = []
-
-[profile.release.package.tb-gxtb-scalar]
-rustflags = ["-Zautodiff=Enable", "-Clto=fat", "-Cembed-bitcode=yes"]
-
-[profile.release.package.tb-cli]
-rustflags = ["-Zautodiff=Enable"]
 
 [profile.release]
 debug = false

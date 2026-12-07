@@ -120,7 +120,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_history_in_types_functions_fields_and_constants() {
+    fn rejects_history_names_in_code_but_not_semantic_names_or_provenance_text() {
         for name in [
             "GxtbReleasedKfockRuntimeDerivative",
             "GxtbRecoveryProbe",
@@ -137,10 +137,7 @@ mod tests {
         ] {
             assert!(is_forensic_identifier(name), "missed {name}");
         }
-    }
 
-    #[test]
-    fn permits_semantic_and_scientific_names() {
         for name in [
             "GxtbOnsiteExchangeCache",
             "GxtbKfockRuntimeStatus",
@@ -155,10 +152,7 @@ mod tests {
         ] {
             assert!(!is_forensic_identifier(name), "rejected {name}");
         }
-    }
 
-    #[test]
-    fn provenance_in_comments_and_literals_is_ignored() {
         let source = r###"
             // RecoveredSource: SI Eq. 155, get_kfock line 3283.
             /* cache_1a0 /* nested ReleasedBinary */ */
@@ -175,10 +169,8 @@ mod tests {
                 );
             }
         }
-    }
 
-    #[test]
-    fn refuses_missing_expansion_inputs() {
+        // An empty expansion must fail closed instead of passing vacuously.
         assert!(check_expanded_files(&[]).is_err());
     }
 }

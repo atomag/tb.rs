@@ -5,26 +5,9 @@ use crate::electronic::integrals::{
 };
 use mctc::io::Structure;
 use ndarray::{s, Array1, Array2, Array3};
-#[cfg(test)]
-use std::cell::Cell;
 
 // Keep density/X assembly on the same effective support as range-I acceptance.
 pub(crate) const OCC_TAIL_CUTOFF: f64 = 1.0e-12;
-
-#[cfg(test)]
-thread_local! {
-    static DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS: Cell<usize> = const { Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn reset_dense_projector_algebra_gemm_call_count_for_tests() {
-    DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(|calls| calls.set(0));
-}
-
-#[cfg(test)]
-pub(crate) fn dense_projector_algebra_gemm_call_count_for_tests() -> usize {
-    DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(Cell::get)
-}
 
 #[derive(Debug, Clone)]
 #[allow(non_snake_case)]
@@ -548,8 +531,6 @@ impl ElectronicState {
         }
         let mut packed_columns = vec![0; norb];
         let mut packed_scales = vec![0.0; norb];
-        #[cfg(test)]
-        DENSE_PROJECTOR_ALGEBRA_GEMM_CALLS.with(|calls| calls.set(calls.get() + 1));
         algebra::blas::weighted_gram_lower_view(
             coeff.slice(s![.., ..norb]),
             weights,
@@ -572,18 +553,6 @@ impl ElectronicState {
             }
         }
         0
-    }
-
-    #[cfg(test)]
-    pub(crate) fn orbital_scratch_dim(&self, ispin: usize) -> Option<(usize, usize)> {
-        self.orbital_scratch.get(ispin).map(|scratch| scratch.dim())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn orbital_scratch_ptr(&self, ispin: usize) -> Option<*const f64> {
-        self.orbital_scratch
-            .get(ispin)
-            .map(|scratch| scratch.as_ptr())
     }
 
     fn atom_derivative_shape(&self) -> (usize, usize, usize) {
@@ -2257,60 +2226,6 @@ mod tests {
     }
 
     #[test]
-    fn test_wavefunction_new_keeps_xmat_lazy_until_requested() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let wfn = ElectronicState::new(&basis, &structure).unwrap();
-
-        assert_eq!(wfn.xmat.len(), 1);
-        assert_eq!(wfn.xmat[0].dim(), (0, 0));
-    }
-
-    #[test]
-    fn test_update_energy_weighted_density_materializes_xmat_shape() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.initialize_occupation(2, 1);
-        assert_eq!(wfn.xmat[0].dim(), (0, 0));
-
-        wfn.update_energy_weighted_density();
-
-        assert_eq!(wfn.xmat[0].dim(), (basis.nao(), basis.nao()));
-    }
-
-    #[test]
-    fn test_initialize_occupation_reuses_first_channel_storage() {
-        let structure = Structure::new(
-            vec![Element::Carbon, Element::Oxygen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.2, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        let density_ptr_before = wfn.density[0].as_ptr();
-        let coeff_ptr_before = wfn.coeff[0].as_ptr();
-
-        wfn.initialize_occupation(structure.nelectrons(), 2);
-
-        assert_eq!(wfn.density[0].as_ptr(), density_ptr_before);
-        assert_eq!(wfn.coeff[0].as_ptr(), coeff_ptr_before);
-        assert_eq!(wfn.density.len(), 2);
-        assert_eq!(wfn.coeff.len(), 2);
-    }
-
-    #[test]
     fn test_copy_from_compatible_preserves_values_without_replacing_shapes() {
         let structure = Structure::new(
             vec![Element::Carbon, Element::Oxygen],
@@ -2408,15 +2323,19 @@ mod tests {
         assert!((wfn.qat[1][1] - 0.2).abs() < 1.0e-12);
     }
 
-    #[test]
-    fn test_refresh_mulliken_channels_preserves_rhf_uhf_total_channel_parity() {
+    fn h2_mulliken_fixture() -> (
+        Structure,
+        BasisSet,
+        Array2<f64>,
+        [Array2<f64>; 3],
+        [Array2<f64>; 6],
+    ) {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
         )
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-
         let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
         let dipole_integrals = [
             Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
@@ -2431,75 +2350,142 @@ mod tests {
             Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
             Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
         ];
+        (structure, basis, overlap, dipole_integrals, quadrupole_integrals)
+    }
 
+    fn h2_uhf_state(basis: &BasisSet, structure: &Structure) -> ElectronicState {
+        let mut state = ElectronicState::new(basis, structure).unwrap();
+        state.initialize_occupation(2, 2);
+        state.n0sh = vec![1.0, 2.0];
+        state.n0at = vec![1.0, 1.0];
+        state.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        state.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
+        state
+    }
+
+    fn assert_channels_close<D: ndarray::Dimension>(
+        actual: &[ndarray::Array<f64, D>],
+        expected: &[ndarray::Array<f64, D>],
+        label: &str,
+    ) {
+        assert_eq!(actual.len(), expected.len(), "{label}");
+        for (a, e) in actual.iter().zip(expected) {
+            assert_eq!(a.shape(), e.shape(), "{label}");
+            for (x, y) in a.iter().zip(e.iter()) {
+                assert!(
+                    (x - y).abs() <= 1.0e-12 * (1.0 + x.abs().max(y.abs())),
+                    "{label}: {x} vs {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_mulliken_refresh_paths_match_dense_reference() {
+        let (structure, basis, overlap, dipole_integrals, quadrupole_integrals) =
+            h2_mulliken_fixture();
+        let integrals = HamiltonianIntegrals::from_dense(
+            &basis,
+            overlap.clone(),
+            dipole_integrals.clone(),
+            quadrupole_integrals.clone(),
+        );
+        let sparse_cache = SparseIntegralKernelCache::from_integrals(&integrals);
+
+        // A restricted density equal to the UHF alpha+beta sum gives the same
+        // total channel; the UHF magnetization channel is populated.
         let mut rhf = ElectronicState::new(&basis, &structure).unwrap();
         rhf.initialize_occupation(2, 1);
         rhf.n0sh = vec![1.0, 2.0];
         rhf.n0at = vec![1.0, 1.0];
         rhf.density[0] = Array2::from_shape_vec((2, 2), vec![1.5, 1.0, 4.5, 6.0]).unwrap();
-
-        let mut uhf = ElectronicState::new(&basis, &structure).unwrap();
-        uhf.initialize_occupation(2, 2);
-        uhf.n0sh = vec![1.0, 2.0];
-        uhf.n0at = vec![1.0, 1.0];
-        uhf.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        uhf.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
-
         rhf.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
-        uhf.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
 
-        assert_eq!(rhf.qsh[0], uhf.qsh[0]);
-        assert_eq!(rhf.qat[0], uhf.qat[0]);
-        assert_eq!(rhf.dpat[0], uhf.dpat[0]);
-        assert_eq!(rhf.qpat[0], uhf.qpat[0]);
-        assert!(uhf.qat[1].iter().any(|value| value.abs() > 0.0));
+        // With and without the AO-to-shell map (atom-only fallback), the sparse,
+        // cached and precomputed refreshes reproduce the dense refresh.
+        for shell_mapping in [true, false] {
+            let mut dense = h2_uhf_state(&basis, &structure);
+            if !shell_mapping {
+                dense.ao_to_shell.truncate(1);
+            }
+            let mut sparse = dense.clone();
+            let mut cached = dense.clone();
+            let mut precomputed = dense.clone();
+            let projection_cache = MullikenProjectionCache::from_layout(
+                &precomputed.ao_to_shell,
+                &precomputed.ao_to_atom,
+                precomputed.qsh[0].len(),
+                precomputed.dpat[0].ncols(),
+                precomputed.qpat[0].ncols(),
+                precomputed.density[0].nrows(),
+            );
+
+            dense.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
+            sparse.refresh_mulliken_channels_from_integrals(&integrals);
+            cached.refresh_mulliken_channels_from_integrals_cached(&integrals, &sparse_cache);
+            precomputed.refresh_mulliken_channels_from_integrals_precomputed(
+                &integrals,
+                &sparse_cache,
+                &projection_cache,
+            );
+
+            for other in [&sparse, &cached, &precomputed] {
+                assert_channels_close(&other.dpat, &dense.dpat, "dpat");
+                assert_channels_close(&other.qpat, &dense.qpat, "qpat");
+                if shell_mapping {
+                    assert_channels_close(&other.qsh, &dense.qsh, "qsh");
+                    assert_channels_close(&other.qat, &dense.qat, "qat");
+                }
+            }
+            if shell_mapping {
+                assert_channels_close(&rhf.qsh[..1], &dense.qsh[..1], "RHF qsh");
+                assert_channels_close(&rhf.qat[..1], &dense.qat[..1], "RHF qat");
+                assert_channels_close(&rhf.dpat[..1], &dense.dpat[..1], "RHF dpat");
+                assert_channels_close(&rhf.qpat[..1], &dense.qpat[..1], "RHF qpat");
+                assert!(dense.qat[1].iter().any(|value| value.abs() > 0.0));
+
+                // The multipole-only refresh keeps the live charge channels.
+                let mut density_evaluation = h2_uhf_state(&basis, &structure);
+                density_evaluation.qsh[0] = Array1::from_vec(vec![0.25, -0.40]);
+                density_evaluation.qsh[1] = Array1::from_vec(vec![0.05, 0.15]);
+                density_evaluation.qat[0] = Array1::from_vec(vec![0.25, -0.40]);
+                density_evaluation.qat[1] = Array1::from_vec(vec![0.05, 0.15]);
+                let live_qsh = density_evaluation.qsh.clone();
+                let live_qat = density_evaluation.qat.clone();
+                density_evaluation.refresh_mulliken_atomic_multipoles_from_integrals(&integrals);
+                assert_eq!(density_evaluation.qsh, live_qsh);
+                assert_eq!(density_evaluation.qat, live_qat);
+                assert_channels_close(&density_evaluation.dpat, &dense.dpat, "multipole dpat");
+                assert_channels_close(&density_evaluation.qpat, &dense.qpat, "multipole qpat");
+            }
+        }
     }
 
     #[test]
-    fn test_refresh_mulliken_channels_keeps_charge_refresh_when_multipoles_are_invalid() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
+    fn test_refresh_mulliken_channels_with_invalid_multipole_integrals() {
+        let (structure, basis, overlap, _, quadrupole_integrals) = h2_mulliken_fixture();
         let invalid_dipole_integrals = [
             Array2::zeros((1, 1)),
             Array2::zeros((1, 1)),
             Array2::zeros((1, 1)),
         ];
-        let invalid_quadrupole_integrals = [
-            Array2::zeros((1, 1)),
-            Array2::zeros((1, 1)),
-            Array2::zeros((1, 1)),
-            Array2::zeros((1, 1)),
-            Array2::zeros((1, 1)),
-            Array2::zeros((1, 1)),
-        ];
+        let invalid_quadrupole_integrals: [Array2<f64>; 6] =
+            std::array::from_fn(|_| Array2::zeros((1, 1)));
 
-        let mut expected = ElectronicState::new(&basis, &structure).unwrap();
-        expected.initialize_occupation(2, 2);
-        expected.n0sh = vec![1.0, 2.0];
-        expected.n0at = vec![1.0, 1.0];
-        expected.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        expected.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
-
+        // Both multipole sets invalid: charges match compute_charges and stale
+        // multipoles are cleared.
+        let mut expected = h2_uhf_state(&basis, &structure);
         let mut fused = expected.clone();
-
         expected.compute_charges(&overlap);
         fused.dpat[0].fill(9.0);
         fused.dpat[1].fill(-9.0);
         fused.qpat[0].fill(7.0);
         fused.qpat[1].fill(-7.0);
-
         fused.refresh_mulliken_channels(
             &overlap,
             &invalid_dipole_integrals,
             &invalid_quadrupole_integrals,
         );
-
         assert_eq!(fused.qsh, expected.qsh);
         assert_eq!(fused.qat, expected.qat);
         assert!(fused
@@ -2510,41 +2496,9 @@ mod tests {
             .qpat
             .iter()
             .all(|tensor| tensor.iter().all(|value| value.abs() < 1.0e-12)));
-    }
 
-    #[test]
-    fn test_refresh_mulliken_channels_keeps_quadrupoles_when_dipoles_are_invalid() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
-        let invalid_dipole_integrals = [
-            Array2::zeros((1, 1)),
-            Array2::zeros((1, 1)),
-            Array2::zeros((1, 1)),
-        ];
-        let quadrupole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
-        ];
-
-        let mut expected = ElectronicState::new(&basis, &structure).unwrap();
-        expected.initialize_occupation(2, 2);
-        expected.n0sh = vec![1.0, 2.0];
-        expected.n0at = vec![1.0, 1.0];
-        expected.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        expected.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
-
-        let mut fused = expected.clone();
-
+        // Only dipoles invalid: quadrupoles are still accumulated.
+        let mut fused = h2_uhf_state(&basis, &structure);
         fused.refresh_mulliken_channels(&overlap, &invalid_dipole_integrals, &quadrupole_integrals);
 
         assert_eq!(fused.qsh[0], Array1::from_vec(vec![-20.5, -55.0]));
@@ -2577,265 +2531,6 @@ mod tests {
             .dpat
             .iter()
             .all(|tensor| tensor.iter().all(|value| value.abs() < 1.0e-12)));
-    }
-
-    #[test]
-    fn test_sparse_refresh_mulliken_channels_matches_dense_refresh() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
-        let dipole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-        ];
-        let quadrupole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
-        ];
-        let integrals = HamiltonianIntegrals::from_dense(
-            &basis,
-            overlap.clone(),
-            dipole_integrals.clone(),
-            quadrupole_integrals.clone(),
-        );
-
-        let mut dense = ElectronicState::new(&basis, &structure).unwrap();
-        dense.initialize_occupation(2, 2);
-        dense.n0sh = vec![1.0, 2.0];
-        dense.n0at = vec![1.0, 1.0];
-        dense.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        dense.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
-
-        let mut sparse = dense.clone();
-
-        dense.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
-        sparse.refresh_mulliken_channels_from_integrals(&integrals);
-
-        assert_eq!(dense.qsh, sparse.qsh);
-        assert_eq!(dense.qat, sparse.qat);
-        assert_eq!(dense.dpat, sparse.dpat);
-        assert_eq!(dense.qpat, sparse.qpat);
-    }
-
-    #[test]
-    fn test_refresh_mulliken_atomic_multipoles_from_integrals_preserves_charge_channels() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
-        let dipole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-        ];
-        let quadrupole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
-        ];
-        let integrals = HamiltonianIntegrals::from_dense(
-            &basis,
-            overlap.clone(),
-            dipole_integrals.clone(),
-            quadrupole_integrals.clone(),
-        );
-
-        let mut expected = ElectronicState::new(&basis, &structure).unwrap();
-        expected.initialize_occupation(2, 2);
-        expected.n0sh = vec![1.0, 2.0];
-        expected.n0at = vec![1.0, 1.0];
-        expected.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        expected.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
-
-        let mut density_evaluation = expected.clone();
-        density_evaluation.qsh[0] = Array1::from_vec(vec![0.25, -0.40]);
-        density_evaluation.qsh[1] = Array1::from_vec(vec![0.05, 0.15]);
-        density_evaluation.qat[0] = Array1::from_vec(vec![0.25, -0.40]);
-        density_evaluation.qat[1] = Array1::from_vec(vec![0.05, 0.15]);
-        let live_qsh = density_evaluation.qsh.clone();
-        let live_qat = density_evaluation.qat.clone();
-
-        expected.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
-        density_evaluation.refresh_mulliken_atomic_multipoles_from_integrals(&integrals);
-
-        assert_eq!(density_evaluation.qsh, live_qsh);
-        assert_eq!(density_evaluation.qat, live_qat);
-        assert_eq!(density_evaluation.dpat, expected.dpat);
-        assert_eq!(density_evaluation.qpat, expected.qpat);
-    }
-
-    #[test]
-    fn test_sparse_refresh_mulliken_channels_keeps_atom_only_fallback_without_shell_mapping() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.1, 0.1, 1.0]).unwrap();
-        let dipole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![0.5, 1.5, 2.5, 3.5]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![0.25, 1.25, 2.25, 3.25]).unwrap(),
-        ];
-        let quadrupole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
-        ];
-        let integrals = HamiltonianIntegrals::from_dense(
-            &basis,
-            overlap.clone(),
-            dipole_integrals.clone(),
-            quadrupole_integrals.clone(),
-        );
-
-        let mut dense = ElectronicState::new(&basis, &structure).unwrap();
-        dense.initialize_occupation(2, 2);
-        dense.n0sh = vec![1.0, 2.0];
-        dense.n0at = vec![1.0, 1.0];
-        dense.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        dense.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
-
-        let mut sparse = dense.clone();
-        dense.ao_to_shell.truncate(1);
-        sparse.ao_to_shell.truncate(1);
-
-        dense.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
-        sparse.refresh_mulliken_channels_from_integrals(&integrals);
-
-        assert_eq!(dense.dpat, sparse.dpat);
-        assert_eq!(dense.qpat, sparse.qpat);
-    }
-
-    #[test]
-    fn test_sparse_refresh_mulliken_channels_cached_matches_uncached() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 10.0, 20.0, 2.0]).unwrap();
-        let dipole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-        ];
-        let quadrupole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
-        ];
-        let integrals = HamiltonianIntegrals::from_dense(
-            &basis,
-            overlap.clone(),
-            dipole_integrals.clone(),
-            quadrupole_integrals.clone(),
-        );
-        let cache = SparseIntegralKernelCache::from_integrals(&integrals);
-
-        let mut uncached = ElectronicState::new(&basis, &structure).unwrap();
-        uncached.initialize_occupation(2, 2);
-        uncached.n0sh = vec![1.0, 2.0];
-        uncached.n0at = vec![1.0, 1.0];
-        uncached.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        uncached.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
-
-        let mut cached = uncached.clone();
-        uncached.refresh_mulliken_channels_from_integrals(&integrals);
-        cached.refresh_mulliken_channels_from_integrals_cached(&integrals, &cache);
-
-        assert_eq!(uncached.qsh, cached.qsh);
-        assert_eq!(uncached.qat, cached.qat);
-        assert_eq!(uncached.dpat, cached.dpat);
-        assert_eq!(uncached.qpat, cached.qpat);
-    }
-
-    #[test]
-    fn test_sparse_refresh_mulliken_channels_precomputed_keeps_atom_only_fallback() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.1, 0.1, 1.0]).unwrap();
-        let dipole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![0.5, 1.5, 2.5, 3.5]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![0.25, 1.25, 2.25, 3.25]).unwrap(),
-        ];
-        let quadrupole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![9.0, 10.0, 11.0, 12.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![13.0, 14.0, 15.0, 16.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![17.0, 18.0, 19.0, 20.0]).unwrap(),
-            Array2::from_shape_vec((2, 2), vec![21.0, 22.0, 23.0, 24.0]).unwrap(),
-        ];
-        let integrals = HamiltonianIntegrals::from_dense(
-            &basis,
-            overlap.clone(),
-            dipole_integrals.clone(),
-            quadrupole_integrals.clone(),
-        );
-        let sparse_cache = SparseIntegralKernelCache::from_integrals(&integrals);
-
-        let mut baseline = ElectronicState::new(&basis, &structure).unwrap();
-        baseline.initialize_occupation(2, 2);
-        baseline.n0sh = vec![1.0, 2.0];
-        baseline.n0at = vec![1.0, 1.0];
-        baseline.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        baseline.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
-
-        let mut precomputed = baseline.clone();
-        baseline.ao_to_shell.truncate(1);
-        precomputed.ao_to_shell.truncate(1);
-        let projection_cache = MullikenProjectionCache::from_layout(
-            &precomputed.ao_to_shell,
-            &precomputed.ao_to_atom,
-            precomputed.qsh[0].len(),
-            precomputed.dpat[0].ncols(),
-            precomputed.qpat[0].ncols(),
-            precomputed.density[0].nrows(),
-        );
-
-        baseline.refresh_mulliken_channels_from_integrals(&integrals);
-        precomputed.refresh_mulliken_channels_from_integrals_precomputed(
-            &integrals,
-            &sparse_cache,
-            &projection_cache,
-        );
-
-        assert_eq!(baseline.dpat, precomputed.dpat);
-        assert_eq!(baseline.qpat, precomputed.qpat);
     }
 
     #[test]

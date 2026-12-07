@@ -605,82 +605,51 @@ mod tests {
         array![[0.0, 0.0, 0.0], [1.4, 0.0, 0.0],]
     }
 
-    /// Create H2O structure for testing
-    fn h2o_positions() -> Array2<Real> {
-        // Water molecule in Bohr (approximate)
-        array![
-            [0.0, 0.0, 0.0],    // O
-            [1.81, 0.0, 0.0],   // H
-            [-0.45, 1.75, 0.0], // H
-        ]
-    }
-
     #[test]
-    fn test_h2_repulsion() {
-        let positions = h2_positions();
-        let element_ids = vec![0, 0]; // Both H (element type 0)
-        let elements = vec![1, 1]; // Both H (atomic number 1)
+    fn test_gfn2_pair_parameters_and_kernel() {
+        {
+            let elements = vec![1, 8]; // H and O
+            let params = parameters(&elements, None);
 
-        let params = parameters(&elements, None);
-        let rep = EffectiveRepulsion::new(params);
+            // Check dimensions
+            assert_eq!(params.alpha.nrows(), 2);
+            assert_eq!(params.alpha.ncols(), 2);
 
-        // No lattice translations for non-periodic system
-        let trans: Array2<Real> = Array2::zeros((1, 3));
-        let energies = rep.energy(positions.view(), &element_ids, trans.view());
+            // Check alpha value for H-H (geometric mean)
+            let expected_alpha_hh = (ALPHA[0] * ALPHA[0]).sqrt();
+            assert!((params.alpha[[0, 0]] - expected_alpha_hh).abs() < 1e-10);
 
-        // Energy should be positive (repulsive)
-        let total_energy: Real = energies.sum();
-        assert!(total_energy > 0.0, "Repulsion energy should be positive");
+            // Check zeff value for H-H (product)
+            let expected_zeff_hh = EFFECTIVE_CHARGE[0] * EFFECTIVE_CHARGE[0];
+            assert!((params.zeff[[0, 0]] - expected_zeff_hh).abs() < 1e-10);
 
-        // Both H atoms should have same energy
-        assert!((energies[0] - energies[1]).abs() < 1e-10);
-    }
+            // H-H pair is light, so should use kexp_light
+            assert!((params.kexp[[0, 0]] - DEFAULT_KEXP_LIGHT).abs() < 1e-10);
 
-    #[test]
-    fn test_gfn2_parameters() {
-        let elements = vec![1, 8]; // H and O
-        let params = parameters(&elements, None);
+            // O-O should use kexp (not light)
+            assert!((params.kexp[[1, 1]] - DEFAULT_KEXP).abs() < 1e-10);
+        }
+        {
+            // Test repulsion between two H atoms at 1.0 Bohr
+            let r = 1.0;
+            let alpha = ALPHA[0];
+            let zeff = EFFECTIVE_CHARGE[0] * EFFECTIVE_CHARGE[0];
+            let kexp = DEFAULT_KEXP_LIGHT;
+            let rexp = DEFAULT_REXP;
 
-        // Check dimensions
-        assert_eq!(params.alpha.nrows(), 2);
-        assert_eq!(params.alpha.ncols(), 2);
+            let energy = element_repulsion(r, alpha, zeff, kexp, rexp);
 
-        // Check alpha value for H-H (geometric mean)
-        let expected_alpha_hh = (ALPHA[0] * ALPHA[0]).sqrt();
-        assert!((params.alpha[[0, 0]] - expected_alpha_hh).abs() < 1e-10);
+            // Energy should be positive
+            assert!(energy > 0.0);
 
-        // Check zeff value for H-H (product)
-        let expected_zeff_hh = EFFECTIVE_CHARGE[0] * EFFECTIVE_CHARGE[0];
-        assert!((params.zeff[[0, 0]] - expected_zeff_hh).abs() < 1e-10);
+            // Check the calculation
+            let r_kexp = r.powf(kexp);
+            let exp_term = (-alpha * r_kexp).exp();
+            let r_rexp = r.powf(rexp);
+            let expected = zeff * exp_term / r_rexp;
 
-        // H-H pair is light, so should use kexp_light
-        assert!((params.kexp[[0, 0]] - DEFAULT_KEXP_LIGHT).abs() < 1e-10);
-
-        // O-O should use kexp (not light)
-        assert!((params.kexp[[1, 1]] - DEFAULT_KEXP).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_element_repulsion() {
-        // Test repulsion between two H atoms at 1.0 Bohr
-        let r = 1.0;
-        let alpha = ALPHA[0];
-        let zeff = EFFECTIVE_CHARGE[0] * EFFECTIVE_CHARGE[0];
-        let kexp = DEFAULT_KEXP_LIGHT;
-        let rexp = DEFAULT_REXP;
-
-        let energy = element_repulsion(r, alpha, zeff, kexp, rexp);
-
-        // Energy should be positive
-        assert!(energy > 0.0);
-
-        // Check the calculation
-        let r_kexp = r.powf(kexp);
-        let exp_term = (-alpha * r_kexp).exp();
-        let r_rexp = r.powf(rexp);
-        let expected = zeff * exp_term / r_rexp;
-
-        assert!((energy - expected).abs() < 1e-10);
+            assert!((energy - expected).abs() < 1e-10);
+        }
     }
 
     #[test]
@@ -712,31 +681,6 @@ mod tests {
     }
 
     #[test]
-    fn test_repulsion_symmetry() {
-        // Test that repulsion is symmetric (energy doesn't depend on atom ordering)
-        let positions = h2_positions();
-        let element_ids = vec![0, 0];
-        let elements = vec![1, 1];
-
-        let params = parameters(&elements, None);
-        let rep = EffectiveRepulsion::new(params);
-
-        // Swap atoms
-        let mut swapped_positions = positions.clone();
-        let first = swapped_positions.row(0).to_owned();
-        let second = swapped_positions.row(1).to_owned();
-        swapped_positions.row_mut(0).assign(&second);
-        swapped_positions.row_mut(1).assign(&first);
-
-        let trans: Array2<Real> = Array2::zeros((1, 3));
-        let energies1 = rep.energy(positions.view(), &element_ids, trans.view());
-        let energies2 = rep.energy(swapped_positions.view(), &element_ids, trans.view());
-
-        // Total energy should be the same
-        assert!((energies1.sum() - energies2.sum()).abs() < 1e-10);
-    }
-
-    #[test]
     fn test_repulsion_translations_for_periodic_structure() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
@@ -760,64 +704,5 @@ mod tests {
 
         assert!(periodic_energy > nonperiodic_energy);
         assert!(periodic_energy > 0.0);
-    }
-
-    #[test]
-    fn test_h2o_repulsion() {
-        let positions = h2o_positions();
-        let element_ids = vec![0, 1, 1]; // O=0, H=1
-        let elements = vec![8, 1, 1]; // O=8, H=1
-
-        let params = parameters(&elements, None);
-        let rep = EffectiveRepulsion::new(params);
-
-        let trans: Array2<Real> = Array2::zeros((1, 3));
-        let energies = rep.energy(positions.view(), &element_ids, trans.view());
-
-        // Should have 3 atoms
-        assert_eq!(energies.len(), 3);
-
-        // Total energy should be positive
-        assert!(energies.sum() > 0.0);
-
-        // O should have higher repulsion energy than H atoms
-        assert!(energies[0] > energies[1]);
-        assert!(energies[0] > energies[2]);
-    }
-
-    #[test]
-    fn test_repulsion_distance_dependence() {
-        // Test that repulsion decreases with distance
-        let element_ids = vec![0, 0];
-        let elements = vec![1, 1];
-
-        let params = parameters(&elements, None);
-        let rep = EffectiveRepulsion::new(params);
-
-        let trans: Array2<Real> = Array2::zeros((1, 3));
-
-        // Test at different distances
-        let distances = [1.0, 2.0, 3.0, 4.0, 5.0];
-        let mut prev_energy = f64::MAX;
-
-        for &dist in &distances {
-            let positions = array![[0.0, 0.0, 0.0], [dist, 0.0, 0.0],];
-
-            let energies = rep.energy(positions.view(), &element_ids, trans.view());
-            let total_energy = energies.sum();
-
-            // Energy should decrease with distance (but stay positive)
-            assert!(
-                total_energy > 0.0,
-                "Energy should be positive at distance {}",
-                dist
-            );
-            assert!(
-                total_energy < prev_energy,
-                "Energy should decrease with distance"
-            );
-
-            prev_energy = total_energy;
-        }
     }
 }

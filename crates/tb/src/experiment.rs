@@ -314,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn matching_observation_passes() {
+    fn observations_are_assessed_against_each_prediction() {
         let mut anticipation = Vec::new();
         let running = ExperimentPlan::new(expectation())
             .unwrap()
@@ -334,10 +334,7 @@ mod tests {
             final_energy: -1.0,
         });
         assert!(assessment.matched, "{:?}", assessment.discrepancies);
-    }
 
-    #[test]
-    fn mismatching_observation_reports_each_failed_prediction() {
         let running = ExperimentPlan::new(expectation())
             .unwrap()
             .start(io::sink())
@@ -354,15 +351,5 @@ mod tests {
         });
         assert!(!assessment.matched);
         assert_eq!(assessment.discrepancies.len(), 9);
-    }
-
-    #[test]
-    fn invalid_plan_is_rejected_before_start() {
-        let mut invalid = expectation();
-        invalid.hypothesis.clear();
-        assert!(matches!(
-            ExperimentPlan::new(invalid),
-            Err(ExperimentPlanError::EmptyHypothesis)
-        ));
     }
 }

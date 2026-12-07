@@ -696,7 +696,8 @@ pub fn dot(a: &Array1<Real>, b: &Array1<Real>) -> Result<Real> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::{array, s, Array3, Axis};
+    use ndarray::linalg::general_mat_mul;
+    use ndarray::{array, s, Array3, Axis, ShapeBuilder};
 
     fn assert_matrix_close(actual: &Array2<Real>, expected: &Array2<Real>) {
         assert_eq!(actual.dim(), expected.dim());
@@ -709,163 +710,81 @@ mod tests {
         }
     }
 
-    #[test]
-    fn vector_f64_exponential_matches_scalar_reference() {
-        let input = [-12.0_f64, -2.5, -0.0, 0.125, 1.0, 3.25, 7.0, 12.0];
-        let mut actual = [0.0_f64; 8];
-        exp_f64_slice(&input, &mut actual).unwrap();
-        for (value, argument) in actual.into_iter().zip(input) {
-            let expected = argument.exp();
+    fn assert_f32_close(actual: &Array2<f32>, expected: &Array2<f32>) {
+        assert_eq!(actual.dim(), expected.dim());
+        for ((row, col), value) in actual.indexed_iter() {
             assert!(
-                (value - expected).abs() <= 2.0e-15 * expected.max(1.0),
-                "exp({argument}) mismatch: got {value}, expected {expected}"
+                (*value - expected[[row, col]]).abs() < 2.0e-4,
+                "mismatch at ({row}, {col}): got {value}, expected {}",
+                expected[[row, col]],
             );
         }
     }
 
-    #[test]
-    fn backend_dgemm_matches_ndarray_for_transposed_views_and_beta() {
-        let a = Array2::from_shape_fn((11, 8), |(row, col)| (row * 8 + col) as Real * 0.125 - 4.0);
-        let b = Array2::from_shape_fn((9, 11), |(row, col)| {
-            (row as Real + 1.0) * 0.5 - col as Real * 0.25
-        });
-        let mut c = Array2::from_shape_fn((8, 9), |(row, col)| 0.25 * (row + col) as Real);
-        let mut expected = c.clone();
-
-        ndarray::linalg::general_mat_mul(1.25, &a.t(), &b.t(), -0.5, &mut expected);
-        crate::blas_backend::dgemm(1.25, a.t(), b.t(), -0.5, c.view_mut()).unwrap();
-
-        assert_matrix_close(&c, &expected);
+    fn matrix(rows: usize, cols: usize, seed: usize) -> Array2<Real> {
+        Array2::from_shape_fn((rows, cols), |(row, col)| {
+            (((row * 7 + col * 13 + seed * 5) % 23) as Real - 11.0) * 0.125
+        })
     }
 
+    /// Every real GEMM entry point: transposed operands, alpha/beta including
+    /// the alpha = 0 and empty-depth scaling paths, strided and component-
+    /// strided views, interleaved rows of one buffer, overlapping and
+    /// broadcast inputs, and the lower-triangle product.
     #[test]
-    fn allocated_gemm_accepts_transposed_views() {
+    fn dgemm_entry_points_match_ndarray_reference() {
+        let a = Array2::from_shape_fn((11, 8), |(row, col)| (row * 8 + col) as Real * 0.125 - 4.0);
+        let b = Array2::from_shape_fn((9, 11), |(row, col)| (row as Real + 1.0) * 0.5 - col as Real * 0.25);
+        let c0 = Array2::from_shape_fn((8, 9), |(row, col)| 0.25 * (row + col) as Real);
+        for (alpha, beta) in [(1.25, -0.5), (1.0, 0.0), (0.0, 2.0), (0.0, 1.0)] {
+            let mut expected = c0.clone();
+            general_mat_mul(alpha, &a.t(), &b.t(), beta, &mut expected);
+            let mut actual = c0.clone();
+            gemm_view(alpha, a.t(), b.t(), beta, actual.view_mut()).unwrap();
+            assert_matrix_close(&actual, &expected);
+            let mut actual = c0.clone();
+            gemm_update_into(a.t(), b.t(), actual.view_mut(), alpha, beta).unwrap();
+            assert_matrix_close(&actual, &expected);
+        }
+        let mut actual = c0.clone();
+        gemm_view(0.5, Array2::zeros((8, 0)).view(), Array2::zeros((0, 9)).view(), -2.0, actual.view_mut()).unwrap();
+        assert_matrix_close(&actual, &(-2.0 * &c0));
+
+        for (transa, transb) in [("N", "N"), ("T", "N"), ("N", "T"), ("C", "T")] {
+            let op_a = matrix(6, 5, 1);
+            let op_b = matrix(5, 7, 2);
+            let a = if transa == "N" { op_a.clone() } else { op_a.t().to_owned() };
+            let b = if transb == "N" { op_b.clone() } else { op_b.t().to_owned() };
+            let mut expected = matrix(6, 7, 3);
+            let mut actual = expected.clone();
+            general_mat_mul(-0.75, &op_a, &op_b, 1.5, &mut expected);
+            gemm2(&a, &b, &mut actual, -0.75, 1.5, transa, transb).unwrap();
+            assert_matrix_close(&actual, &expected);
+        }
+
         let a = Array2::from_shape_fn((7, 5), |(row, col)| (row + 2 * col) as Real - 3.0);
         let b = Array2::from_shape_fn((4, 7), |(row, col)| (row as Real - col as Real) * 0.75);
         let expected = a.t().dot(&b.t());
+        assert_matrix_close(&gemm_views(a.t(), b.t()).unwrap(), &expected);
+        assert_matrix_close(&gemm(&a.t().to_owned(), &b.t().to_owned()).unwrap(), &expected);
+        let mut into = Array2::from_elem((5, 4), 99.0);
+        gemm_into(a.t(), b.t(), into.view_mut()).unwrap();
+        assert_matrix_close(&into, &expected);
+        let mut sequential = Array2::from_elem((5, 4).f(), 99.0);
+        gemm_sequential(a.t(), b.t(), sequential.view_mut()).unwrap();
+        assert_matrix_close(&sequential, &expected);
+        assert!(gemm(&a, &a).is_err());
 
-        let actual = gemm_views(a.t(), b.t()).unwrap();
-
-        assert_matrix_close(&actual, &expected);
-    }
-
-    #[test]
-    fn allocated_zgemm_accepts_transposed_views() {
-        let a = Array2::from_shape_fn((7, 5), |(row, col)| {
-            num_complex::Complex64::new((row + 2 * col) as Real - 3.0, row as Real * 0.25)
-        });
-        let b = Array2::from_shape_fn((4, 7), |(row, col)| {
-            num_complex::Complex64::new(
-                (row as Real - col as Real) * 0.75,
-                (row + col) as Real * -0.125,
-            )
-        });
-        let expected = a.t().dot(&b.t());
-
-        let actual = zgemm_views(a.t(), b.t()).unwrap();
-
-        for ((row, col), value) in actual.indexed_iter() {
-            assert!(
-                (*value - expected[[row, col]]).norm() < 1.0e-10,
-                "complex mismatch at ({row}, {col})"
-            );
-        }
-    }
-
-    #[test]
-    fn zgemm_conj_trans_a_matches_explicit_conjugate_transpose() {
-        let a = Array2::from_shape_fn((7, 5), |(row, col)| {
-            num_complex::Complex64::new(
-                (row + 2 * col) as Real * 0.2 - 0.4,
-                (row as Real - col as Real) * 0.1,
-            )
-        });
-        let b = Array2::from_shape_fn((7, 4), |(row, col)| {
-            num_complex::Complex64::new(
-                (2 * row + col) as Real * -0.15 + 0.7,
-                (row + col) as Real * 0.08,
-            )
-        });
-        let alpha = num_complex::Complex64::new(1.25, -0.5);
-        let beta = num_complex::Complex64::new(-0.2, 0.3);
-        let mut expected = Array2::from_elem((5, 4), num_complex::Complex64::new(0.3, -0.2));
-        let a_h = a.t().mapv(|value| value.conj());
-        ndarray::linalg::general_mat_mul(alpha, &a_h, &b, beta, &mut expected);
-
-        let mut actual = Array2::from_elem((5, 4), num_complex::Complex64::new(0.3, -0.2));
-        zgemm_conj_trans_a_view(alpha, a.view(), b.view(), beta, actual.view_mut()).unwrap();
-
-        for ((row, col), value) in actual.indexed_iter() {
-            assert!(
-                (*value - expected[[row, col]]).norm() < 1.0e-10,
-                "complex mismatch at ({row}, {col})"
-            );
-        }
-    }
-
-    #[test]
-    fn zgemm_view_accumulates_into_strided_output() {
-        let a = Array2::from_shape_fn((5, 3), |(row, col)| {
-            num_complex::Complex64::new(
-                (row + 2 * col) as Real * 0.2 - 0.4,
-                (row as Real - col as Real) * 0.1,
-            )
-        });
-        let b = Array2::from_shape_fn((3, 4), |(row, col)| {
-            num_complex::Complex64::new(
-                (2 * row + col) as Real * -0.15 + 0.7,
-                (row + col) as Real * 0.08,
-            )
-        });
-        let mut expected = Array2::from_elem((5, 4), num_complex::Complex64::new(0.3, -0.2));
-        ndarray::linalg::general_mat_mul(
-            num_complex::Complex64::new(1.25, -0.5),
-            &a,
-            &b,
-            num_complex::Complex64::new(-0.25, 0.75),
-            &mut expected,
-        );
-        let mut storage = Array2::from_elem((7, 8), num_complex::Complex64::new(0.3, -0.2));
-        let output = storage.slice_mut(s![1..6, 2..6]);
-
-        zgemm_view(
-            num_complex::Complex64::new(1.25, -0.5),
-            a.view(),
-            b.view(),
-            num_complex::Complex64::new(-0.25, 0.75),
-            output,
-        )
-        .unwrap();
-
-        for row in 0..5 {
-            for col in 0..4 {
-                assert!(
-                    (storage[[row + 1, col + 2]] - expected[[row, col]]).norm() < 1.0e-10,
-                    "complex mismatch at ({row}, {col})"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn backend_dgemm_writes_strided_output_view() {
+        // Strided output window: everything outside it is untouched.
         let a = Array2::from_shape_fn((3, 5), |(row, col)| (row + 2 * col) as Real - 3.0);
         let b = Array2::from_shape_fn((5, 4), |(row, col)| (row as Real - col as Real) * 0.75);
         let mut c = Array2::<Real>::from_elem((5, 7), -9.0);
         let mut expected = c.clone();
-
-        {
-            let mut expected_view = expected.slice_mut(s![1..4, 2..6]);
-            ndarray::linalg::general_mat_mul(0.75, &a.view(), &b.view(), 0.25, &mut expected_view);
-        }
-        crate::blas_backend::dgemm(0.75, a.view(), b.view(), 0.25, c.slice_mut(s![1..4, 2..6]))
-            .unwrap();
-
+        general_mat_mul(0.75, &a, &b, 0.25, &mut expected.slice_mut(s![1..4, 2..6]));
+        gemm_view(0.75, a.view(), b.view(), 0.25, c.slice_mut(s![1..4, 2..6])).unwrap();
         assert_matrix_close(&c, &expected);
-    }
 
-    #[test]
-    fn backend_dgemm_reads_component_strided_input_without_packing() {
+        // One component of an interleaved (row, component, col) array.
         let packed = Array3::from_shape_fn((8, 4, 9), |(row, component, col)| {
             row as Real * 0.25 + component as Real * 0.5 - col as Real * 0.125
         });
@@ -873,36 +792,99 @@ mod tests {
         let b = Array2::from_shape_fn((9, 7), |(row, col)| row as Real * 0.2 - col as Real * 0.3);
         let mut expected = Array2::<Real>::zeros((8, 7));
         let mut actual = Array2::<Real>::zeros((8, 7));
-
-        ndarray::linalg::general_mat_mul(1.0, &a, &b, 0.0, &mut expected);
-        crate::blas_backend::dgemm(1.0, a, b.view(), 0.0, actual.view_mut()).unwrap();
-
+        general_mat_mul(1.0, &a, &b, 0.0, &mut expected);
+        gemm_view(1.0, a, b.view(), 0.0, actual.view_mut()).unwrap();
         assert_matrix_close(&actual, &expected);
-    }
 
-    #[test]
-    fn backend_sgemm_matches_ndarray_for_transposed_views_and_beta() {
-        let a = Array2::from_shape_fn((11, 8), |(row, col)| (row * 8 + col) as f32 * 0.125 - 4.0);
-        let b = Array2::from_shape_fn((9, 11), |(row, col)| {
-            (row as f32 + 1.0) * 0.5 - col as f32 * 0.25
-        });
-        let mut actual = Array2::from_shape_fn((8, 9), |(row, col)| 0.25 * (row + col) as f32);
-        let mut expected = actual.clone();
+        // Input and output are alternating rows of one buffer.
+        let mut backing = Array2::from_shape_fn((12, 6), |(row, col)| (row * 10 + col + 1) as Real);
+        let identity = Array2::<Real>::eye(6);
+        let (a, c) = backing.multi_slice_mut((s![..;2, ..], s![1..;2, ..]));
+        let original = a.to_owned();
+        gemm_view(2.0, a.view(), identity.view(), 0.0, c).unwrap();
+        assert!(backing.slice(s![..;2, ..]) == original);
+        assert_matrix_close(&backing.slice(s![1..;2, ..]).to_owned(), &(2.0 * &original));
 
-        ndarray::linalg::general_mat_mul(1.25, &a.t(), &b.t(), -0.5, &mut expected);
-        sgemm_view(1.25, a.t(), b.t(), -0.5, actual.view_mut()).unwrap();
+        // Overlapping (non-injective) and broadcast inputs.
+        let overlapping_data = (0..11).map(|value| value as Real).collect::<Vec<_>>();
+        let overlapping = ArrayView2::from_shape((6, 6).strides((1, 1)), &overlapping_data).unwrap();
+        let broadcast_source = Array2::<Real>::ones((1, 6));
+        let broadcast = broadcast_source.broadcast((6, 6)).unwrap();
+        for input in [overlapping, broadcast] {
+            let mut output = Array2::<Real>::zeros((6, 6));
+            gemm_view(1.0, input, identity.view(), 0.0, output.view_mut()).unwrap();
+            assert_matrix_close(&output, &input.to_owned());
+        }
 
-        for ((row, col), value) in actual.indexed_iter() {
-            assert!(
-                (*value - expected[[row, col]]).abs() < 2.0e-4,
-                "mismatch at ({row}, {col}): got {value}, expected {}",
-                expected[[row, col]],
-            );
+        let a = matrix(7, 4, 5);
+        let b = matrix(4, 7, 6);
+        let expected = a.dot(&b);
+        let mut lower = Array2::from_elem((7, 7), Real::NAN);
+        gemm_lower_into(a.view(), b.view(), lower.view_mut()).unwrap();
+        for row in 0..7 {
+            for col in 0..=row {
+                assert!((lower[[row, col]] - expected[[row, col]]).abs() < 1.0e-10);
+            }
         }
     }
 
     #[test]
-    fn backend_sgemm_reads_and_writes_positive_stride_views() {
+    fn zgemm_entry_points_match_ndarray_reference() {
+        let a = Array2::from_shape_fn((7, 5), |(row, col)| {
+            Complex64::new((row + 2 * col) as Real - 3.0, row as Real * 0.25)
+        });
+        let b = Array2::from_shape_fn((4, 7), |(row, col)| {
+            Complex64::new((row as Real - col as Real) * 0.75, (row + col) as Real * -0.125)
+        });
+        let expected = a.t().dot(&b.t());
+        let actual = zgemm_views(a.t(), b.t()).unwrap();
+        for ((row, col), value) in actual.indexed_iter() {
+            assert!((*value - expected[[row, col]]).norm() < 1.0e-10, "zgemm_views ({row}, {col})");
+        }
+
+        let a = Array2::from_shape_fn((7, 5), |(row, col)| {
+            Complex64::new((row + 2 * col) as Real * 0.2 - 0.4, (row as Real - col as Real) * 0.1)
+        });
+        let b = Array2::from_shape_fn((7, 4), |(row, col)| {
+            Complex64::new((2 * row + col) as Real * -0.15 + 0.7, (row + col) as Real * 0.08)
+        });
+        let alpha = Complex64::new(1.25, -0.5);
+        let beta = Complex64::new(-0.2, 0.3);
+        let mut expected = Array2::from_elem((5, 4), Complex64::new(0.3, -0.2));
+        general_mat_mul(alpha, &a.t().mapv(|value| value.conj()), &b, beta, &mut expected);
+        let mut actual = Array2::from_elem((5, 4), Complex64::new(0.3, -0.2));
+        zgemm_conj_trans_a_view(alpha, a.view(), b.view(), beta, actual.view_mut()).unwrap();
+        for ((row, col), value) in actual.indexed_iter() {
+            assert!((*value - expected[[row, col]]).norm() < 1.0e-10, "zgemm_conj_trans_a ({row}, {col})");
+        }
+
+        let a = a.slice(s![..5, ..3]).to_owned();
+        let b = b.slice(s![..3, ..]).to_owned();
+        let beta = Complex64::new(-0.25, 0.75);
+        let mut expected = Array2::from_elem((5, 4), Complex64::new(0.3, -0.2));
+        general_mat_mul(alpha, &a, &b, beta, &mut expected);
+        let mut storage = Array2::from_elem((7, 8), Complex64::new(0.3, -0.2));
+        zgemm_view(alpha, a.view(), b.view(), beta, storage.slice_mut(s![1..6, 2..6])).unwrap();
+        for row in 0..5 {
+            for col in 0..4 {
+                assert!(
+                    (storage[[row + 1, col + 2]] - expected[[row, col]]).norm() < 1.0e-10,
+                    "zgemm_view ({row}, {col})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sgemm_view_matches_ndarray_for_strided_views() {
+        let a = Array2::from_shape_fn((11, 8), |(row, col)| (row * 8 + col) as f32 * 0.125 - 4.0);
+        let b = Array2::from_shape_fn((9, 11), |(row, col)| (row as f32 + 1.0) * 0.5 - col as f32 * 0.25);
+        let mut actual = Array2::from_shape_fn((8, 9), |(row, col)| 0.25 * (row + col) as f32);
+        let mut expected = actual.clone();
+        general_mat_mul(1.25, &a.t(), &b.t(), -0.5, &mut expected);
+        sgemm_view(1.25, a.t(), b.t(), -0.5, actual.view_mut()).unwrap();
+        assert_f32_close(&actual, &expected);
+
         let packed = Array3::from_shape_fn((8, 4, 9), |(row, component, col)| {
             row as f32 * 0.25 + component as f32 * 0.5 - col as f32 * 0.125
         });
@@ -910,53 +892,158 @@ mod tests {
         let b = Array2::from_shape_fn((9, 7), |(row, col)| row as f32 * 0.2 - col as f32 * 0.3);
         let mut actual = Array2::<f32>::from_elem((10, 11), -9.0);
         let mut expected = actual.clone();
-
-        {
-            let mut expected_view = expected.slice_mut(s![1..9, 2..9]);
-            ndarray::linalg::general_mat_mul(0.75, &a, &b, 0.25, &mut expected_view);
-        }
+        general_mat_mul(0.75, &a, &b, 0.25, &mut expected.slice_mut(s![1..9, 2..9]));
         sgemm_view(0.75, a, b.view(), 0.25, actual.slice_mut(s![1..9, 2..9])).unwrap();
+        assert_f32_close(&actual, &expected);
 
-        for ((row, col), value) in actual.indexed_iter() {
-            assert!(
-                (*value - expected[[row, col]]).abs() < 2.0e-4,
-                "mismatch at ({row}, {col}): got {value}, expected {}",
-                expected[[row, col]],
-            );
+        let mut backing = Array2::from_shape_fn((12, 6), |(row, col)| (row * 10 + col + 1) as f32);
+        let identity = Array2::<f32>::eye(6);
+        let (a, c) = backing.multi_slice_mut((s![..;2, ..], s![1..;2, ..]));
+        let original = a.to_owned();
+        sgemm_view(2.0, a.view(), identity.view(), 0.0, c).unwrap();
+        assert!(backing.slice(s![..;2, ..]) == original);
+        assert_f32_close(&backing.slice(s![1..;2, ..]).to_owned(), &original.mapv(|value| 2.0 * value));
+
+        let overlapping_data = (0..11).map(|value| value as f32).collect::<Vec<_>>();
+        let overlapping = ArrayView2::from_shape((6, 6).strides((1, 1)), &overlapping_data).unwrap();
+        let broadcast_source = Array2::<f32>::ones((1, 6));
+        let broadcast = broadcast_source.broadcast((6, 6)).unwrap();
+        for input in [overlapping, broadcast] {
+            let mut output = Array2::<f32>::zeros((6, 6));
+            sgemm_view(1.0, input, identity.view(), 0.0, output.view_mut()).unwrap();
+            assert_f32_close(&output, &input.to_owned());
         }
     }
 
-    #[test]
-    fn exp_f32_slice_matches_scalar_exponential() {
-        let input = [-100.0_f32, -3.5, -1.0, 0.0, 1.0, 3.5, 100.0];
-        let mut output = [0.0_f32; 7];
-        exp_f32_slice(&input, &mut output).unwrap();
-
-        for (value, expected) in output.iter().zip(input.map(f32::exp)) {
-            if expected.is_finite() {
-                let scale = expected.abs().max(1.0);
-                assert!((*value - expected).abs() <= 2.0e-6 * scale);
+    /// `op(A)` as a dense matrix for a triangular `A`.
+    fn triangular_op(a: &Array2<Real>, upper: bool, transposed: bool, unit: bool) -> Array2<Real> {
+        let n = a.nrows();
+        let dense = Array2::from_shape_fn((n, n), |(i, j)| {
+            if i == j && unit {
+                1.0
+            } else if (upper && i <= j) || (!upper && i >= j) {
+                a[[i, j]]
             } else {
-                assert_eq!(*value, expected);
+                0.0
+            }
+        });
+        if transposed {
+            dense.t().to_owned()
+        } else {
+            dense
+        }
+    }
+
+    /// SYRK/SYR2K for both triangles and transposes (the other triangle is
+    /// untouched), and TRMM for every side/uplo/trans/diag combination.
+    #[test]
+    fn rank_updates_and_triangular_products_match_dense_reference() {
+        let n = 7;
+        let a = matrix(n, 5, 1);
+        let b = matrix(n, 5, 2);
+        for uplo in ["U", "L", "upper", "lower"] {
+            let upper = uplo.starts_with(['U', 'u']);
+            for trans in ["N", "T"] {
+                let c0 = matrix(n, n, 3);
+                let operand_a = if trans == "N" { a.clone() } else { a.t().to_owned() };
+                let operand_b = if trans == "N" { b.clone() } else { b.t().to_owned() };
+                let rank_k = 0.5 * &a.dot(&a.t()) + 2.0 * &c0;
+                let rank_2k = 0.25 * &(a.dot(&b.t()) + b.dot(&a.t())) - &c0;
+                let mut syrk_c = c0.clone();
+                syrk(&operand_a, &mut syrk_c, uplo, trans, 0.5, 2.0).unwrap();
+                let mut syrk_view_c = c0.clone();
+                syrk_view(operand_a.view(), syrk_view_c.view_mut(), uplo, trans, 0.5, 2.0).unwrap();
+                let mut syr2k_c = c0.clone();
+                syr2k(&operand_a, &operand_b, &mut syr2k_c, uplo, trans, 0.25, -1.0).unwrap();
+                for i in 0..n {
+                    for j in 0..n {
+                        let requested = if upper { i <= j } else { i >= j };
+                        let (k_expected, k2_expected) = if requested {
+                            (rank_k[[i, j]], rank_2k[[i, j]])
+                        } else {
+                            (c0[[i, j]], c0[[i, j]])
+                        };
+                        assert!((syrk_c[[i, j]] - k_expected).abs() < 1.0e-10, "syrk {uplo}{trans} ({i},{j})");
+                        assert!((syrk_view_c[[i, j]] - k_expected).abs() < 1.0e-10, "syrk_view {uplo}{trans}");
+                        assert!((syr2k_c[[i, j]] - k2_expected).abs() < 1.0e-10, "syr2k {uplo}{trans} ({i},{j})");
+                    }
+                }
+            }
+        }
+
+        let t = matrix(n, n, 4) + 3.0 * Array2::<Real>::eye(n);
+        for side in ["L", "R"] {
+            let rhs = if side == "L" { matrix(n, 9, 5) } else { matrix(9, n, 5) };
+            for uplo in ["U", "L"] {
+                for trans in ["N", "T"] {
+                    for diag in ["N", "U"] {
+                        let op = triangular_op(&t, uplo == "U", trans == "T", diag == "U");
+                        let expected = if side == "L" { -0.5 * &op.dot(&rhs) } else { -0.5 * &rhs.dot(&op) };
+                        let actual = trmm(&t, &rhs, side, uplo, trans, diag, -0.5).unwrap();
+                        assert_matrix_close(&actual, &expected);
+                    }
+                }
             }
         }
     }
 
     #[test]
-    fn syrk_updates_requested_triangle_only() {
-        let a = array![[1.0, 2.0], [3.0, -1.0], [0.5, 4.0]];
-        let mut c = array![[1.0, 20.0, 30.0], [40.0, 2.0, 50.0], [60.0, 70.0, 3.0]];
-
-        syrk(&a, &mut c, "U", "N", 0.5, 2.0).unwrap();
-
-        assert_matrix_close(
-            &c,
-            &array![[4.5, 40.5, 64.25], [40.0, 9.0, 98.75], [60.0, 70.0, 14.125],],
-        );
+    fn trsm_solves_every_side_uplo_trans_diag_variant() {
+        let n = 6;
+        let t = matrix(n, n, 7) * 0.5 + 2.5 * Array2::<Real>::eye(n);
+        for side in ["L", "R"] {
+            let expected = if side == "L" { matrix(n, 3, 8) } else { matrix(3, n, 8) };
+            for uplo in ["U", "L"] {
+                for trans in ["N", "T"] {
+                    for diag in ["N", "U"] {
+                        let op = triangular_op(&t, uplo == "U", trans == "T", diag == "U");
+                        let rhs = if side == "L" { op.dot(&expected) } else { expected.dot(&op) } / 1.5;
+                        let solved = trsm(&t, &rhs, side, uplo, trans, diag, 1.5).unwrap();
+                        let error = (&solved - &expected).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                        assert!(error < 1e-12, "trsm {side}{uplo}{trans}{diag}: error {error:e}");
+                    }
+                }
+            }
+        }
+        let singular = array![[1.0, 2.0], [0.0, 0.0]];
+        assert!(trsm(&singular, &Array2::ones((2, 1)), "L", "U", "N", "N", 1.0).is_err());
     }
 
     #[test]
-    fn weighted_gram_lower_handles_signed_weights() {
+    fn gemv_and_symv_match_dense_reference() {
+        let a = matrix(7, 9, 9);
+        let x9 = Array1::from_shape_fn(9, |i| 0.3 * i as Real - 1.0);
+        let x7 = Array1::from_shape_fn(7, |i| 1.0 - 0.2 * i as Real);
+        assert!((&gemv(&a, &x9).unwrap() - &a.dot(&x9)).iter().all(|v| v.abs() < 1e-12));
+        for (trans, x, mut y) in [("N", &x9, x7.clone()), ("T", &x7, x9.clone()), ("C", &x7, x9.clone())] {
+            let product = if trans == "N" { a.dot(x) } else { a.t().dot(x) };
+            let expected = 1.5 * &product - 0.5 * &y;
+            gemv2(&a, x, &mut y, 1.5, -0.5, trans).unwrap();
+            assert!((&y - &expected).iter().all(|v| v.abs() < 1e-12), "gemv2 {trans}");
+        }
+
+        let full = matrix(7, 7, 10);
+        let full = &full + &full.t();
+        let y = Array1::from_shape_fn(7, |i| (i % 3) as Real - 1.0);
+        for uplo in ["U", "L", "upper", "lower"] {
+            let upper = uplo.starts_with(['U', 'u']);
+            let stored = Array2::from_shape_fn((7, 7), |(i, j)| {
+                if (upper && i <= j) || (!upper && i >= j) {
+                    full[[i, j]]
+                } else {
+                    100.0
+                }
+            });
+            let result = symv(&stored, &x7, &y, uplo, Some(1.5), Some(2.0)).unwrap();
+            let expected = 1.5 * &full.dot(&x7) + 2.0 * &y;
+            assert!((&result - &expected).iter().all(|v| v.abs() < 1e-12), "symv {uplo}");
+            let result = symv(&stored, &x7, &y, uplo, None, None).unwrap();
+            assert!((&result - &full.dot(&x7)).iter().all(|v| v.abs() < 1e-12), "symv {uplo} defaults");
+        }
+    }
+
+    #[test]
+    fn gram_lower_kernels_match_reference() {
         let input = array![
             [1.0, 2.0, -1.0, 0.5],
             [3.0, -2.0, 4.0, 1.5],
@@ -994,12 +1081,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(weighted_gram_lower_product_count(3, 4).unwrap(), 24);
-        assert_eq!(weighted_gram_lower_product_count(4, 4).unwrap(), 40);
-    }
 
-    #[test]
-    fn signed_gram_add_preserves_upper_and_accumulates_both_signs() {
         let storage = array![[1.0, 2.0, -1.0, 99.0], [3.0, -2.0, 4.0, 99.0]];
         let input = storage.slice(s![.., ..3]);
         for positive in [0, 1, 3] {
@@ -1010,11 +1092,7 @@ mod tests {
                 for j in 0..4 {
                     let update = if j <= i {
                         (0..3)
-                            .map(|g| {
-                                input[[i, g]]
-                                    * input[[j, g]]
-                                    * if g < positive { 1.0 } else { -1.0 }
-                            })
+                            .map(|g| input[[i, g]] * input[[j, g]] * if g < positive { 1.0 } else { -1.0 })
                             .sum::<Real>()
                     } else {
                         0.0
@@ -1026,84 +1104,28 @@ mod tests {
     }
 
     #[test]
-    fn syr2k_updates_lower_triangle() {
-        let a = array![[1.0, 2.0], [3.0, -1.0], [0.5, 4.0]];
-        let b = array![[2.0, -1.0], [0.0, 1.5], [3.0, 0.25]];
-        let mut c = Array2::<Real>::from_elem((3, 3), 1.0);
-
-        syr2k(&a, &b, &mut c, "L", "N", 0.25, -1.0).unwrap();
-
-        assert_matrix_close(
-            &c,
-            &array![[-1.0, 1.0, 1.0], [1.5, -1.75, 1.0], [-0.875, 2.6875, 0.25],],
-        );
-    }
-
-    #[test]
-    fn trmm_matches_dense_right_upper_transpose() {
-        let a = array![[2.0, -1.0, 0.5], [0.0, 3.0, 2.0], [0.0, 0.0, -4.0]];
-        let b = array![[1.0, 2.0, 3.0], [-1.0, 0.5, 2.0]];
-        let actual = trmm(&a, &b, "R", "U", "T", "N", -0.5).unwrap();
-        let op_a = a.t().to_owned();
-        let expected = -0.5 * b.dot(&op_a);
-
-        assert_matrix_close(&actual, &expected);
-    }
-
-    #[test]
-    fn test_symv_upper() {
-        let a = array![[2.0, 1.0], [1.0, 3.0]];
-        let x = array![1.0, 2.0];
-        let y = array![0.5, 1.0];
-        let result = symv(&a, &x, &y, "U", Some(1.5), Some(2.0)).unwrap();
-        assert!((result[0] - 7.0).abs() < 1e-12);
-        assert!((result[1] - 12.5).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_symv_lower_word_uses_mirrored_lower_storage() {
-        let a = array![[2.0, 100.0], [1.5, 3.0]];
-        let x = array![2.0, -1.0];
-        let y = array![0.0, 0.0];
-        let result = symv(&a, &x, &y, "lower", None, None).unwrap();
-        assert!((result[0] - 2.5).abs() < 1e-12);
-        assert!((result[1] - 0.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_trsm_left() {
-        let a = array![[2.0, 0.0], [0.0, 3.0]];
-        let b = array![[4.0, 6.0], [3.0, 15.0]];
-        let x = trsm(&a, &b, "L", "U", "N", "N", 1.0).unwrap();
-        assert!((x[[0, 0]] - 2.0).abs() < 1e-12);
-        assert!((x[[0, 1]] - 3.0).abs() < 1e-12);
-        assert!((x[[1, 0]] - 1.0).abs() < 1e-12);
-        assert!((x[[1, 1]] - 5.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_trsm_right_transposed_upper() {
-        let a = array![[2.0, 1.0], [0.0, 4.0]];
-        let x_expected = array![[2.0, -1.0], [1.5, 0.5]];
-        let b = x_expected.dot(&a.t().to_owned());
-        let x = trsm(&a, &b, "R", "U", "T", "N", 1.0).unwrap();
-
-        for row in 0..x.nrows() {
-            for col in 0..x.ncols() {
-                assert!((x[[row, col]] - x_expected[[row, col]]).abs() < 1e-12);
-            }
+    fn exp_slices_match_scalar_exponential() {
+        let input = [-12.0_f64, -2.5, -0.0, 0.125, 1.0, 3.25, 7.0, 12.0];
+        let mut actual = [0.0_f64; 8];
+        exp_f64_slice(&input, &mut actual).unwrap();
+        for (value, argument) in actual.into_iter().zip(input) {
+            let expected = argument.exp();
+            assert!(
+                (value - expected).abs() <= 2.0e-15 * expected.max(1.0),
+                "exp({argument}) mismatch: got {value}, expected {expected}"
+            );
         }
-    }
 
-    #[test]
-    fn test_trsm_left_unit_lower() {
-        let a = array![[1.0, 0.0, 0.0], [2.0, 1.0, 0.0], [-1.0, 3.0, 1.0]];
-        let x_expected = array![[1.0], [2.0], [-1.0]];
-        let b = a.dot(&x_expected);
-        let x = trsm(&a, &b, "L", "L", "N", "U", 1.0).unwrap();
-
-        for row in 0..x.nrows() {
-            assert!((x[[row, 0]] - x_expected[[row, 0]]).abs() < 1e-12);
+        let input = [-100.0_f32, -3.5, -1.0, 0.0, 1.0, 3.5, 100.0];
+        let mut output = [0.0_f32; 7];
+        exp_f32_slice(&input, &mut output).unwrap();
+        for (value, expected) in output.iter().zip(input.map(f32::exp)) {
+            if expected.is_finite() {
+                let scale = expected.abs().max(1.0);
+                assert!((*value - expected).abs() <= 2.0e-6 * scale);
+            } else {
+                assert_eq!(*value, expected);
+            }
         }
     }
 }

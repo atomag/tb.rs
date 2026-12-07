@@ -833,6 +833,3 @@ fn component_l2_upper_bound(values: &[f64]) -> f64 {
     }
     upper_sqrt(square)
 }
-
-#[cfg(test)]
-mod streamed_split_tests;

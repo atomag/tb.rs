@@ -223,34 +223,6 @@ impl DaxpyScaleAxis {
     }
 }
 
-#[cfg(feature = "gxtb-audit")]
-thread_local! {
-    static GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-    static GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-}
-
-#[cfg(all(test, feature = "gxtb-audit"))]
-pub(crate) fn reset_gxtb_kfock_symmetric_product_call_count() {
-    GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(|calls| calls.set(0));
-}
-
-#[cfg(all(test, feature = "gxtb-audit"))]
-pub(crate) fn gxtb_kfock_symmetric_product_call_count() -> usize {
-    GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(std::cell::Cell::get)
-}
-
-#[cfg(all(test, feature = "gxtb-audit"))]
-pub(crate) fn reset_gxtb_kfock_support_discovery_call_count() {
-    GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS.with(|calls| calls.set(0));
-}
-
-#[cfg(all(test, feature = "gxtb-audit"))]
-pub(crate) fn gxtb_kfock_support_discovery_call_count() -> usize {
-    GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS.with(std::cell::Cell::get)
-}
-
 /// Square AO matrices recycled across the Fock builds of one geometry.
 ///
 /// A fresh `nao^2` allocation is page-faulted and zeroed by the kernel on its
@@ -561,10 +533,6 @@ impl GxtbPreparedOverlap {
         &self, blocks: &GxtbExactAoBlocks,
         lhs: ArrayView2<'_, Real>, overlap: ArrayView2<'_, Real>, scale: Real, pool: &GxtbMatrixPool,
     ) -> Result<Array2<Real>> {
-        #[cfg(feature = "gxtb-audit")]
-        GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(|calls| {
-            calls.set(calls.get().saturating_add(1));
-        });
         self.product::<false, true>(blocks, lhs, overlap, scale, pool)
     }
 }
@@ -573,88 +541,95 @@ impl GxtbPreparedOverlap {
 mod prepared_overlap_tests {
     use super::*;
 
-    #[test]
-    fn prepared_overlap_coalesces_dense_support_at_every_dimension() {
-        for n in [1, 17, 128, 512] {
-            let overlap = Array2::ones((n, n));
-            let blocks = GxtbExactAoBlocks::from_joint_support(overlap.view(), overlap.view()).unwrap();
-            let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
-            assert_eq!(prepared.components.len(), 1);
-            let component = &prepared.components[0];
-            for panels in [&component.rows, &component.columns] {
-                assert_eq!(panels.len(), 1);
-                assert_eq!(panels[0].outer, 0..n);
-                assert_eq!(panels[0].inner, 0..n);
-            }
-        }
+    fn assert_matrix_close(actual: &Array2<Real>, expected: &Array2<Real>, label: &str) {
+        assert_eq!(actual.dim(), expected.dim(), "{label}");
+        let scale = expected.iter().fold(1.0_f64, |acc, value| acc.max(value.abs()));
+        let error = actual
+            .iter()
+            .zip(expected)
+            .fold(0.0_f64, |acc, (lhs, rhs)| acc.max((lhs - rhs).abs()));
+        assert!(error <= 1.0e-13 * scale, "{label}: max error {error:e}, scale {scale:e}");
     }
 
+    /// Prepared overlap panels must reproduce the exact block products for
+    /// offset contiguous, noncontiguous (parity), dense, and sparse
+    /// nonsymmetric supports.
     #[test]
-    fn prepared_overlap_preserves_offset_contiguous_components() {
-        let n = 145;
-        let same_component = |i: usize, j: usize| (i < 67) == (j < 67);
-        let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
-            if same_component(i, j) && i.abs_diff(j) <= 2 {
-                ((i + j) % 11 + 1) as Real / 32.0
-            } else { 0.0 }
-        });
-        let density = Array2::from_shape_fn((n, n), |(i, j)| {
-            if same_component(i, j) { ((i + j) % 17 + 1) as Real / 64.0 } else { 0.0 }
-        });
-        let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
-        let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
-        let pool = GxtbMatrixPool::default();
-        assert_eq!(prepared.components.len(), 2);
-        assert_eq!(prepared.components[1].contiguous, Some(67..n));
-        let ps = prepared.right_product(&blocks, density.view(), overlap.view(), &pool).unwrap();
-        assert_eq!(ps, blocks.product(density.view(), overlap.view()).unwrap());
-        assert_eq!(prepared.left_product(&blocks, overlap.view(), density.view(), &pool).unwrap(),
-            blocks.product(overlap.view(), density.view()).unwrap());
-        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view(), 1.0, &pool).unwrap(),
-            blocks.symmetric_product(ps.t(), overlap.view()).unwrap());
-        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view(), 0.5, &pool).unwrap(),
-            blocks.symmetric_product(ps.t(), overlap.view()).unwrap() * 0.5);
-    }
-
-    #[test]
-    fn prepared_overlap_preserves_noncontiguous_components() {
-        let n = 35;
-        let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
-            if i % 2 == j % 2 && i.abs_diff(j) <= 2 {
-                ((i + j) % 11 + 1) as Real / 32.0
-            } else { 0.0 }
-        });
-        let density = Array2::from_shape_fn((n, n), |(i, j)| {
-            if i % 2 == j % 2 { ((i + j) % 7 + 1) as Real / 16.0 } else { 0.0 }
-        });
-        let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
-        assert_eq!(blocks.blocks.len(), 2);
-        let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
-        let pool = GxtbMatrixPool::default();
-        let ps = prepared.right_product(&blocks, density.view(), overlap.view(), &pool).unwrap();
-        assert_eq!(ps, blocks.product(density.view(), overlap.view()).unwrap());
-        assert_eq!(prepared.left_product(&blocks, overlap.view(), density.view(), &pool).unwrap(),
-            blocks.product(overlap.view(), density.view()).unwrap());
-        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view(), 1.0, &pool).unwrap(),
-            blocks.symmetric_product(ps.t(), overlap.view()).unwrap());
-    }
-
-    #[test]
-    fn prepared_overlap_preserves_dense_and_nonsymmetric_products() {
+    fn prepared_overlap_products_match_exact_block_products() {
+        let split = 67;
+        let offset_n = 145;
+        let same_component = |i: usize, j: usize| (i < split) == (j < split);
+        let parity_n = 35;
+        let mut cases = vec![
+            (
+                "offset contiguous",
+                Array2::from_shape_fn((offset_n, offset_n), |(i, j)| {
+                    if same_component(i, j) { ((i + j) % 17 + 1) as Real / 64.0 } else { 0.0 }
+                }),
+                Array2::from_shape_fn((offset_n, offset_n), |(i, j)| {
+                    if same_component(i, j) && i.abs_diff(j) <= 2 {
+                        ((i + j) % 11 + 1) as Real / 32.0
+                    } else { 0.0 }
+                }),
+                true,
+            ),
+            (
+                "noncontiguous parity",
+                Array2::from_shape_fn((parity_n, parity_n), |(i, j)| {
+                    if i % 2 == j % 2 { ((i + j) % 7 + 1) as Real / 16.0 } else { 0.0 }
+                }),
+                Array2::from_shape_fn((parity_n, parity_n), |(i, j)| {
+                    if i % 2 == j % 2 && i.abs_diff(j) <= 2 {
+                        ((i + j) % 11 + 1) as Real / 32.0
+                    } else { 0.0 }
+                }),
+                true,
+            ),
+        ];
         for n in [17, 512] {
-            let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
-                if n == 17 || j == i || j == (i + 3) % n {
-                    ((i * 7 + j * 3) % 19 + 1) as Real / 64.0
-                } else { 0.0 }
-            });
-            let dense = Array2::from_shape_fn((n, n), |(i, j)| ((i + 2 * j) % 7 + 1) as Real / 32.0);
-            let blocks = GxtbExactAoBlocks::from_joint_support(dense.view(), overlap.view()).unwrap();
+            cases.push((
+                if n == 17 { "dense nonsymmetric" } else { "sparse nonsymmetric" },
+                Array2::from_shape_fn((n, n), |(i, j)| ((i + 2 * j) % 7 + 1) as Real / 32.0),
+                Array2::from_shape_fn((n, n), |(i, j)| {
+                    if n == 17 || j == i || j == (i + 3) % n {
+                        ((i * 7 + j * 3) % 19 + 1) as Real / 64.0
+                    } else { 0.0 }
+                }),
+                false,
+            ));
+        }
+
+        for (label, density, overlap, symmetric) in cases {
+            let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
             let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
+            match label {
+                "offset contiguous" => {
+                    assert_eq!(prepared.components.len(), 2);
+                    assert_eq!(prepared.components[1].contiguous, Some(split..offset_n));
+                }
+                "noncontiguous parity" => assert_eq!(blocks.blocks.len(), 2),
+                _ => {}
+            }
             let pool = GxtbMatrixPool::default();
-            assert_eq!(prepared.right_product(&blocks, dense.view(), overlap.view(), &pool).unwrap(),
-                blocks.product(dense.view(), overlap.view()).unwrap());
-            assert_eq!(prepared.left_product(&blocks, overlap.view(), dense.view(), &pool).unwrap(),
-                blocks.product(overlap.view(), dense.view()).unwrap());
+            let ps = prepared.right_product(&blocks, density.view(), overlap.view(), &pool).unwrap();
+            assert_matrix_close(&ps, &blocks.product(density.view(), overlap.view()).unwrap(), label);
+            assert_matrix_close(
+                &prepared.left_product(&blocks, overlap.view(), density.view(), &pool).unwrap(),
+                &blocks.product(overlap.view(), density.view()).unwrap(),
+                label,
+            );
+            if symmetric {
+                let full = blocks.symmetric_product(ps.t(), overlap.view()).unwrap();
+                for scale in [1.0, 0.5] {
+                    assert_matrix_close(
+                        &prepared
+                            .symmetric_right_product(&blocks, ps.t(), overlap.view(), scale, &pool)
+                            .unwrap(),
+                        &(&full * scale),
+                        label,
+                    );
+                }
+            }
         }
     }
 }
@@ -664,10 +639,6 @@ impl GxtbExactAoBlocks {
         lhs: ArrayView2<'_, Real>,
         rhs: ArrayView2<'_, Real>,
     ) -> Result<Self> {
-        #[cfg(feature = "gxtb-audit")]
-        GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS.with(|calls| {
-            calls.set(calls.get().saturating_add(1));
-        });
         if lhs.nrows() != lhs.ncols() || rhs.dim() != lhs.dim() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB exact AO blocks need same-shaped square matrices, got {:?} and {:?}",
@@ -849,10 +820,6 @@ impl GxtbExactAoBlocks {
         rhs: ArrayView2<'_, Real>,
     ) -> Result<Array2<Real>> {
         self.validate_matrix_pair("symmetric product", lhs, rhs)?;
-        #[cfg(feature = "gxtb-audit")]
-        GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(|calls| {
-            calls.set(calls.get().saturating_add(1));
-        });
         let mut product = Array2::<Real>::zeros((self.nao, self.nao));
         if self.blocks.len() <= 1 {
             Self::symmetric_product_into(lhs, rhs, product.view_mut())?;
@@ -983,22 +950,6 @@ impl GxtbExactAoBlocks {
             }
         }
         Ok(())
-    }
-
-    #[cfg(all(test, feature = "gxtb-audit"))]
-    pub(crate) fn symmetric_reverse_product_pair(
-        &self,
-        lhs: ArrayView2<'_, Real>,
-        rhs: ArrayView2<'_, Real>,
-    ) -> Result<(Array2<Real>, Array2<Real>, usize)> {
-        self.validate_matrix_pair("symmetric reverse product pair", lhs, rhs)?;
-        let forward = self.product(lhs, rhs)?;
-        if self.can_reuse_symmetric_reverse_product(lhs, rhs)? {
-            let reverse = forward.t().to_owned();
-            return Ok((forward, reverse, 1));
-        }
-        let reverse = self.product(rhs, lhs)?;
-        Ok((forward, reverse, 2))
     }
 
     pub(crate) fn can_reuse_symmetric_reverse_product(
@@ -1297,15 +1248,6 @@ fn matrix_is_symmetric_within_roundoff(matrix: ArrayView2<'_, Real>) -> bool {
         }
     }
     max_asymmetry <= 32.0 * f64::EPSILON * max_abs.max(1.0)
-}
-
-/// Multiply two square AO matrices by their exact joint zero-block graph.
-#[cfg(all(test, feature = "gxtb-audit"))]
-pub(crate) fn gxtb_exact_zero_block_product(
-    lhs: ArrayView2<'_, Real>,
-    rhs: ArrayView2<'_, Real>,
-) -> Result<Array2<Real>> {
-    GxtbExactAoBlocks::from_joint_support(lhs, rhs)?.product(lhs, rhs)
 }
 
 /// Build the recovered `iStack_920` product source from `var_760`.

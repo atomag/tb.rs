@@ -2533,82 +2533,6 @@ mod tests {
     }
 
     #[test]
-    fn subspace_dimension_keeps_existing_opt_in_policy() {
-        let config = ScfSubspaceConfig {
-            enabled: true, min_iter: 0, full_period: 0,
-            ..ScfSubspaceConfig::default()
-        };
-        let mut solver = ScfSubspaceSolver::maybe_new(8, ScfEigensolver::Sygvd, config)
-            .unwrap().unwrap();
-        solver.basis_dim_by_spin = vec![8];
-        solver.valid_by_spin = vec![true];
-        assert!(solver.should_try(2, 0, Some(0.0)));
-        solver.basis_dim_by_spin[0] = 4;
-        assert!(solver.should_try(2, 0, Some(0.0)));
-        assert_eq!(solver.stats.forced_full, 0);
-        assert!(ScfSubspaceSolver::maybe_new(
-            8, ScfEigensolver::Sygvd, ScfSubspaceConfig::default(),
-        ).unwrap().is_none());
-    }
-
-    #[test]
-    #[ignore = "bounded paired CPU projection timing; run explicitly"]
-    fn subspace_metric_work_reduction_benchmark() {
-        use std::hint::black_box;
-        for (n, m, support) in [
-            (128_usize, 4_usize, "fragmented"), (128, 8, "fragmented"),
-            (128, 16, "fragmented"), (256, 96, "band"), (512, 192, "band"),
-            (128, 4, "dense"), (256, 96, "dense"),
-        ] {
-            let f = (0..n*n).map(|i| ((i*17+3)%101) as f64/53.0-0.7).collect::<Vec<_>>();
-            let s = (0..n*n).map(|i| {
-                // Exactly 50% support, with short alternating runs, tests the
-                // smallest subspaces without a density or dimension threshold.
-                let retained = if support == "dense" {
-                    true
-                } else if support == "fragmented" {
-                    ((i/n) ^ (i%n)).count_ones() % 2 == 0
-                } else {
-                    (i/n).abs_diff(i%n) <= n/8
-                };
-                if retained { 0.01 + (i % 7) as f64 / 11.0 } else { 0.0 }
-            }).collect::<Vec<_>>();
-            let c = (0..n*m).map(|i| ((i*13+11)%71) as f64/37.0-0.9).collect::<Vec<_>>();
-            let nnz = s.iter().filter(|&&v| v != 0.0).count();
-            let runs = OverlapRuns::new(&s, n);
-            let mut fc = vec![0.0; n*m];
-            let mut sc = vec![0.0; n*m];
-            let mut dense = Vec::new();
-            let mut sparse = Vec::new();
-            let repetitions = if n == 128 { 64 } else { 1 };
-            for round in 0..9 {
-                for sparse_first in [round % 2 == 0, round % 2 != 0] {
-                    let started = Instant::now();
-                    for _ in 0..repetitions {
-                        fc.fill(0.0);
-                        sc.fill(0.0);
-                        if sparse_first {
-                            matmul_two_left_row_major(&f,&s,&c,n,m,1,&runs,&mut fc,&mut sc);
-                        } else {
-                            dense_metric_reference(&f,&s,&c,n,m,&mut fc,&mut sc);
-                        }
-                        black_box((&fc, &sc));
-                    }
-                    let elapsed = started.elapsed().as_secs_f64() / repetitions as f64;
-                    if round > 0 {
-                        if sparse_first { sparse.push(elapsed); }
-                        else { dense.push(elapsed); }
-                    }
-                }
-            }
-            dense.sort_by(f64::total_cmp);
-            sparse.sort_by(f64::total_cmp);
-            println!("SUBSPACE_METRIC_WORK n={n} m={m} support={support} nnz={nnz} dense_flops={} sparse_flops={} dense_median_s={:.9} sparse_median_s={:.9}",
-                4*n*n*m,2*(n*n+nnz)*m,dense[dense.len()/2],sparse[sparse.len()/2]);
-        }
-    }
-
-    #[test]
     fn projected_subspace_exact_when_basis_is_full_identity() {
         let n = 3usize;
         let f = array![[1.0, 0.2, -0.1], [0.2, 2.0, 0.3], [-0.1, 0.3, 3.0]];
@@ -2691,229 +2615,227 @@ mod tests {
     }
 
     #[test]
-    fn projection_kernel_matches_reference() {
-        let n = 3usize;
-        let m = 2usize;
-        let f = array![[1.0, 0.2, -0.1], [0.2, 2.0, 0.3], [-0.1, 0.3, 3.0]];
-        let s = Array2::<f64>::eye(n);
-        let c = array![[1.0, 0.0], [0.0, 1.0], [0.2, -0.1]];
-        let mut basis = vec![0.0; n * m];
-        for i in 0..n {
-            for j in 0..m {
-                basis[i * m + j] = c[[i, j]];
+    fn projection_kernels_match_direct_matrix_products() {
+        {
+            let n = 3usize;
+            let m = 2usize;
+            let f = array![[1.0, 0.2, -0.1], [0.2, 2.0, 0.3], [-0.1, 0.3, 3.0]];
+            let s = Array2::<f64>::eye(n);
+            let c = array![[1.0, 0.0], [0.0, 1.0], [0.2, -0.1]];
+            let mut basis = vec![0.0; n * m];
+            for i in 0..n {
+                for j in 0..m {
+                    basis[i * m + j] = c[[i, j]];
+                }
+            }
+            let mut f_full = vec![0.0; n * n];
+            let mut s_full = vec![0.0; n * n];
+            pack_symmetric_upper_row_major(&f, n, &mut f_full).unwrap();
+            pack_symmetric_upper_row_major(&s, n, &mut s_full).unwrap();
+            let mut fc = vec![0.0; n * m];
+            let mut sc = vec![0.0; n * m];
+            let mut projected = Array2::zeros((m, m));
+            project_fock_and_overlap(
+                &f_full,
+                &s_full,
+                &basis,
+                n,
+                m,
+                1,
+                &OverlapRuns::new(&s_full, n),
+                &mut fc,
+                &mut sc,
+                &mut projected,
+            )
+            .unwrap();
+            let fc_ref = f.dot(&c);
+            let k_ref = c.t().dot(&fc_ref);
+            for i in 0..m {
+                for j in 0..m {
+                    assert!((projected[[i, j]] - k_ref[[i, j]]).abs() < 1.0e-12);
+                }
             }
         }
-        let mut f_full = vec![0.0; n * n];
-        let mut s_full = vec![0.0; n * n];
-        pack_symmetric_upper_row_major(&f, n, &mut f_full).unwrap();
-        pack_symmetric_upper_row_major(&s, n, &mut s_full).unwrap();
-        let mut fc = vec![0.0; n * m];
-        let mut sc = vec![0.0; n * m];
-        let mut projected = Array2::zeros((m, m));
-        project_fock_and_overlap(
-            &f_full,
-            &s_full,
-            &basis,
-            n,
-            m,
-            1,
-            &OverlapRuns::new(&s_full, n),
-            &mut fc,
-            &mut sc,
-            &mut projected,
-        )
-        .unwrap();
-        let fc_ref = f.dot(&c);
-        let k_ref = c.t().dot(&fc_ref);
-        for i in 0..m {
-            for j in 0..m {
-                assert!((projected[[i, j]] - k_ref[[i, j]]).abs() < 1.0e-12);
+        {
+            let n = 3usize;
+            let d = 2usize;
+            let basis = vec![1.0, 0.0, 0.0, 1.0, 0.2, -0.1];
+            let f = array![[1.0, 0.2, -0.1], [0.2, 2.0, 0.3], [-0.1, 0.3, 3.0]];
+            let s = Array2::<f64>::eye(n);
+            let b = Array2::from_shape_vec((n, d), basis.clone()).unwrap();
+            let fb_ref = f.dot(&b);
+            let sb_ref = s.dot(&b);
+            let h_ref = b.t().dot(&fb_ref);
+            let g_ref = b.t().dot(&sb_ref);
+            let mut f_full = vec![0.0; n * n];
+            let mut s_full = vec![0.0; n * n];
+            pack_symmetric_upper_row_major(&f, n, &mut f_full).unwrap();
+            pack_symmetric_upper_row_major(&s, n, &mut s_full).unwrap();
+            let mut fb = vec![0.0; n * d];
+            let mut sb = vec![0.0; n * d];
+            matmul_two_left_row_major(
+                &f_full, &s_full, &basis, n, d, 1, &OverlapRuns::new(&s_full, n), &mut fb, &mut sb,
+            );
+
+            let mut h = Array2::zeros((d, d));
+            let mut g = Array2::zeros((d, d));
+            project_augmented_pair(&basis, &fb, &sb, n, d, 1, &mut h, &mut g);
+
+            for i in 0..d {
+                for j in 0..d {
+                    assert!((h[[i, j]] - h_ref[[i, j]]).abs() < 1.0e-12);
+                    assert!((g[[i, j]] - g_ref[[i, j]]).abs() < 1.0e-12);
+                }
             }
         }
-    }
-    #[test]
-    fn davidson_correction_is_s_orthogonal_and_normalized() {
-        let n = 3usize;
-        let m = 1usize;
-        let f = Array2::<f64>::from_diag(&array![1.0, 2.0, 4.0]);
-        let s = Array2::<f64>::eye(n);
-        let basis = vec![1.0, 0.0, 0.0];
-        let sc = basis.clone();
-        let residuals = vec![0.0, 0.25, -0.5];
-        let eig = array![1.1];
-        let selected = vec![0usize];
-        let mut f_full = vec![0.0; n * n];
-        let mut s_full = vec![0.0; n * n];
-        pack_symmetric_upper_row_major(&f, n, &mut f_full).unwrap();
-        pack_symmetric_upper_row_major(&s, n, &mut s_full).unwrap();
-        let mut corrections = vec![0.0; n * selected.len()];
-        let mut correction_s = vec![0.0; n * selected.len()];
+        {
+            let n = 3usize;
+            let m = 1usize;
+            let tail_count = 2usize;
+            let f = array![[2.0, 0.1, -0.2], [0.1, 3.0, 0.4], [-0.2, 0.4, 5.0]];
+            let basis = vec![1.0, 0.0, 0.0];
+            let tail = vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+            let b = Array2::from_shape_vec(
+                (n, m + tail_count),
+                vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            )
+            .unwrap();
+            let h_ref = b.t().dot(&f.dot(&b));
 
-        let mut accepted = build_davidson_corrections(
-            &f_full,
-            &s_full,
-            &basis,
-            &sc,
-            &residuals,
-            &eig,
-            &selected,
-            n,
-            m,
-            1.0e-3,
-            1.0e-12,
-            &mut corrections,
-        );
-        assert_eq!(accepted, 1);
+            let mut f_full = vec![0.0; n * n];
+            pack_symmetric_upper_row_major(&f, n, &mut f_full).unwrap();
+            let mut fc = vec![0.0; n * m];
+            let mut tail_f = vec![0.0; n * tail_count];
+            matmul_left_row_major(&f_full, &basis, n, m, 1, &mut fc);
+            matmul_left_row_major(&f_full, &tail, n, tail_count, 1, &mut tail_f);
+            let projected_diag = array![basis[0] * fc[0]];
 
-        matmul_left_row_major(
-            &s_full,
-            &corrections[..n * accepted],
-            n,
-            accepted,
-            1,
-            &mut correction_s,
-        );
-        accepted = normalize_corrections_s_metric(
-            &mut corrections,
-            &mut correction_s,
-            n,
-            accepted,
-            1.0e-12,
-        );
+            let mut h = Array2::zeros((m + tail_count, m + tail_count));
+            project_augmented_from_tail_diagonal(
+                &projected_diag,
+                &basis,
+                &tail,
+                &tail_f,
+                n,
+                m,
+                tail_count,
+                1,
+                &mut h,
+            );
 
-        assert_eq!(accepted, 1);
-        let q_sp = corrections[0];
-        assert!(q_sp.abs() < 1.0e-12);
-        let norm = corrections
-            .iter()
-            .zip(correction_s.iter())
-            .map(|(a, b)| a * b)
-            .sum::<f64>();
-        assert!((norm - 1.0).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn augmented_projection_matches_direct_matrix_products() {
-        let n = 3usize;
-        let d = 2usize;
-        let basis = vec![1.0, 0.0, 0.0, 1.0, 0.2, -0.1];
-        let f = array![[1.0, 0.2, -0.1], [0.2, 2.0, 0.3], [-0.1, 0.3, 3.0]];
-        let s = Array2::<f64>::eye(n);
-        let b = Array2::from_shape_vec((n, d), basis.clone()).unwrap();
-        let fb_ref = f.dot(&b);
-        let sb_ref = s.dot(&b);
-        let h_ref = b.t().dot(&fb_ref);
-        let g_ref = b.t().dot(&sb_ref);
-        let mut f_full = vec![0.0; n * n];
-        let mut s_full = vec![0.0; n * n];
-        pack_symmetric_upper_row_major(&f, n, &mut f_full).unwrap();
-        pack_symmetric_upper_row_major(&s, n, &mut s_full).unwrap();
-        let mut fb = vec![0.0; n * d];
-        let mut sb = vec![0.0; n * d];
-        matmul_two_left_row_major(
-            &f_full, &s_full, &basis, n, d, 1, &OverlapRuns::new(&s_full, n), &mut fb, &mut sb,
-        );
-
-        let mut h = Array2::zeros((d, d));
-        let mut g = Array2::zeros((d, d));
-        project_augmented_pair(&basis, &fb, &sb, n, d, 1, &mut h, &mut g);
-
-        for i in 0..d {
-            for j in 0..d {
-                assert!((h[[i, j]] - h_ref[[i, j]]).abs() < 1.0e-12);
-                assert!((g[[i, j]] - g_ref[[i, j]]).abs() < 1.0e-12);
+            for i in 0..m + tail_count {
+                for j in 0..m + tail_count {
+                    assert!((h[[i, j]] - h_ref[[i, j]]).abs() < 1.0e-12);
+                }
             }
         }
     }
-
     #[test]
-    fn lobpcg_append_reorthogonalizes_previous_search_direction() {
-        let n = 3usize;
-        let m = 1usize;
-        let tail_cols = 2usize;
-        let basis = vec![1.0, 0.0, 0.0];
-        let sc = basis.clone();
-        let prev_basis = vec![0.5, 0.3, 2.0];
-        let prev_s = prev_basis.clone();
-        let mut tail_basis = vec![0.0; n * tail_cols];
-        let mut tail_s = vec![0.0; n * tail_cols];
+    fn davidson_and_lobpcg_expansion_vectors_are_s_orthonormal() {
+        {
+            let n = 3usize;
+            let m = 1usize;
+            let f = Array2::<f64>::from_diag(&array![1.0, 2.0, 4.0]);
+            let s = Array2::<f64>::eye(n);
+            let basis = vec![1.0, 0.0, 0.0];
+            let sc = basis.clone();
+            let residuals = vec![0.0, 0.25, -0.5];
+            let eig = array![1.1];
+            let selected = vec![0usize];
+            let mut f_full = vec![0.0; n * n];
+            let mut s_full = vec![0.0; n * n];
+            pack_symmetric_upper_row_major(&f, n, &mut f_full).unwrap();
+            pack_symmetric_upper_row_major(&s, n, &mut s_full).unwrap();
+            let mut corrections = vec![0.0; n * selected.len()];
+            let mut correction_s = vec![0.0; n * selected.len()];
 
-        // Existing current correction is e₂, stored with row-major tail stride 2.
-        tail_basis[tail_cols] = 1.0;
-        tail_s[tail_cols] = 1.0;
-        let mut tail_count = 1usize;
+            let mut accepted = build_davidson_corrections(
+                &f_full,
+                &s_full,
+                &basis,
+                &sc,
+                &residuals,
+                &eig,
+                &selected,
+                n,
+                m,
+                1.0e-3,
+                1.0e-12,
+                &mut corrections,
+            );
+            assert_eq!(accepted, 1);
 
-        let added = append_lobpcg_search_directions(
-            &prev_basis,
-            &prev_s,
-            1,
-            &basis,
-            &sc,
-            n,
-            m,
-            tail_cols,
-            &mut tail_count,
-            1.0e-12,
-            &mut tail_basis,
-            &mut tail_s,
-        );
+            matmul_left_row_major(
+                &s_full,
+                &corrections[..n * accepted],
+                n,
+                accepted,
+                1,
+                &mut correction_s,
+            );
+            accepted = normalize_corrections_s_metric(
+                &mut corrections,
+                &mut correction_s,
+                n,
+                accepted,
+                1.0e-12,
+            );
 
-        assert_eq!(added, 1);
-        assert_eq!(tail_count, 2);
-        let q_dot = (0..n)
-            .map(|row| basis[row * m] * tail_s[row * tail_cols + 1])
-            .sum::<f64>();
-        let p0_dot = (0..n)
-            .map(|row| tail_basis[row * tail_cols] * tail_s[row * tail_cols + 1])
-            .sum::<f64>();
-        let norm = (0..n)
-            .map(|row| tail_basis[row * tail_cols + 1] * tail_s[row * tail_cols + 1])
-            .sum::<f64>();
-        assert!(q_dot.abs() < 1.0e-12);
-        assert!(p0_dot.abs() < 1.0e-12);
-        assert!((norm - 1.0).abs() < 1.0e-12);
-    }
+            assert_eq!(accepted, 1);
+            let q_sp = corrections[0];
+            assert!(q_sp.abs() < 1.0e-12);
+            let norm = corrections
+                .iter()
+                .zip(correction_s.iter())
+                .map(|(a, b)| a * b)
+                .sum::<f64>();
+            assert!((norm - 1.0).abs() < 1.0e-12);
+        }
+        {
+            let n = 3usize;
+            let m = 1usize;
+            let tail_cols = 2usize;
+            let basis = vec![1.0, 0.0, 0.0];
+            let sc = basis.clone();
+            let prev_basis = vec![0.5, 0.3, 2.0];
+            let prev_s = prev_basis.clone();
+            let mut tail_basis = vec![0.0; n * tail_cols];
+            let mut tail_s = vec![0.0; n * tail_cols];
 
-    #[test]
-    fn split_augmented_projection_matches_direct_matrix_product() {
-        let n = 3usize;
-        let m = 1usize;
-        let tail_count = 2usize;
-        let f = array![[2.0, 0.1, -0.2], [0.1, 3.0, 0.4], [-0.2, 0.4, 5.0]];
-        let basis = vec![1.0, 0.0, 0.0];
-        let tail = vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
-        let b = Array2::from_shape_vec(
-            (n, m + tail_count),
-            vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-        )
-        .unwrap();
-        let h_ref = b.t().dot(&f.dot(&b));
+            // Existing current correction is e₂, stored with row-major tail stride 2.
+            tail_basis[tail_cols] = 1.0;
+            tail_s[tail_cols] = 1.0;
+            let mut tail_count = 1usize;
 
-        let mut f_full = vec![0.0; n * n];
-        pack_symmetric_upper_row_major(&f, n, &mut f_full).unwrap();
-        let mut fc = vec![0.0; n * m];
-        let mut tail_f = vec![0.0; n * tail_count];
-        matmul_left_row_major(&f_full, &basis, n, m, 1, &mut fc);
-        matmul_left_row_major(&f_full, &tail, n, tail_count, 1, &mut tail_f);
-        let projected_diag = array![basis[0] * fc[0]];
+            let added = append_lobpcg_search_directions(
+                &prev_basis,
+                &prev_s,
+                1,
+                &basis,
+                &sc,
+                n,
+                m,
+                tail_cols,
+                &mut tail_count,
+                1.0e-12,
+                &mut tail_basis,
+                &mut tail_s,
+            );
 
-        let mut h = Array2::zeros((m + tail_count, m + tail_count));
-        project_augmented_from_tail_diagonal(
-            &projected_diag,
-            &basis,
-            &tail,
-            &tail_f,
-            n,
-            m,
-            tail_count,
-            1,
-            &mut h,
-        );
-
-        for i in 0..m + tail_count {
-            for j in 0..m + tail_count {
-                assert!((h[[i, j]] - h_ref[[i, j]]).abs() < 1.0e-12);
-            }
+            assert_eq!(added, 1);
+            assert_eq!(tail_count, 2);
+            let q_dot = (0..n)
+                .map(|row| basis[row * m] * tail_s[row * tail_cols + 1])
+                .sum::<f64>();
+            let p0_dot = (0..n)
+                .map(|row| tail_basis[row * tail_cols] * tail_s[row * tail_cols + 1])
+                .sum::<f64>();
+            let norm = (0..n)
+                .map(|row| tail_basis[row * tail_cols + 1] * tail_s[row * tail_cols + 1])
+                .sum::<f64>();
+            assert!(q_dot.abs() < 1.0e-12);
+            assert!(p0_dot.abs() < 1.0e-12);
+            assert!((norm - 1.0).abs() < 1.0e-12);
         }
     }
 

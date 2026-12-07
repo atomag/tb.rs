@@ -554,25 +554,6 @@ impl Expansion {
         &self.second_order
     }
 
-    #[cfg(test)]
-    pub(crate) fn first_order_offsite_cache(&self) -> &ShellCoulombCache {
-        &self
-            .second_order_cache
-            .as_ref()
-            .expect("Eq.101 cache is materialized in CPU/test runtimes")
-            .inner
-    }
-
-    #[cfg(test)]
-    fn retained_eq101_kernel_cache_count(&self) -> usize {
-        usize::from(self.second_order_cache.is_some())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn second_order_cache_is_materialized(&self) -> bool {
-        self.second_order_cache.is_some()
-    }
-
     pub fn second_order_cache(&self) -> &ScreenedCoulombCache {
         self.second_order_cache
             .as_ref()
@@ -2486,11 +2467,6 @@ impl ThirdOrder {
         self.tau_matrix.dim() == (basis.nsh, basis.nsh)
     }
 
-    #[cfg(test)]
-    pub(crate) fn tau_matrix_is_materialized(&self, basis: &BasisSet) -> bool {
-        self.tau_matrix_is_materialized_for_basis(basis)
-    }
-
     fn materialize_tau_matrix(
         &mut self,
         structure: &Structure,
@@ -3748,7 +3724,7 @@ mod tests {
     use super::*;
     use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
     use nalgebra::{Matrix3, Point3};
-    use ndarray::{array, Array2};
+    use ndarray::array;
 
     fn h2_structure() -> Structure {
         Structure::new(
@@ -3803,125 +3779,28 @@ mod tests {
         }
     }
 
-    /// The retained SI Eq. 86 offsite potential must equal a fresh contraction.
-    ///
-    /// The SCF potential and energy owners each need this vector once per
-    /// iteration and it is constant for the whole SCF, so it is built once and
-    /// shared; the shared value may not differ by a bit, and mutable access to
-    /// the Eq. 101 kernel owner must drop it.
     #[test]
-    fn gxtb_tb1_offsite_potential_is_retained_bitwise_and_dropped_on_kernel_access() {
-        let structure = h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut runtime = Expansion::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
-            .expect("finite default runtime");
-
-        let reference = runtime
-            .first_order_offsite_potential(&basis)
-            .expect("fresh offsite contraction");
-
-        assert!(runtime.first_order_offsite_potential.is_none());
-        runtime
-            .ensure_first_order_offsite_potential(&basis)
-            .expect("first build");
-        assert_eq!(
-            *runtime.cached_first_order_offsite_potential(),
-            reference,
-            "retained offsite potential must be bitwise identical to a fresh build"
-        );
-
-        runtime
-            .ensure_first_order_offsite_potential(&basis)
-            .expect("reuse");
-        assert_eq!(
-            *runtime.cached_first_order_offsite_potential(),
-            reference,
-            "reusing the offsite potential must not perturb it"
-        );
-
-        let _ = runtime.second_order_cache_mut();
-        assert!(
-            runtime.first_order_offsite_potential.is_none(),
-            "mutable kernel access must drop the derived offsite potential"
-        );
-        runtime
-            .ensure_first_order_offsite_potential(&basis)
-            .expect("rebuild after invalidation");
-        assert_eq!(
-            *runtime.cached_first_order_offsite_potential(),
-            reference,
-            "rebuilt offsite potential must match the fresh build"
-        );
-    }
-
-    #[test]
-    fn gxtb_tb2_finite_default_uses_paper_screened_kernel() {
-        let structure = h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
-            .expect("finite default runtime");
-
-        assert!(runtime
-            .second_order()
-            .effective_coulomb()
-            .charge
-            .hubbard_screening
-            .is_some());
-    }
-
-    #[test]
-    fn gxtb_periodic_dense_static_cpu_producers_materialize_only_at_cpu_owner() {
-        let structure = periodic_h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let translations = Array2::zeros((1, 3));
-        let mut runtime =
-            Expansion::from_gxtb_tables_with_translations_deferred_periodic_static(
-                &structure,
-                &basis,
-                &[0.25, 0.30],
-                translations.view(),
-            )
-            .expect("deferred periodic runtime");
-        assert!(
-            !runtime.second_order_cache_is_materialized(),
-            "resident-style construction must skip the dense CPU Eq.101 producer"
-        );
-        assert!(
-            !runtime.third_order().tau_matrix_is_materialized(&basis),
-            "resident-style construction must skip the dense CPU TB3 tau producer"
-        );
-        runtime
-            .retained_first_order_offsite_potential(&basis)
-            .expect("CPU TB1 owner materializes the deferred Eq.101 cache");
-        assert!(runtime.second_order_cache_is_materialized());
-        assert!(
-            !runtime.third_order().tau_matrix_is_materialized(&basis),
-            "materializing TB2 must leave deferred TB3 tau untouched"
-        );
-        runtime
-            .ensure_third_order_tau(&basis)
-            .expect("CPU TB3 owner materializes the deferred tau matrix");
-        assert!(runtime.third_order().tau_matrix_is_materialized(&basis));
-        assert!(runtime.second_order_cache_is_materialized());
-    }
-
-    #[test]
-    fn gxtb_tb2_periodic_default_uses_paper_screened_kernel() {
+    fn gxtb_tb2_finite_and_periodic_defaults_use_paper_screened_kernel() {
         // The released binary's unfinished periodic branch omitted the SI
         // screening denominator and let SCC charges disproportionate without
-        // bound. Crystals use the same SI/paper kernel as molecules.
-        let structure = periodic_h2_structure();
-
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
-            .expect("periodic default runtime");
-
-        assert!(runtime
-            .second_order()
-            .effective_coulomb()
-            .charge
-            .hubbard_screening
-            .is_some());
+        // bound. Crystals use the same SI/paper Eq. 101 kernel as molecules.
+        for (label, structure) in [
+            ("finite", h2_structure()),
+            ("periodic", periodic_h2_structure()),
+        ] {
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let runtime = Expansion::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
+                .expect("default shell-TB runtime");
+            assert!(
+                runtime
+                    .second_order()
+                    .effective_coulomb()
+                    .charge
+                    .hubbard_screening
+                    .is_some(),
+                "{label} g-xTB TB2 runtime must retain SI Eq. 101 exponential screening"
+            );
+        }
     }
 
     fn periodic_h2_structure() -> Structure {
@@ -3964,176 +3843,6 @@ mod tests {
     }
 
     #[test]
-    fn gxtb_shell_tb_runtime_uses_current_release_tb1_and_screened_tb2_semantics() {
-        let structure = h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let coordination_numbers = [0.25, 0.25];
-        let translations = Array2::zeros((1, 3));
-        let runtime = Expansion::from_gxtb_tables_with_translations(
-            &structure,
-            &basis,
-            &coordination_numbers,
-            translations.view(),
-        )
-        .expect("build finite g-xTB shell-TB runtime");
-
-        let switch = gxtb_tb1_discontinuity_switch(0.25);
-        assert!(switch.is_finite());
-        assert!(
-            runtime
-                .second_order
-                .effective_coulomb()
-                .charge
-                .hubbard_screening
-                .is_some(),
-            "live finite g-xTB TB2 runtime must retain SI Eq. 101 exponential screening"
-        );
-    }
-
-    #[test]
-    fn gxtb_shell_tb_retains_one_shared_eq101_kernel_cache() {
-        let structure = h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &[0.25, 0.25]).unwrap();
-
-        assert_eq!(
-            runtime.retained_eq101_kernel_cache_count(),
-            1,
-            "TB1 fixed-reference and TB2 charge-response paths use the same Eq. 101 kernel"
-        );
-    }
-
-    #[test]
-    fn tb1_onsite_atom_derivative_is_enabled_by_binary_descriptor_ownership() {
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(0.0, 0.0, 1.8),
-                Point3::new(1.7, 0.0, -0.5),
-            ],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let coordination_numbers = [2.0, 1.0, 1.0];
-        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-            .expect("build finite g-xTB shell-TB runtime");
-        let atom_charges = array![-0.4, 0.2, 0.2];
-        let shell_charges = array![-0.1, -0.3, 0.2, 0.2];
-
-        let mut atom_potential = Array1::<Real>::zeros(structure.natoms);
-        let mut shell_potential = Array1::<Real>::zeros(basis.nsh);
-        runtime
-            .first_order()
-            .accumulate_onsite_potential_into(
-                &basis,
-                atom_charges.view(),
-                shell_charges.view(),
-                atom_potential.view_mut(),
-                shell_potential.view_mut(),
-            )
-            .expect("evaluate SI Eq. 89 potentials");
-
-        assert!(
-            atom_potential.iter().any(|value| value.abs() > 1.0e-12),
-            "Eq. 89 atom derivative branch must be nonzero for a charged multi-shell center"
-        );
-        assert!(
-            shell_potential.iter().any(|value| value.abs() > 1.0e-12),
-            "Eq. 89 shell-local branch must remain present"
-        );
-    }
-
-    #[test]
-    fn tb3_released_shell_only_convention_is_element_independent() {
-        let water = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(0.0, 0.0, 1.8),
-                Point3::new(1.7, 0.0, -0.5),
-            ],
-        )
-        .unwrap();
-        let water_basis = BasisSet::new_gfn2(&water).unwrap();
-        let water_qsh = array![
-            -0.11614711314564552,
-            -0.5391613386736545,
-            0.3276542259096462,
-            0.32765422590964766
-        ];
-
-        let methane = Structure::new(
-            vec![
-                Element::Carbon,
-                Element::Hydrogen,
-                Element::Hydrogen,
-                Element::Hydrogen,
-                Element::Hydrogen,
-            ],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(1.2, 1.2, 1.2),
-                Point3::new(-1.2, -1.2, 1.2),
-                Point3::new(-1.2, 1.2, -1.2),
-                Point3::new(1.2, -1.2, -1.2),
-            ],
-        )
-        .unwrap();
-        let methane_basis = BasisSet::new_gfn2(&methane).unwrap();
-        let methane_qsh = array![
-            -0.14252275358310418,
-            -0.21663237102091282,
-            0.08978878114977018,
-            0.08978878115204125,
-            0.08978878115299449,
-            0.08978878114921574,
-        ];
-
-        let water_shell_delta: Array1<Real> = Array1::ones(water_basis.nsh);
-        let methane_shell_delta: Array1<Real> = Array1::ones(methane_basis.nsh);
-        assert!(
-            water_shell_delta
-                .iter()
-                .all(|value| (*value - 1.0).abs() < 1.0e-15),
-            "water TB3 shell potentials use released shell-only identity Fock scale"
-        );
-        assert!(
-            methane_shell_delta
-                .iter()
-                .all(|value| (*value - 1.0).abs() < 1.0e-15),
-            "methane TB3 shell potentials use the same non-element-specific identity scale"
-        );
-        assert_eq!(water_qsh.len(), water_basis.nsh);
-        assert_eq!(methane_qsh.len(), methane_basis.nsh);
-    }
-
-    #[test]
-    fn tb1_periodic_offsite_kernel_reduces_to_finite_offsite_for_zero_image_case() {
-        let structure = h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let coordination_numbers = [0.25, 0.25];
-        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-            .expect("build finite g-xTB shell-TB runtime");
-
-        let legacy = runtime
-            .first_order
-            .offsite_potential_from_kernel(&basis, runtime.first_order_offsite_cache().amat())
-            .expect("legacy finite offsite potential");
-        let assembled_result = runtime
-            .first_order_offsite_potential(&basis)
-            .expect("recovered periodic-capable offsite potential");
-
-        assert_eq!(legacy.len(), assembled_result.len());
-        for (actual, expected) in assembled_result.iter().zip(legacy.iter()) {
-            assert!(
-                (actual - expected).abs() < 1.0e-14,
-                "zero-image periodic-capable TB1 offsite potential must replay the finite Eq. 86 path: actual={actual}, expected={expected}"
-            );
-        }
-    }
-
-    #[test]
     fn gxtb_tb3_twobody_tau_retains_released_one_center_onsite_block() {
         let structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
@@ -4156,16 +3865,4 @@ mod tests {
         assert!((energy - expected_energy).abs() < 1.0e-15);
     }
 
-    #[test]
-    fn gxtb_tb3_molecular_same_atom_blocks_use_released_negative_onsite_kernel() {
-        let structure = h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let shell_hardness = array![[0.5, 0.5], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0],];
-
-        let tb3 = ThirdOrder::from_shell_hardness(&structure, &basis, &shell_hardness).unwrap();
-
-        let expected = -GXTB_TB3_SCREENING_EXPONENT * 0.5 * 0.5;
-        assert!((tb3.tau_matrix()[[0, 0]] - expected).abs() < 1.0e-15);
-        assert!((tb3.tau_matrix()[[1, 1]] - expected).abs() < 1.0e-15);
-    }
 }

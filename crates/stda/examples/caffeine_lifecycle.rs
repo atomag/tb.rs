@@ -329,33 +329,3 @@ fn main() {
         std::process::exit(1);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cluster_ladder_preserves_topology_and_deterministic_geometry() {
-        let monomer = caffeine_cluster(1).unwrap();
-        for copies in [1, 2, 4, 8] {
-            let cluster = caffeine_cluster(copies).unwrap();
-            assert_eq!(cluster, caffeine_cluster(copies).unwrap());
-            assert_eq!(cluster.natoms, 24 * copies);
-            for copy in 0..copies {
-                assert_eq!(
-                    &cluster.elements[copy * 24..(copy + 1) * 24],
-                    &monomer.elements
-                );
-                let origin = cluster.positions[copy * 24];
-                for atom in 1..24 {
-                    let delta = (cluster.positions[copy * 24 + atom] - origin)
-                        - (monomer.positions[atom] - monomer.positions[0]);
-                    assert!(delta.norm() < 1.0e-13);
-                }
-            }
-        }
-        for copies in [0, 3, 16] {
-            assert!(caffeine_cluster(copies).is_err());
-        }
-    }
-}

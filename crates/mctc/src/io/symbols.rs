@@ -62,31 +62,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_symbols_count() {
+    fn symbol_table_maps_both_directions() {
         assert_eq!(SYMBOLS.len(), 118);
-    }
-
-    #[test]
-    fn test_symbol_to_number() {
         assert_eq!(symbol_to_number("H"), Some(1));
         assert_eq!(symbol_to_number("C"), Some(6));
         assert_eq!(symbol_to_number("O"), Some(8));
         assert_eq!(symbol_to_number("h"), Some(1)); // case insensitive
-    }
-
-    #[test]
-    fn test_number_to_symbol() {
         assert_eq!(number_to_symbol(1), Some("H"));
-        assert_eq!(number_to_symbol(6), Some("C"));
         assert_eq!(number_to_symbol(118), Some("Og"));
         assert_eq!(number_to_symbol(0), None);
         assert_eq!(number_to_symbol(119), None);
-    }
-
-    #[test]
-    fn test_normalize_symbol() {
         assert_eq!(normalize_symbol("h"), "H");
         assert_eq!(normalize_symbol("HE"), "He");
-        assert_eq!(normalize_symbol("c"), "C");
     }
 }

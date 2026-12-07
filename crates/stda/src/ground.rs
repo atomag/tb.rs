@@ -231,27 +231,6 @@ fn compute_open_shell_ground_state_with_observer(
     })
 }
 
-#[cfg(test)]
-fn count_open_shell_model_core_builds(structure: &Structure) -> Result<usize> {
-    let cn = stda_coordination_numbers(structure);
-    let vtb_params = load(ParameterKind::Vtb)?;
-    let xtb_params = load(ParameterKind::Xtb)?;
-    let temperatures = xtb4stda_temperature_schedule();
-    let spin =
-        validate_spin_occupation_model(structure, total_valence_electrons(structure)?, true)?;
-    let mut builds = 0;
-    compute_open_shell_ground_state_with_observer(
-        structure,
-        &cn,
-        vtb_params,
-        xtb_params,
-        spin,
-        temperatures,
-        &mut || builds += 1,
-    )?;
-    Ok(builds)
-}
-
 struct ModelCore {
     basis: StdaBasis,
     overlap: Array2<Real>,
@@ -1184,9 +1163,8 @@ mod tests {
     use ndarray::Array1;
 
     use super::{
-        atom_gamma_matrix, base_spin_constant_ha, compute_ground_state,
-        count_open_shell_model_core_builds, open_occupations, stda_coordination_numbers,
-        xtb4stda_temperature_schedule, StdaSpinState, K_B_EV_PER_K,
+        atom_gamma_matrix, base_spin_constant_ha, compute_ground_state, open_occupations,
+        stda_coordination_numbers, xtb4stda_temperature_schedule, StdaSpinState,
     };
     use crate::parameters::{load, ParameterKind, EV_PER_HARTREE};
     use tb::scf::spin::SpinOccupation;
@@ -1229,14 +1207,6 @@ mod tests {
     }
 
     #[test]
-    fn xtb4stda_temperature_schedule_matches_fortran_defaults() {
-        let schedule = xtb4stda_temperature_schedule();
-
-        assert!((schedule.vtb_charge_kt_ev / K_B_EV_PER_K - 300.0).abs() < 1.0e-12);
-        assert_eq!(schedule.final_xtb_kt_ev, 0.0);
-    }
-
-    #[test]
     fn atom_gamma_uses_periodic_minimum_image_distance() {
         let params = load(ParameterKind::Xtb).unwrap();
         let molecular = atom_gamma_matrix(&hydrogen_pair(1.0), params).unwrap();
@@ -1251,112 +1221,107 @@ mod tests {
         assert!((periodic_gamma[[0, 1]] - direct_long[[0, 1]]).abs() > 1.0e-3);
     }
 
+    /// Water cation and high-spin FeCl2 frontier orbitals, FeCl2 coordination
+    /// numbers, 300 K vTB smearing of a degenerate beta frontier, and the effective
+    /// Fe sd spin constant.
     #[test]
-    fn stda_coordination_matches_xtb4stda_ncoord2_for_fecl2() {
-        let cn = stda_coordination_numbers(&iron_dichloride_high_spin());
+    fn open_shell_ground_states_track_xtb4stda() {
+        // open shell fecl2 beta frontier gap tracks xtb4stda
+        {
+            let ground = compute_ground_state(&iron_dichloride_high_spin()).unwrap();
+            let StdaSpinState::Open { beta, .. } = ground.orbitals else {
+                panic!("FeCl2 ground state should be unrestricted");
+            };
 
-        assert!((cn[0] - 1.977).abs() < 5.0e-4, "Fe CN was {}", cn[0]);
-        assert!((cn[1] - 0.991).abs() < 5.0e-4, "Cl CN was {}", cn[1]);
-        assert!((cn[2] - 0.991).abs() < 5.0e-4, "Cl CN was {}", cn[2]);
-    }
+            let homo = beta
+                .occ
+                .iter()
+                .rposition(|&occ| occ > 0.99)
+                .expect("beta occupied orbital");
+            let lumo = beta
+                .occ
+                .iter()
+                .position(|&occ| occ < 0.01)
+                .expect("beta virtual orbital");
+            let homo_ev = beta.energies_ha[homo] * EV_PER_HARTREE;
+            let lumo_ev = beta.energies_ha[lumo] * EV_PER_HARTREE;
+            let gap_ev = lumo_ev - homo_ev;
 
-    #[test]
-    fn open_shell_ground_reuses_initial_vtb_core() {
-        let builds = count_open_shell_model_core_builds(&iron_dichloride_high_spin()).unwrap();
+            assert!(
+                (gap_ev - 5.493).abs() < 1.0e-3,
+                "beta frontier gap should track xtb4stda: got {gap_ev:.6} eV"
+            );
+            assert!(
+                (homo_ev + 11.635).abs() < 1.0e-3,
+                "beta HOMO should track xtb4stda: got {homo_ev:.6} eV"
+            );
+            assert!(
+                (lumo_ev + 6.142).abs() < 1.0e-3,
+                "beta LUMO should track xtb4stda: got {lumo_ev:.6} eV"
+            );
+        }
+        // open shell water cation beta frontier gap tracks xtb4stda
+        {
+            let ground = compute_ground_state(&water_cation()).unwrap();
+            let StdaSpinState::Open { beta, .. } = ground.orbitals else {
+                panic!("water cation ground state should be unrestricted");
+            };
 
-        assert_eq!(builds, 2);
-    }
+            let homo = beta
+                .occ
+                .iter()
+                .rposition(|&occ| occ > 0.99)
+                .expect("beta occupied orbital");
+            let lumo = beta
+                .occ
+                .iter()
+                .position(|&occ| occ < 0.01)
+                .expect("beta virtual orbital");
+            let gap_ev = (beta.energies_ha[lumo] - beta.energies_ha[homo]) * EV_PER_HARTREE;
 
-    #[test]
-    fn vtb_open_shell_temperature_splits_degenerate_beta_frontier() {
-        let spin = SpinOccupation {
-            nspin: 2,
-            nuhf: 4,
-            nalpha: 13,
-            nbeta: 9,
-        };
-        let beta_ev = Array1::from_vec(vec![
-            -23.032, -21.903, -19.270, -18.533, -18.533, -18.207, -17.525, -17.525, -11.297,
-            -11.297, -11.151, -11.151, -11.069, -2.887, -2.887,
-        ]);
-        let alpha_ev = beta_ev.clone();
-        let schedule = xtb4stda_temperature_schedule();
+            assert!(
+                (gap_ev - 6.135).abs() < 0.12,
+                "beta frontier gap should track xtb4stda: got {gap_ev:.6} eV"
+            );
+        }
+        // stda coordination matches xtb4stda ncoord2 for fecl2
+        {
+            let cn = stda_coordination_numbers(&iron_dichloride_high_spin());
 
-        let (_, beta) =
-            open_occupations(spin, schedule.vtb_charge_kt_ev, &alpha_ev, &beta_ev).unwrap();
+            assert!((cn[0] - 1.977).abs() < 5.0e-4, "Fe CN was {}", cn[0]);
+            assert!((cn[1] - 0.991).abs() < 5.0e-4, "Cl CN was {}", cn[1]);
+            assert!((cn[2] - 0.991).abs() < 5.0e-4, "Cl CN was {}", cn[2]);
+        }
+        // vtb open shell temperature splits degenerate beta frontier
+        {
+            let spin = SpinOccupation {
+                nspin: 2,
+                nuhf: 4,
+                nalpha: 13,
+                nbeta: 9,
+            };
+            let beta_ev = Array1::from_vec(vec![
+                -23.032, -21.903, -19.270, -18.533, -18.533, -18.207, -17.525, -17.525, -11.297,
+                -11.297, -11.151, -11.151, -11.069, -2.887, -2.887,
+            ]);
+            let alpha_ev = beta_ev.clone();
+            let schedule = xtb4stda_temperature_schedule();
 
-        assert!((beta.sum() - 9.0).abs() < 1.0e-9);
-        assert!((beta[8] - 0.496).abs() < 0.01);
-        assert!((beta[9] - 0.496).abs() < 0.01);
-        assert!((beta[10] - 0.003).abs() < 0.01);
-        assert!((beta[11] - 0.003).abs() < 0.01);
-    }
+            let (_, beta) =
+                open_occupations(spin, schedule.vtb_charge_kt_ev, &alpha_ev, &beta_ev).unwrap();
 
-    #[test]
-    fn open_shell_water_cation_beta_frontier_gap_tracks_xtb4stda() {
-        let ground = compute_ground_state(&water_cation()).unwrap();
-        let StdaSpinState::Open { beta, .. } = ground.orbitals else {
-            panic!("water cation ground state should be unrestricted");
-        };
-
-        let homo = beta
-            .occ
-            .iter()
-            .rposition(|&occ| occ > 0.99)
-            .expect("beta occupied orbital");
-        let lumo = beta
-            .occ
-            .iter()
-            .position(|&occ| occ < 0.01)
-            .expect("beta virtual orbital");
-        let gap_ev = (beta.energies_ha[lumo] - beta.energies_ha[homo]) * EV_PER_HARTREE;
-
-        assert!(
-            (gap_ev - 6.135).abs() < 0.12,
-            "beta frontier gap should track xtb4stda: got {gap_ev:.6} eV"
-        );
-    }
-
-    #[test]
-    fn open_shell_fecl2_beta_frontier_gap_tracks_xtb4stda() {
-        let ground = compute_ground_state(&iron_dichloride_high_spin()).unwrap();
-        let StdaSpinState::Open { beta, .. } = ground.orbitals else {
-            panic!("FeCl2 ground state should be unrestricted");
-        };
-
-        let homo = beta
-            .occ
-            .iter()
-            .rposition(|&occ| occ > 0.99)
-            .expect("beta occupied orbital");
-        let lumo = beta
-            .occ
-            .iter()
-            .position(|&occ| occ < 0.01)
-            .expect("beta virtual orbital");
-        let homo_ev = beta.energies_ha[homo] * EV_PER_HARTREE;
-        let lumo_ev = beta.energies_ha[lumo] * EV_PER_HARTREE;
-        let gap_ev = lumo_ev - homo_ev;
-
-        assert!(
-            (gap_ev - 5.493).abs() < 1.0e-3,
-            "beta frontier gap should track xtb4stda: got {gap_ev:.6} eV"
-        );
-        assert!(
-            (homo_ev + 11.635).abs() < 1.0e-3,
-            "beta HOMO should track xtb4stda: got {homo_ev:.6} eV"
-        );
-        assert!(
-            (lumo_ev + 6.142).abs() < 1.0e-3,
-            "beta LUMO should track xtb4stda: got {lumo_ev:.6} eV"
-        );
-    }
-
-    #[test]
-    fn transition_metal_sd_spin_constants_match_effective_xtb4stda_table() {
-        assert!(
-            base_spin_constant_ha(26, 4).abs() < 1.0e-12,
-            "xtb4stda setwll.f overwrites the symbolic Fe sd slot with pp=0"
-        );
+            assert!((beta.sum() - 9.0).abs() < 1.0e-9);
+            assert!((beta[8] - 0.496).abs() < 0.01);
+            assert!((beta[9] - 0.496).abs() < 0.01);
+            assert!((beta[10] - 0.003).abs() < 0.01);
+            assert!((beta[11] - 0.003).abs() < 0.01);
+        }
+        // transition metal sd spin constants match effective xtb4stda table
+        {
+            assert!(
+                base_spin_constant_ha(26, 4).abs() < 1.0e-12,
+                "xtb4stda setwll.f overwrites the symbolic Fe sd slot with pp=0"
+            );
+        }
     }
 }

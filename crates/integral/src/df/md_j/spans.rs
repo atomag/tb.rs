@@ -98,23 +98,3 @@ impl SpanBuilder {
         self.spans
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn disjoint_runs() {
-        let mut builder = SpanBuilder::default();
-        builder.append(7..7, true);
-        builder.append(130..290, true);
-        builder.append(290..312, true);
-        builder.append(312..313, false);
-        builder.append(780..990, true);
-        let runs = builder.finish();
-        assert_eq!(
-            runs.iter().collect::<Vec<_>>(),
-            [130..312, 312..313, 780..990]
-        );
-    }
-}

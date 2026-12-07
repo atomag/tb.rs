@@ -119,12 +119,12 @@ fn geometry_update_retains_configured_solvation() {
 }
 
 #[test]
-fn geometry_update_moves_installed_interactions() {
+fn geometry_update_moves_interactions_and_rejection_keeps_the_session() {
     for mut calculation in calculations() {
         let calls = Arc::new(AtomicUsize::new(0));
         calculation.add_interaction(Box::new(GeometryProbe {
             calls: calls.clone(),
-            reject_distance: None,
+            reject_distance: Some(1.47),
         }));
         calculation.energy(&ScfOptions::default()).unwrap();
         let count = calls.load(Ordering::SeqCst);
@@ -138,26 +138,16 @@ fn geometry_update_moves_installed_interactions() {
         );
         calculation.energy(&ScfOptions::default()).unwrap();
         assert!(calls.load(Ordering::SeqCst) > count);
-    }
-}
 
-#[test]
-fn interaction_preparation_failure_leaves_the_active_session_intact() {
-    for mut calculation in calculations() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        calculation.add_interaction(Box::new(GeometryProbe {
-            calls: calls.clone(),
-            reject_distance: Some(1.42),
-        }));
-        calculation.energy(&ScfOptions::default()).unwrap();
+        // An interaction that rejects the new geometry leaves the session intact.
         let density = calculation.state().unwrap().unwrap().density[0].as_ptr();
         let error = calculation
-            .replace_structure(h2(1.45), StateReuse::Preserve)
+            .replace_structure(h2(1.5), StateReuse::Preserve)
             .unwrap_err();
         assert!(error
             .to_string()
             .contains("test interaction geometry rejected"));
-        assert_eq!(calculation.structure(), &h2(1.4));
+        assert_eq!(calculation.structure(), &h2(1.45));
         assert_eq!(calculation.state().unwrap().unwrap().density[0].as_ptr(), density);
         assert_eq!(Arc::strong_count(&calls), 2);
         assert!(

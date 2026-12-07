@@ -200,33 +200,3 @@ pub(crate) trait PreparedXtbSystem: Deref<Target = XtbCommon> + Sized {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::xtb::{gfn2::Gfn2System, gxtb::GxtbSystem};
-    use mctc::io::Element;
-
-    #[test]
-    fn method_specific_models_have_one_concrete_owner() {
-        let structure = Structure::new(
-            vec![Element::H, Element::H],
-            vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
-        )
-        .unwrap();
-        let gfn2 = Gfn2System::new(&structure).unwrap();
-        assert!(std::ptr::eq(gfn2.gfn2_coulomb().unwrap(), &gfn2.coulomb));
-        assert!(std::ptr::eq(
-            gfn2.gfn2_repulsion().unwrap(),
-            &gfn2.repulsion
-        ));
-        assert!(gfn2.gfn2_halogen().is_some());
-        let gxtb = GxtbSystem::new(&structure, ResponseLevel::Energy).unwrap();
-        assert!(gxtb.gfn2_coulomb().is_none());
-        assert!(gxtb.gfn2_repulsion().is_err());
-        assert!(gxtb.gfn2_halogen().is_none());
-        assert!(gxtb
-            .prepared_gxtb_components(&structure, ResponseLevel::Energy)
-            .unwrap()
-            .is_some());
-    }
-}

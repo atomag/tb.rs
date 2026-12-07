@@ -404,32 +404,6 @@ impl Prepared {
     }
 }
 
-#[cfg(test)]
-pub(super) fn evaluate<const D: bool>(
-    s9: Real,
-    alp: Real,
-    cartesian_multiplicity: bool,
-    mol: &Structure,
-    translations: &[[Real; 3]],
-    cutoff: Real,
-    model: &D3Model,
-    c6: &[Real],
-    dc6: &[Real],
-    execution: &Execution,
-) -> Result<AtmResult> {
-    prepare(
-        s9,
-        alp,
-        cartesian_multiplicity,
-        mol,
-        translations,
-        cutoff,
-        model,
-        execution,
-    )?
-    .evaluate::<D>(model, c6, dc6, execution)
-}
-
 mod kernel;
 #[cfg(test)]
 mod tests;

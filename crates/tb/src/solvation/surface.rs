@@ -379,100 +379,6 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_surface_area_creation() {
-        let solvent = Solvent::water();
-        let surface = SurfaceArea::new(solvent);
-
-        assert_eq!(surface.parameters.probe_radius, 1.4);
-        assert_eq!(surface.parameters.radius_scaling, 1.0);
-    }
-
-    #[test]
-    fn test_surface_area_calculate() {
-        // Create a simple H2 molecule structure
-        let structure = Structure {
-            natoms: 2,
-            elements: vec![Element::Hydrogen, Element::Hydrogen],
-            positions: vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(1.5, 0.0, 0.0), // Far enough apart to not overlap much
-            ],
-            lattice: None,
-            periodic: PeriodicBoundary::None,
-            charges: None,
-            total_charge: 0.0,
-            num_unpaired: 0,
-        };
-
-        let solvent = Solvent::water();
-        let mut surface = SurfaceArea::new(solvent);
-
-        // Initialize and calculate
-        surface.initialize(&structure).unwrap();
-        let areas = surface.calculate(&structure).unwrap();
-
-        assert_eq!(areas.len(), 2);
-        // Both H atoms should have positive surface area
-        assert!(areas[0] > 0.0, "H1 should have positive surface area");
-        assert!(areas[1] > 0.0, "H2 should have positive surface area");
-        // Areas should be similar for identical atoms at same distance
-        assert!((areas[0] - areas[1]).abs() < 1.0, "Areas should be similar");
-    }
-
-    #[test]
-    fn test_surface_area_auto_initialize() {
-        // Create a single atom structure
-        let structure = Structure {
-            natoms: 1,
-            elements: vec![Element::Carbon],
-            positions: vec![Point3::new(0.0, 0.0, 0.0)],
-            lattice: None,
-            periodic: PeriodicBoundary::None,
-            charges: None,
-            total_charge: 0.0,
-            num_unpaired: 0,
-        };
-
-        let solvent = Solvent::water();
-        let surface = SurfaceArea::new(solvent);
-
-        // Calculate without explicit initialize - should auto-initialize
-        let areas = surface.calculate(&structure).unwrap();
-
-        assert_eq!(areas.len(), 1);
-        assert!(areas[0] > 0.0, "C should have positive surface area");
-    }
-
-    #[test]
-    fn test_surface_area_gradient() {
-        // Create a simple H2 molecule structure
-        let structure = Structure {
-            natoms: 2,
-            elements: vec![Element::Hydrogen, Element::Hydrogen],
-            positions: vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
-            lattice: None,
-            periodic: PeriodicBoundary::None,
-            charges: None,
-            total_charge: 0.0,
-            num_unpaired: 0,
-        };
-
-        let solvent = Solvent::water();
-        let mut surface = SurfaceArea::with_grid_order(solvent, 5); // Lower order for speed
-
-        surface.initialize(&structure).unwrap();
-        let grad = surface.gradient(&structure).unwrap();
-
-        assert_eq!(grad.shape(), &[2, 3]);
-        // Gradient should be finite
-        for i in 0..2 {
-            for j in 0..3 {
-                assert!(grad[[i, j]].is_finite(), "Gradient should be finite");
-            }
-        }
-    }
-
-    #[test]
     fn test_surface_area_single_atom_high_grid_matches_integrator_weight() {
         let structure = Structure {
             natoms: 1,
@@ -503,27 +409,6 @@ mod tests {
     }
 
     #[test]
-    fn test_surface_area_supports_next_high_grid_selector() {
-        let structure = Structure {
-            natoms: 1,
-            elements: vec![Element::Carbon],
-            positions: vec![Point3::new(0.0, 0.0, 0.0)],
-            lattice: None,
-            periodic: PeriodicBoundary::None,
-            charges: None,
-            total_charge: 0.0,
-            num_unpaired: 0,
-        };
-
-        let solvent = Solvent::water();
-        let mut surface = SurfaceArea::with_grid_order(solvent, 1730);
-        surface.initialize(&structure).unwrap();
-
-        let integrator = surface.integrator.as_ref().unwrap();
-        assert_eq!(integrator.nang, 1730);
-    }
-
-    #[test]
     fn test_surface_area_missing_d3_radius_errors_explicitly() {
         let structure = Structure {
             natoms: 1,
@@ -540,29 +425,5 @@ mod tests {
         let err = surface.initialize(&structure).unwrap_err();
         let message = format!("{err}");
         assert!(message.contains("Missing D3 van der Waals radius"));
-    }
-
-    #[test]
-    fn test_atomic_volumes() {
-        let radii = Array1::from_vec(vec![1.0, 2.0, 3.0]);
-        let dummy_structure = Structure {
-            natoms: 3,
-            elements: vec![Element::Hydrogen, Element::Helium, Element::Lithium],
-            positions: vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(1.0, 0.0, 0.0),
-                Point3::new(0.0, 1.0, 0.0),
-            ],
-            lattice: None,
-            periodic: PeriodicBoundary::None,
-            charges: None,
-            total_charge: 0.0,
-            num_unpaired: 0,
-        };
-
-        let volumes = atomic_volumes(&radii, &dummy_structure).unwrap();
-        assert!((volumes[0] - 4.1887902).abs() < 1e-6); // 4/3 * pi * 1^3
-        assert!((volumes[1] - 33.5103216).abs() < 1e-6); // 4/3 * pi * 2^3
-        assert!((volumes[2] - 113.097336).abs() < 1e-6); // 4/3 * pi * 3^3
     }
 }

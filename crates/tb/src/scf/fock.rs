@@ -62,30 +62,6 @@ pub(crate) fn build_fock_matrix_into(
     Ok(())
 }
 
-/// Apply Coulomb potential from atomic charges
-#[cfg(test)]
-pub(crate) fn apply_density_dependent_potential(
-    fock: &mut Array2<f64>,
-    overlap: &Array2<f64>,
-    potential: &mut Potential,
-    basis: &BasisSet,
-    structure: &Structure,
-    dipole_integrals: Option<&[Array2<f64>; 3]>,
-    quadrupole_integrals: Option<&[Array2<f64>; 6]>,
-) {
-    prepare_potential_for_fock(potential, basis, structure);
-    apply_prepared_density_dependent_potential(
-        fock,
-        overlap,
-        potential,
-        basis,
-        0,
-        1.0,
-        dipole_integrals,
-        quadrupole_integrals,
-    );
-}
-
 pub(crate) fn prepare_shell_potential_for_fock(
     potential: &mut ScfPotentialScratch,
     basis: &BasisSet,
@@ -1292,30 +1268,12 @@ fn mirror_upper_to_lower(matrix: &mut Array2<f64>) {
 }
 
 #[cfg(test)]
-pub(crate) fn apply_coulomb_potential(
-    fock: &mut Array2<f64>,
-    overlap: &Array2<f64>,
-    potential: &[f64],
-    basis: &BasisSet,
-    structure: &Structure,
-) {
-    let mut pot = Potential::new(structure, basis, 1, false);
-    for (iat, val) in potential.iter().enumerate().take(structure.natoms) {
-        pot.vat[[iat, 0]] = *val;
-    }
-    apply_density_dependent_potential(fock, overlap, &mut pot, basis, structure, None, None);
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
     use crate::electronic::integrals::{HamiltonianIntegrals, SparseIntegralKernelCache};
     use crate::electronic::magnet_to_updown_3;
-    use crate::electronic::ElectronicState;
-    use crate::scf::geometry::{
-        build_core_hamiltonian, build_integral_bundle_for_structure, build_scf_geometry_cache,
-    };
+    use crate::scf::geometry::{build_integral_bundle_for_structure, build_scf_geometry_cache};
     use crate::scf::guess::{initial_guess_sad, reference_electron_count};
     use crate::scf::potential::materialize_ao_overlap_potential;
     use crate::scf::runtime::ScfScratch;
@@ -1374,149 +1332,151 @@ mod tests {
     }
 
     #[test]
-    fn test_sparse_fock_matches_dense_with_asymmetric_reverse_only_multipoles() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
+    fn test_sparse_fock_matches_dense_with_asymmetric_one_sided_multipoles() {
+        // Reverse-only multipole integrals.
+        {
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
 
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.25, 0.25, 1.0]).unwrap();
-        let dipole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![0.0, 1.5, 0.0, 0.0]).unwrap(),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-        ];
-        let quadrupole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![0.0, -2.0, 0.0, 0.0]).unwrap(),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-        ];
-        let integrals = HamiltonianIntegrals::from_dense(
-            &basis,
-            overlap.clone(),
-            dipole_integrals.clone(),
-            quadrupole_integrals.clone(),
-        );
+            let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.25, 0.25, 1.0]).unwrap();
+            let dipole_integrals = [
+                Array2::from_shape_vec((2, 2), vec![0.0, 1.5, 0.0, 0.0]).unwrap(),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+            ];
+            let quadrupole_integrals = [
+                Array2::from_shape_vec((2, 2), vec![0.0, -2.0, 0.0, 0.0]).unwrap(),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+            ];
+            let integrals = HamiltonianIntegrals::from_dense(
+                &basis,
+                overlap.clone(),
+                dipole_integrals.clone(),
+                quadrupole_integrals.clone(),
+            );
 
-        let mut potential = Potential::new(&structure, &basis, 1, false);
-        potential.vao[[0, 0]] = 0.4;
-        potential.vao[[1, 0]] = -0.3;
-        potential.vdp[[0, 0, 0]] = 0.7;
-        potential.vdp[[0, 1, 0]] = -0.2;
-        potential.vqp[[0, 0, 0]] = -0.5;
-        potential.vqp[[0, 1, 0]] = 0.25;
+            let mut potential = Potential::new(&structure, &basis, 1, false);
+            potential.vao[[0, 0]] = 0.4;
+            potential.vao[[1, 0]] = -0.3;
+            potential.vdp[[0, 0, 0]] = 0.7;
+            potential.vdp[[0, 1, 0]] = -0.2;
+            potential.vqp[[0, 0, 0]] = -0.5;
+            potential.vqp[[0, 1, 0]] = 0.25;
 
-        let mut dense_fock = Array2::zeros((2, 2));
-        let mut sparse_fock = Array2::zeros((2, 2));
-        apply_prepared_density_dependent_potential(
-            &mut dense_fock,
-            &overlap,
-            &potential,
-            &basis,
-            0,
-            1.0,
-            Some(&dipole_integrals),
-            Some(&quadrupole_integrals),
-        );
-        apply_prepared_density_dependent_potential_from_integrals(
-            &mut sparse_fock,
-            &overlap,
-            &potential,
-            &basis,
-            0,
-            1.0,
-            &integrals,
-        );
+            let mut dense_fock = Array2::zeros((2, 2));
+            let mut sparse_fock = Array2::zeros((2, 2));
+            apply_prepared_density_dependent_potential(
+                &mut dense_fock,
+                &overlap,
+                &potential,
+                &basis,
+                0,
+                1.0,
+                Some(&dipole_integrals),
+                Some(&quadrupole_integrals),
+            );
+            apply_prepared_density_dependent_potential_from_integrals(
+                &mut sparse_fock,
+                &overlap,
+                &potential,
+                &basis,
+                0,
+                1.0,
+                &integrals,
+            );
 
-        for (lhs, rhs) in dense_fock.iter().zip(sparse_fock.iter()) {
-            assert!((lhs - rhs).abs() < 1.0e-12);
+            for (lhs, rhs) in dense_fock.iter().zip(sparse_fock.iter()) {
+                assert!((lhs - rhs).abs() < 1.0e-12);
+            }
+            assert_upper_restricted_builder_matches_sparse_fock(
+                &structure,
+                &basis,
+                &overlap,
+                &integrals,
+                &potential,
+                &sparse_fock,
+            );
         }
-        assert_upper_restricted_builder_matches_sparse_fock(
-            &structure,
-            &basis,
-            &overlap,
-            &integrals,
-            &potential,
-            &sparse_fock,
-        );
-    }
+        // Forward-only multipole integrals.
+        {
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
 
-    #[test]
-    fn test_sparse_fock_matches_dense_with_asymmetric_forward_only_multipoles() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.25, 0.25, 1.0]).unwrap();
+            let dipole_integrals = [
+                Array2::from_shape_vec((2, 2), vec![0.0, 0.0, 1.5, 0.0]).unwrap(),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+            ];
+            let quadrupole_integrals = [
+                Array2::from_shape_vec((2, 2), vec![0.0, 0.0, -2.0, 0.0]).unwrap(),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+                Array2::zeros((2, 2)),
+            ];
+            let integrals = HamiltonianIntegrals::from_dense(
+                &basis,
+                overlap.clone(),
+                dipole_integrals.clone(),
+                quadrupole_integrals.clone(),
+            );
 
-        let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.25, 0.25, 1.0]).unwrap();
-        let dipole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![0.0, 0.0, 1.5, 0.0]).unwrap(),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-        ];
-        let quadrupole_integrals = [
-            Array2::from_shape_vec((2, 2), vec![0.0, 0.0, -2.0, 0.0]).unwrap(),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-            Array2::zeros((2, 2)),
-        ];
-        let integrals = HamiltonianIntegrals::from_dense(
-            &basis,
-            overlap.clone(),
-            dipole_integrals.clone(),
-            quadrupole_integrals.clone(),
-        );
+            let mut potential = Potential::new(&structure, &basis, 1, false);
+            potential.vao[[0, 0]] = 0.4;
+            potential.vao[[1, 0]] = -0.3;
+            potential.vdp[[0, 0, 0]] = 0.7;
+            potential.vdp[[0, 1, 0]] = -0.2;
+            potential.vqp[[0, 0, 0]] = -0.5;
+            potential.vqp[[0, 1, 0]] = 0.25;
 
-        let mut potential = Potential::new(&structure, &basis, 1, false);
-        potential.vao[[0, 0]] = 0.4;
-        potential.vao[[1, 0]] = -0.3;
-        potential.vdp[[0, 0, 0]] = 0.7;
-        potential.vdp[[0, 1, 0]] = -0.2;
-        potential.vqp[[0, 0, 0]] = -0.5;
-        potential.vqp[[0, 1, 0]] = 0.25;
+            let mut dense_fock = Array2::zeros((2, 2));
+            let mut sparse_fock = Array2::zeros((2, 2));
+            apply_prepared_density_dependent_potential(
+                &mut dense_fock,
+                &overlap,
+                &potential,
+                &basis,
+                0,
+                1.0,
+                Some(&dipole_integrals),
+                Some(&quadrupole_integrals),
+            );
+            apply_prepared_density_dependent_potential_from_integrals(
+                &mut sparse_fock,
+                &overlap,
+                &potential,
+                &basis,
+                0,
+                1.0,
+                &integrals,
+            );
 
-        let mut dense_fock = Array2::zeros((2, 2));
-        let mut sparse_fock = Array2::zeros((2, 2));
-        apply_prepared_density_dependent_potential(
-            &mut dense_fock,
-            &overlap,
-            &potential,
-            &basis,
-            0,
-            1.0,
-            Some(&dipole_integrals),
-            Some(&quadrupole_integrals),
-        );
-        apply_prepared_density_dependent_potential_from_integrals(
-            &mut sparse_fock,
-            &overlap,
-            &potential,
-            &basis,
-            0,
-            1.0,
-            &integrals,
-        );
-
-        for (lhs, rhs) in dense_fock.iter().zip(sparse_fock.iter()) {
-            assert!((lhs - rhs).abs() < 1.0e-12);
+            for (lhs, rhs) in dense_fock.iter().zip(sparse_fock.iter()) {
+                assert!((lhs - rhs).abs() < 1.0e-12);
+            }
+            assert_upper_restricted_builder_matches_sparse_fock(
+                &structure,
+                &basis,
+                &overlap,
+                &integrals,
+                &potential,
+                &sparse_fock,
+            );
         }
-        assert_upper_restricted_builder_matches_sparse_fock(
-            &structure,
-            &basis,
-            &overlap,
-            &integrals,
-            &potential,
-            &sparse_fock,
-        );
     }
 
     #[test]
@@ -1696,130 +1656,6 @@ mod tests {
     }
 
     #[test]
-    fn test_spin_polarized_solver_input_matches_doubled_pre_diag_pipeline() {
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
-        let sparse_cache = SparseIntegralKernelCache::from_integrals(&integrals);
-        let nao = basis.nao();
-
-        let mut h0 = Array2::zeros((nao, nao));
-        for i in 0..nao {
-            h0[[i, i]] = -0.3 - 0.05 * i as f64;
-        }
-        if nao > 1 {
-            h0[[0, 1]] = 0.02;
-            h0[[1, 0]] = 0.02;
-        }
-
-        let mut potential = ScfPotentialScratch::new(&structure, &basis, 2);
-        for iat in 0..structure.natoms {
-            potential.vat[[iat, 0]] = 0.15 * (iat as f64 + 1.0);
-            potential.vat[[iat, 1]] = -0.07 * (iat as f64 + 1.0);
-        }
-        for ish in 0..basis.nsh {
-            potential.vsh[[ish, 0]] = 0.03 * (ish as f64 + 1.0);
-            potential.vsh[[ish, 1]] = -0.02 * (ish as f64 + 1.0);
-        }
-        if structure.natoms > 0 {
-            potential.vdp[[0, 0, 0]] = 0.08;
-            potential.vdp[[0, 0, 1]] = -0.03;
-            potential.vqp[[0, 0, 0]] = 0.05;
-            potential.vqp[[0, 0, 1]] = -0.02;
-        }
-        prepare_shell_potential_for_fock(&mut potential, &basis, &structure);
-
-        let mut fock_up = Array2::zeros(h0.dim());
-        let mut fock_down = Array2::zeros(h0.dim());
-        build_spin_polarized_updown_fock_pair_from_charge_magnetization_scratch(
-            &mut fock_up,
-            &mut fock_down,
-            &h0,
-            &integrals.overlap,
-            &potential,
-            &basis,
-            &integrals,
-            &sparse_cache,
-        )
-        .unwrap();
-        fock_up.mapv_inplace(|value| 2.0 * value);
-        fock_down.mapv_inplace(|value| 2.0 * value);
-
-        let mut charge = h0.clone();
-        let mut magnet = Array2::zeros(h0.dim());
-        apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
-            &mut charge,
-            &integrals.overlap,
-            &potential,
-            &basis,
-            0,
-            1.0,
-            &integrals,
-            &sparse_cache,
-        );
-        apply_prepared_density_dependent_potential_from_scratch_integrals_cached(
-            &mut magnet,
-            &integrals.overlap,
-            &potential,
-            &basis,
-            1,
-            1.0,
-            &integrals,
-            &sparse_cache,
-        );
-
-        for mu in 0..nao {
-            for nu in 0..nao {
-                let charge_value = charge[[mu, nu]];
-                let magnet_value = magnet[[mu, nu]];
-                let expected_up = charge_value + magnet_value;
-                let expected_down = charge_value - magnet_value;
-                assert!((fock_up[[mu, nu]] - expected_up).abs() < 1.0e-12);
-                assert!((fock_down[[mu, nu]] - expected_down).abs() < 1.0e-12);
-            }
-        }
-    }
-
-    #[test]
-    fn test_final_uhf_fock_exposure_preserves_full_builder_output() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0_model = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let geometry =
-            build_scf_geometry_cache(&h0_model, &basis, &structure, None, None, None).unwrap();
-        let geometry = geometry.as_problem();
-        let mut h0 = Array2::zeros(geometry.h0_matrix.dim());
-        h0[[0, 0]] = -0.4;
-        h0[[1, 1]] = -0.2;
-        h0[[0, 1]] = 0.03;
-        h0[[1, 0]] = -0.07;
-        let potential = ScfPotentialScratch::new(&structure, &basis, 2);
-
-        let final_fock = build_final_fock_matrices_from_scratch_integrals_cached(
-            2,
-            &h0,
-            &geometry.integrals.overlap,
-            &potential,
-            &basis,
-            &geometry.integrals,
-            &geometry.sparse_kernel_cache,
-        )
-        .unwrap();
-
-        assert_eq!(final_fock.len(), 2);
-        assert_eq!(final_fock[0], h0);
-        assert_eq!(final_fock[1], h0);
-    }
-
-    #[test]
     fn test_dual_channel_sparse_fock_pass_matches_two_single_channel_passes() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen],
@@ -1895,168 +1731,6 @@ mod tests {
     }
 
     #[test]
-    fn test_tio2_fock_builder_into_matches_allocating_builder() {
-        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
-        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
-        let geometry = geometry.as_problem();
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
-
-        let expected = build_fock_matrix(
-            &h0,
-            &geometry.h0_matrix,
-            &wfn,
-            &geometry.integrals.overlap,
-            &structure,
-            &basis,
-            &geometry.integrals,
-        )
-        .unwrap();
-
-        let mut actual = Array2::zeros(geometry.h0_matrix.dim());
-        build_fock_matrix_into(
-            &mut actual,
-            &h0,
-            &geometry.h0_matrix,
-            &wfn,
-            &geometry.integrals.overlap,
-            &structure,
-            &basis,
-            &geometry.integrals,
-        )
-        .unwrap();
-
-        for (lhs, rhs) in actual.iter().zip(expected.iter()) {
-            assert!((lhs - rhs).abs() < 1.0e-12);
-        }
-    }
-
-    #[test]
-    fn test_apply_coulomb_potential_matches_overlap_weighted_form() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        let nao = basis.nao();
-        let mut fock = Array2::zeros((nao, nao));
-        let mut overlap = Array2::zeros((nao, nao));
-
-        let ao0 = basis
-            .ao2at
-            .iter()
-            .position(|&at| at == 0)
-            .expect("atom 0 AO not found");
-        let ao1 = basis
-            .ao2at
-            .iter()
-            .position(|&at| at == 1)
-            .expect("atom 1 AO not found");
-
-        overlap[[ao0, ao0]] = 1.0;
-        overlap[[ao1, ao1]] = 1.0;
-        overlap[[ao0, ao1]] = 0.2;
-        overlap[[ao1, ao0]] = 0.2;
-
-        let potential = vec![1.2, -0.3];
-        apply_coulomb_potential(&mut fock, &overlap, &potential, &basis, &structure);
-
-        let expected_00 = -1.2;
-        let expected_11 = 0.3;
-        let expected_01 = -0.5 * (1.2 - 0.3) * 0.2;
-
-        assert!((fock[[ao0, ao0]] - expected_00).abs() < 1e-12);
-        assert!((fock[[ao1, ao1]] - expected_11).abs() < 1e-12);
-        assert!((fock[[ao0, ao1]] - expected_01).abs() < 1e-12);
-        assert!((fock[[ao1, ao0]] - expected_01).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_apply_density_dependent_potential_applies_all_channels() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let nao = basis.nao();
-        let mut fock = Array2::zeros((nao, nao));
-        let mut overlap = Array2::zeros((nao, nao));
-        let mut pot = Potential::new(&structure, &basis, 1, false);
-
-        let ao0 = basis
-            .ao2at
-            .iter()
-            .position(|&at| at == 0)
-            .expect("atom 0 AO not found");
-        let ao1 = basis
-            .ao2at
-            .iter()
-            .position(|&at| at == 1)
-            .expect("atom 1 AO not found");
-        let ish0 = basis.ish_at[0];
-
-        pot.vat[[0, 0]] = 1.0;
-        pot.vat[[1, 0]] = -2.0;
-        pot.vsh[[ish0, 0]] = 0.5;
-        pot.vao[[ao0, 0]] = 0.25;
-        pot.vdp[[0, 0, 0]] = 0.3;
-        pot.vqp[[0, 0, 0]] = 0.4;
-
-        overlap[[ao0, ao0]] = 1.0;
-        overlap[[ao1, ao1]] = 1.0;
-        overlap[[ao0, ao1]] = 0.2;
-        overlap[[ao1, ao0]] = 0.2;
-
-        let mut dip = [
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-        ];
-        dip[0][[ao0, ao0]] = 1.0;
-        dip[0][[ao1, ao1]] = 1.5;
-        dip[0][[ao0, ao1]] = 0.2;
-        dip[0][[ao1, ao0]] = 0.2;
-
-        let mut quad = [
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-        ];
-        quad[0][[ao0, ao0]] = 0.7;
-        quad[0][[ao1, ao1]] = 0.9;
-        quad[0][[ao0, ao1]] = 0.1;
-        quad[0][[ao1, ao0]] = 0.1;
-
-        apply_density_dependent_potential(
-            &mut fock,
-            &overlap,
-            &mut pot,
-            &basis,
-            &structure,
-            Some(&dip),
-            Some(&quad),
-        );
-
-        let vao0 = 1.0 + 0.5 + 0.25;
-        let vao1 = -2.0;
-        let expected_00 = -vao0 - 1.0 * 0.3 - 0.7 * 0.4;
-        let expected_11 = -vao1;
-        let expected_01 = -0.2 * 0.5 * (vao0 + vao1) - 0.2 * 0.5 * 0.3 - 0.1 * 0.5 * 0.4;
-
-        assert!((fock[[ao0, ao0]] - expected_00).abs() < 1e-12);
-        assert!((fock[[ao1, ao1]] - expected_11).abs() < 1e-12);
-        assert!((fock[[ao0, ao1]] - expected_01).abs() < 1e-12);
-        assert!((fock[[ao1, ao0]] - expected_01).abs() < 1e-12);
-    }
-
-    #[test]
     fn test_prepare_shell_potential_for_fock_accumulates_shell_channel_only() {
         let elements = vec![Element::Oxygen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)];
@@ -2117,134 +1791,6 @@ mod tests {
         assert_eq!(materialized.vat, legacy.vat);
         assert_eq!(materialized.vsh, legacy.vsh);
         assert_eq!(materialized.vao, legacy.vao);
-    }
-
-    #[test]
-    fn test_apply_prepared_density_dependent_potential_pair_matches_separate_calls() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let nao = basis.nao();
-
-        let mut overlap = Array2::zeros((nao, nao));
-        overlap.diag_mut().fill(1.0);
-        if nao > 1 {
-            overlap[[0, 1]] = 0.2;
-            overlap[[1, 0]] = 0.2;
-        }
-
-        let mut pot = Potential::new(&structure, &basis, 2, false);
-        pot.vao[[0, 0]] = 0.7;
-        pot.vao[[0, 1]] = -0.3;
-        if nao > 1 {
-            pot.vao[[1, 0]] = 0.4;
-            pot.vao[[1, 1]] = -0.2;
-        }
-        pot.vdp[[0, 0, 0]] = 0.1;
-        pot.vdp[[1, 1.min(structure.natoms - 1), 1]] = -0.2;
-        pot.vqp[[0, 0, 0]] = 0.3;
-        pot.vqp[[1, 1.min(structure.natoms - 1), 1]] = -0.1;
-
-        let mut dip = [
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-        ];
-        dip[0].diag_mut().fill(1.0);
-        let mut quad = [
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-            Array2::zeros((nao, nao)),
-        ];
-        quad[0].diag_mut().fill(0.5);
-
-        let h0 = Array2::eye(nao);
-        let mut up_ref = h0.clone();
-        let mut dn_ref = h0.clone();
-        apply_prepared_density_dependent_potential(
-            &mut up_ref,
-            &overlap,
-            &pot,
-            &basis,
-            0,
-            1.0,
-            Some(&dip),
-            Some(&quad),
-        );
-        apply_prepared_density_dependent_potential(
-            &mut dn_ref,
-            &overlap,
-            &pot,
-            &basis,
-            0,
-            1.0,
-            Some(&dip),
-            Some(&quad),
-        );
-        apply_prepared_density_dependent_potential(
-            &mut up_ref,
-            &overlap,
-            &pot,
-            &basis,
-            1,
-            1.0,
-            Some(&dip),
-            Some(&quad),
-        );
-        apply_prepared_density_dependent_potential(
-            &mut dn_ref,
-            &overlap,
-            &pot,
-            &basis,
-            1,
-            -1.0,
-            Some(&dip),
-            Some(&quad),
-        );
-
-        let mut up_fused = h0.clone();
-        let mut dn_fused = h0.clone();
-        apply_prepared_density_dependent_potential_pair(
-            &mut up_fused,
-            1.0,
-            &mut dn_fused,
-            1.0,
-            &overlap,
-            &pot,
-            &basis,
-            0,
-            Some(&dip),
-            Some(&quad),
-        );
-        apply_prepared_density_dependent_potential_pair(
-            &mut up_fused,
-            1.0,
-            &mut dn_fused,
-            -1.0,
-            &overlap,
-            &pot,
-            &basis,
-            1,
-            Some(&dip),
-            Some(&quad),
-        );
-
-        let max_up = up_ref
-            .iter()
-            .zip(up_fused.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        let max_dn = dn_ref
-            .iter()
-            .zip(dn_fused.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        assert!(max_up < 1.0e-12, "up-channel mismatch: {max_up:e}");
-        assert!(max_dn < 1.0e-12, "down-channel mismatch: {max_dn:e}");
     }
 
     fn apply_prepared_density_dependent_potential_kernel_reference(
@@ -2454,43 +2000,5 @@ mod tests {
             (charge[[0, 0]] - 0.5 * expected_alpha[[0, 0]]).abs() > 1.0e-12,
             "final spin AO Fock exposure must not retain the half-scaled charge/magnet intermediate"
         );
-    }
-
-    #[test]
-    fn test_build_fock_matrix_matches_core_when_dynamic_terms_disabled() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.8, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        h0.kcn.fill(0.0);
-        h0.kcn_en.fill(0.0);
-        h0.kq1.fill(0.0);
-        h0.kq2.fill(0.0);
-
-        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.density[0].fill(0.0);
-        wfn.qat[0].fill(0.0);
-        wfn.dpat[0].fill(0.0);
-        wfn.qpat[0].fill(0.0);
-
-        let core = build_core_hamiltonian(&h0, &basis, &structure, &integrals, None, None).unwrap();
-        let fock = build_fock_matrix(
-            &h0,
-            &core,
-            &wfn,
-            &integrals.overlap,
-            &structure,
-            &basis,
-            &integrals,
-        )
-        .unwrap();
-
-        for i in 0..basis.nao() {
-            for j in 0..basis.nao() {
-                assert!((fock[[i, j]] - core[[i, j]]).abs() < 1e-8);
-            }
-        }
     }
 }

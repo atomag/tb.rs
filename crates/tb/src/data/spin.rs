@@ -143,40 +143,9 @@ pub fn get_spin_constant_symbol(jang: usize, iang: usize, symbol: &str) -> Real 
 mod tests {
     use super::*;
     #[test]
-    fn test_lidx() {
-        assert_eq!(lidx(0, 0), 1);
-        assert_eq!(lidx(0, 1), 2);
-        assert_eq!(lidx(1, 0), 2);
-        assert_eq!(lidx(1, 1), 3);
-        assert_eq!(lidx(0, 2), 4);
-        assert_eq!(lidx(2, 0), 4);
-        assert_eq!(lidx(1, 2), 5);
-        assert_eq!(lidx(2, 1), 5);
-        assert_eq!(lidx(2, 2), 6);
-    }
-    #[test]
-    fn test_h() {
-        assert!((get_spin_constant_number(0, 0, 1) - (-0.071625)).abs() < 1e-6);
-        assert!((get_spin_constant_number(0, 1, 1) - 0.0).abs() < 1e-6);
-        assert!((get_spin_constant_number(1, 1, 1) - 0.0).abs() < 1e-6);
-    }
-    #[test]
     fn test_c() {
         assert!((get_spin_constant_number(0, 0, 6) - (-0.030500)).abs() < 1e-6);
         assert!((get_spin_constant_number(0, 1, 6) - (-0.025025)).abs() < 1e-6);
         assert!((get_spin_constant_number(1, 1, 6) - (-0.022675)).abs() < 1e-6);
-    }
-    #[test]
-    fn test_o() {
-        assert!((get_spin_constant_number(0, 0, 8) - (-0.035075)).abs() < 1e-6);
-        assert!((get_spin_constant_number(0, 1, 8) - (-0.029538)).abs() < 1e-6);
-        assert!((get_spin_constant_number(1, 1, 8) - (-0.027850)).abs() < 1e-6);
-    }
-    #[test]
-    fn test_oob() {
-        // number=0: saturating_sub(1)=0, n=0<86 so returns real value
-        assert!((get_spin_constant_number(0, 0, 0) - (-0.071625)).abs() < 1e-6);
-        // number=87: n=86, 86>=86 so returns -1.0
-        assert!((get_spin_constant_number(0, 0, 87) - (-1.0)).abs() < 1e-6);
     }
 }

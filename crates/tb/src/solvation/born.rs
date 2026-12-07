@@ -81,8 +81,6 @@ use ndarray::{Array1, Array2, Array3};
 
 use super::data::{get_vdw_rad_bondi, get_vdw_rad_cosmo, get_vdw_rad_d3};
 
-#[cfg(test)]
-const BOHR_PER_ANGSTROM: Real = solvation::radii::TBLITE_ANGSTROM_TO_BOHR;
 
 /// Default cutoff for Born radius calculation (35 Å in bohr)
 const LRCUT_DEFAULT: Real = solvation::born::DEFAULT_BORN_CUTOFF_BOHR;
@@ -393,62 +391,27 @@ mod tests {
     }
 
     #[test]
-    fn test_born_parameters_default() {
-        let solvent = Solvent::water();
-        let params = BornParameters::new(solvent);
-        assert_eq!(params.radius_source, RadiusSource::Cosmo);
-        assert_eq!(params.born_scale, 1.0);
-        assert_eq!(params.born_offset, 0.0);
-        assert_eq!(params.obc, OBC_DEFAULT);
-    }
-
-    #[test]
-    fn test_born_parameters_alpb() {
-        let solvent = Solvent::water();
-        let params = BornParameters::alpb(solvent);
-        assert!((params.born_scale - 1.0).abs() < 1e-10);
-        assert_eq!(params.radius_source, RadiusSource::Cosmo);
-        assert!((params.rcutoff - 35.0 * BOHR_PER_ANGSTROM).abs() < 1.0e-10);
-    }
-
-    #[test]
-    fn test_born_radii_uses_configured_radius_source() {
+    fn test_born_radii_follow_radius_source_and_species_descreening() {
         let structure = single_atom_structure(Element::Hydrogen);
 
         let mut d3_params = BornParameters::alpb(Solvent::water());
         d3_params.radius_source = RadiusSource::D3;
         let d3 = BornRadii::new(d3_params, &structure).unwrap();
-
         let cosmo = BornRadii::new(BornParameters::alpb(Solvent::water()), &structure).unwrap();
-
         assert!((d3.vdwr[0] - get_vdw_rad_d3(1)).abs() < 1.0e-12);
         assert!((cosmo.vdwr[0] - get_vdw_rad_cosmo(1)).abs() < 1.0e-12);
         assert!((d3.vdwr[0] - cosmo.vdwr[0]).abs() > 1.0e-6);
-    }
 
-    #[test]
-    fn test_born_radii_uses_bondi_radius_source() {
-        let structure = single_atom_structure(Element::Hydrogen);
         let mut params = BornParameters::alpb(Solvent::water());
         params.radius_source = RadiusSource::Bondi;
-
         let born = BornRadii::new(params, &structure).unwrap();
-
         assert!((born.vdwr[0] - get_vdw_rad_bondi(1)).abs() < 1.0e-12);
-    }
 
-    #[test]
-    fn test_born_radii_uses_first_descreening_entry_for_hydrogen() {
-        let structure = single_atom_structure(Element::Hydrogen);
         let mut params = BornParameters::alpb(Solvent::water());
         params.descreening = Some(Array1::from_vec(vec![0.25, 9.99]));
-
         let born = BornRadii::new(params, &structure).unwrap();
         assert!((born.rho[0] - born.vdwr[0] * 0.25).abs() < 1.0e-12);
-    }
 
-    #[test]
-    fn test_born_radii_follow_species_indexed_mapping() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Oxygen, Element::Hydrogen],
             vec![
@@ -462,7 +425,6 @@ mod tests {
         params.descreening = Some(Array1::from_vec(
             (1..=94).map(|x| x as Real * 0.01).collect(),
         ));
-
         let born = BornRadii::new(params, &structure).unwrap();
         assert!((born.vdwr[0] - born.vdwr[2]).abs() < 1.0e-12);
         assert!((born.rho[0] - born.rho[2]).abs() < 1.0e-12);

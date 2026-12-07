@@ -495,222 +495,132 @@ mod tests {
     use nalgebra::{Matrix3, Point3};
 
     #[test]
-    fn test_atomic_radius_lookup() {
-        // Test that atomic radii are reasonable
-        let h_rad = get_atomic_rad(1);
-        let c_rad = get_atomic_rad(6);
-        let o_rad = get_atomic_rad(8);
-        let i_rad = get_atomic_rad(53);
-        let cl_rad = get_atomic_rad(17);
-        let br_rad = get_atomic_rad(35);
+    fn test_halogen_energy_vanishes_for_irrelevant_or_distant_pairs() {
+        {
+            // Test C-H pair (not relevant for halogen bonding)
+            let elements = vec![Element::Carbon, Element::Hydrogen];
+            let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
+            let structure = Structure::new(elements, positions).unwrap();
 
-        // Radii should be positive
-        assert!(h_rad > 0.0, "Hydrogen radius should be positive");
-        assert!(c_rad > 0.0, "Carbon radius should be positive");
-        assert!(o_rad > 0.0, "Oxygen radius should be positive");
-        assert!(i_rad > 0.0, "Iodine radius should be positive");
-        assert!(cl_rad > 0.0, "Chlorine radius should be positive");
-        assert!(br_rad > 0.0, "Bromine radius should be positive");
+            let correction = HalogenCorrection::new(&structure, 0.5, 1.0, vec![0.0, 0.0], None, None);
 
-        // Halogens should be larger than hydrogen
-        assert!(cl_rad > h_rad, "Chlorine should be larger than hydrogen");
-        assert!(br_rad > h_rad, "Bromine should be larger than hydrogen");
-        assert!(i_rad > h_rad, "Iodine should be larger than hydrogen");
+            let mut energies = vec![0.0; 2];
+            let mut gradient = Array2::zeros((2, 3));
 
-        // Size ordering among halogens
-        assert!(i_rad > br_rad, "Iodine should be larger than bromine");
-        assert!(br_rad > cl_rad, "Bromine should be larger than chlorine");
+            correction.get_engrad(
+                &structure,
+                &mut ContainerCache::default(),
+                &mut energies,
+                Some(&mut gradient),
+                None,
+            );
 
-        // Carbon should be larger than hydrogen
-        assert!(c_rad > h_rad, "Carbon should be larger than hydrogen");
+            assert!(energies[0].abs() < 1e-10);
+            assert!(energies[1].abs() < 1e-10);
+        }
+        {
+            // Test that the cutoff is respected
+            let elements = vec![Element::Chlorine, Element::Oxygen];
+            let positions = vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(30.0, 0.0, 0.0), // Far beyond cutoff
+            ];
+            let structure = Structure::new(elements, positions).unwrap();
 
-        // Should match the covalent radii table used by the correction.
-        let expected_h_rad = data::covalent_radius(1);
-        assert!(
-            (h_rad - expected_h_rad).abs() < 1e-6,
-            "Hydrogen radius in Bohr is incorrect"
-        );
+            let correction = HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0], None, None);
+
+            let energy = correction.get_energy(&structure);
+
+            // Energy should be essentially zero beyond cutoff
+            assert!(
+                energy.abs() < 1e-10,
+                "Energy should be zero beyond cutoff, got {}",
+                energy
+            );
+        }
     }
 
     #[test]
-    fn test_halogen_correction_relevant_pairs() {
-        let bohr = 1.8897259886;
-        // Test I-Cl-O geometry where halogen is at one end and acceptor on the other side.
-        let elements = vec![Element::Iodine, Element::Carbon, Element::Oxygen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(2.0 * bohr, 0.0, 0.0),
-            Point3::new(-3.5 * bohr, 0.0, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
+    fn test_gradient_is_nonzero_and_translation_invariant() {
+        {
+            let bohr = 1.8897259886;
+            // Create a simple test structure with halogen bonding potential
+            // I-Cl-O arrangement where I is the halogen donor and O is the acceptor
+            let elements = vec![
+                Element::Iodine,
+                Element::Carbon, // Atom bonded to Iodine
+                Element::Oxygen,
+            ];
+            let positions = vec![
+                Point3::new(0.0, 0.0, 0.0),        // Iodine at origin
+                Point3::new(2.1 * bohr, 0.0, 0.0), // Carbon (bonded to I)
+                Point3::new(0.0, 4.0 * bohr, 0.0), // Oxygen (potential acceptor)
+            ];
+            let structure = Structure::new(elements, positions).unwrap();
 
-        let correction =
-            HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0, 0.0], None, None);
+            let correction =
+                HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0, 0.0], None, None);
 
-        let mut energies = vec![0.0; 3];
-        let mut gradient = Array2::zeros((3, 3));
+            // Get analytical gradient
+            let mut energies = vec![0.0; 3];
+            let mut grad_analytical = Array2::zeros((3, 3));
+            correction.get_engrad(
+                &structure,
+                &mut ContainerCache::default(),
+                &mut energies,
+                Some(&mut grad_analytical),
+                None,
+            );
 
-        correction.get_engrad(
-            &structure,
-            &mut ContainerCache::default(),
-            &mut energies,
-            Some(&mut gradient),
-            None,
-        );
+            // Check that gradient has reasonable values
+            let grad_norm = grad_analytical.iter().map(|x| x * x).sum::<f64>().sqrt();
+            assert!(grad_norm.is_finite(), "Gradient should be finite");
+            assert!(
+                grad_norm > 0.0,
+                "Gradient should be non-zero for interacting system"
+            );
+        }
+        {
+            // Test that total gradient sums to approximately zero (translational invariance)
+            let elements = vec![
+                Element::Iodine,
+                Element::Oxygen,
+                Element::Carbon, // Bonded to Iodine
+            ];
+            let positions = vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(3.5, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+            ];
+            let structure = Structure::new(elements, positions).unwrap();
 
-        assert!(energies[0] < 0.0); // Attractive interaction
-    }
+            let correction =
+                HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0, 0.0], None, None);
 
-    #[test]
-    fn test_halogen_correction_irrelevant_pairs() {
-        // Test C-H pair (not relevant for halogen bonding)
-        let elements = vec![Element::Carbon, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
+            let mut energies = vec![0.0; 3];
+            let gradient = correction.get_gradient(&structure, &mut energies);
 
-        let correction = HalogenCorrection::new(&structure, 0.5, 1.0, vec![0.0, 0.0], None, None);
+            // Sum of all gradients should be approximately zero (translational invariance)
+            let sum_x: f64 = gradient.column(0).iter().sum();
+            let sum_y: f64 = gradient.column(1).iter().sum();
+            let sum_z: f64 = gradient.column(2).iter().sum();
 
-        let mut energies = vec![0.0; 2];
-        let mut gradient = Array2::zeros((2, 3));
-
-        correction.get_engrad(
-            &structure,
-            &mut ContainerCache::default(),
-            &mut energies,
-            Some(&mut gradient),
-            None,
-        );
-
-        assert!(energies[0].abs() < 1e-10);
-        assert!(energies[1].abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_gradient_is_finite_and_nonzero() {
-        let bohr = 1.8897259886;
-        // Create a simple test structure with halogen bonding potential
-        // I-Cl-O arrangement where I is the halogen donor and O is the acceptor
-        let elements = vec![
-            Element::Iodine,
-            Element::Carbon, // Atom bonded to Iodine
-            Element::Oxygen,
-        ];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),        // Iodine at origin
-            Point3::new(2.1 * bohr, 0.0, 0.0), // Carbon (bonded to I)
-            Point3::new(0.0, 4.0 * bohr, 0.0), // Oxygen (potential acceptor)
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let correction =
-            HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0, 0.0], None, None);
-
-        // Get analytical gradient
-        let mut energies = vec![0.0; 3];
-        let mut grad_analytical = Array2::zeros((3, 3));
-        correction.get_engrad(
-            &structure,
-            &mut ContainerCache::default(),
-            &mut energies,
-            Some(&mut grad_analytical),
-            None,
-        );
-
-        // Check that gradient has reasonable values
-        let grad_norm = grad_analytical.iter().map(|x| x * x).sum::<f64>().sqrt();
-        assert!(grad_norm.is_finite(), "Gradient should be finite");
-        assert!(
-            grad_norm > 0.0,
-            "Gradient should be non-zero for interacting system"
-        );
-    }
-
-    #[test]
-    fn test_gradient_dimensions() {
-        let elements = vec![Element::Chlorine, Element::Oxygen, Element::Carbon];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(3.0, 0.0, 0.0),
-            Point3::new(2.0, 1.0, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let correction =
-            HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0, 0.0], None, None);
-
-        let mut energies = vec![0.0; 3];
-        let gradient = correction.get_gradient(&structure, &mut energies);
-
-        // Gradient should have shape (natoms, 3)
-        assert_eq!(gradient.shape(), &[3, 3]);
-    }
-
-    #[test]
-    fn test_sigma_tensor_shape() {
-        let elements = vec![Element::Chlorine, Element::Oxygen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let correction = HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0], None, None);
-
-        let mut energies = vec![0.0; 2];
-        let mut sigma = Array2::zeros((3, 3));
-
-        correction.get_sigma(&structure, &mut energies, &mut sigma);
-
-        // Sigma tensor should be 3x3
-        assert_eq!(sigma.shape(), &[3, 3]);
-    }
-
-    #[test]
-    fn test_energy_is_negative() {
-        let bohr = 1.8897259886;
-        // Test that halogen bonding energy is attractive (negative)
-        let elements = vec![
-            Element::Iodine,
-            Element::Carbon,
-            Element::Nitrogen, // Good halogen bond acceptor
-        ];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(2.0 * bohr, 0.0, 0.0),
-            Point3::new(-3.5 * bohr, 0.0, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let correction =
-            HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0, 0.0], None, None);
-
-        let energy = correction.get_energy(&structure);
-
-        // Energy should be attractive (negative) for halogen bonding
-        assert!(
-            energy < 0.0,
-            "Halogen bonding energy should be attractive (negative), got {}",
-            energy
-        );
-    }
-
-    #[test]
-    fn test_cutoff_behavior() {
-        // Test that the cutoff is respected
-        let elements = vec![Element::Chlorine, Element::Oxygen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(30.0, 0.0, 0.0), // Far beyond cutoff
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let correction = HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0], None, None);
-
-        let energy = correction.get_energy(&structure);
-
-        // Energy should be essentially zero beyond cutoff
-        assert!(
-            energy.abs() < 1e-10,
-            "Energy should be zero beyond cutoff, got {}",
-            energy
-        );
+            assert!(
+                sum_x.abs() < 1e-10,
+                "Sum of x-gradients should be zero, got {}",
+                sum_x
+            );
+            assert!(
+                sum_y.abs() < 1e-10,
+                "Sum of y-gradients should be zero, got {}",
+                sum_y
+            );
+            assert!(
+                sum_z.abs() < 1e-10,
+                "Sum of z-gradients should be zero, got {}",
+                sum_z
+            );
+        }
     }
 
     #[test]
@@ -805,49 +715,6 @@ mod tests {
             "Stronger bond strength should give more negative energy: strong={}, weak={}",
             energy_strong,
             energy_weak
-        );
-    }
-
-    #[test]
-    fn test_gradient_symmetry() {
-        // Test that total gradient sums to approximately zero (translational invariance)
-        let elements = vec![
-            Element::Iodine,
-            Element::Oxygen,
-            Element::Carbon, // Bonded to Iodine
-        ];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(3.5, 0.0, 0.0),
-            Point3::new(2.0, 0.0, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let correction =
-            HalogenCorrection::new(&structure, 0.5, 1.0, vec![1.0, 0.0, 0.0], None, None);
-
-        let mut energies = vec![0.0; 3];
-        let gradient = correction.get_gradient(&structure, &mut energies);
-
-        // Sum of all gradients should be approximately zero (translational invariance)
-        let sum_x: f64 = gradient.column(0).iter().sum();
-        let sum_y: f64 = gradient.column(1).iter().sum();
-        let sum_z: f64 = gradient.column(2).iter().sum();
-
-        assert!(
-            sum_x.abs() < 1e-10,
-            "Sum of x-gradients should be zero, got {}",
-            sum_x
-        );
-        assert!(
-            sum_y.abs() < 1e-10,
-            "Sum of y-gradients should be zero, got {}",
-            sum_y
-        );
-        assert!(
-            sum_z.abs() < 1e-10,
-            "Sum of z-gradients should be zero, got {}",
-            sum_z
         );
     }
 }

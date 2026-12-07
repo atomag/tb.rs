@@ -794,11 +794,9 @@ impl GxtbCalculation {
                     let [zi,zj] = [i,j].map(|a| model.atomic_numbers()[a]-1);
                     let law = &rep.element;
                     let field = w.states.each_ref().map(|v| [v.qat[0][i],v.qat[0][j]]);
-                    let mut dg = [[0.0;1];6];
-                    tb_gxtb_scalar::rep::gxtb_raman_repulsion(&[state.qat[0][i],state.qat[0][j]],&[kernel],
-                        &[law.rep_zeff[zi],law.rep_q[zi],0.0,law.rep_zeff[zj],law.rep_q[zj],0.0],
-                        &field,&mut [[0.0;2];6],&mut dg);
-                    for (lane,[v]) in dg.into_iter().enumerate() {
+                    let pairs = tb_gxtb_scalar::raman::rep(&[state.qat[0][i],state.qat[0][j]],&[kernel],
+                        &[law.rep_zeff[zi],law.rep_q[zi],0.0,law.rep_zeff[zj],law.rep_q[zj],0.0],&field);
+                    for (lane,[v]) in pairs.into_iter().enumerate() {
                         for a in 0..3 {
                             let change = v * first[0] * unit[a];
                             w.cartesian[[3*i+a,lane]] += change;
@@ -1021,16 +1019,13 @@ fn charge_energy_terms(
                 let m = [q, state.qat[0][atom]];
                 let fields = w.states.each_ref().map(|v| [v.qsh[0][sh],v.qat[0][atom]]);
                 let [v,slope,_] = shells[sh].chemical_potential;
-                let mut dm = [[0.0; 2]; 6];
-                let mut dg = [[0.0; 1]; 6];
-                tb_gxtb_scalar::tb1::gxtb_raman_tb1(&m,&[v],&[],&fields,&mut dm,&mut dg);
-                let mut quartic = [[0.0; 1]; 6];
-                tb_gxtb_scalar::tb4::gxtb_raman_tb4(&[q],&[shells[sh].quartic],&[],
-                    &fields.map(|pair| [pair[0]]),&mut quartic,&mut [[0.0;1];6]);
-                for lane in 0..6 {
-                    w.shell[[sh,lane]] += dm[lane][0] + quartic[lane][0];
-                    atom_weight[lane] += dm[lane][1];
-                    field_cn.as_mut().unwrap()[[atom,lane]] += dg[lane][0] * slope;
+                let first = tb_gxtb_scalar::raman::tb1(&m,&[v],&fields);
+                let quartic = tb_gxtb_scalar::raman::tb4(&[q],&[shells[sh].quartic],
+                    &fields.map(|pair| [pair[0]]));
+                for (lane,([dq_shell,dq_atom,dv],[dq_quartic])) in first.into_iter().zip(quartic).enumerate() {
+                    w.shell[[sh,lane]] += dq_shell + dq_quartic;
+                    atom_weight[lane] += dq_atom;
+                    field_cn.as_mut().unwrap()[[atom,lane]] += dv * slope;
                 }
             }
             for sh in start..start + count {

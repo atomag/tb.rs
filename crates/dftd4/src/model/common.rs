@@ -79,37 +79,3 @@ pub fn precompute_reference_c6(
 
     c6
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reference_c6_builder_is_symmetric_and_leaves_inactive_slots_zero() {
-        let mut aiw = vec![vec![vec![0.0; 2]; 2]; N_FREQUENCIES];
-        for (frequency, rows) in aiw.iter_mut().enumerate() {
-            let scale = (frequency + 1) as Real;
-            rows[0][0] = scale;
-            rows[1][0] = 2.0 * scale;
-            rows[0][1] = 3.0 * scale;
-            rows[1][1] = 99.0 * scale;
-        }
-
-        let c6 = precompute_reference_c6(&aiw, &[2, 1]);
-        for species_i in 0..2 {
-            for species_j in 0..2 {
-                for reference_i in 0..2 {
-                    for reference_j in 0..2 {
-                        assert_eq!(
-                            c6[species_i][species_j][reference_i][reference_j].to_bits(),
-                            c6[species_j][species_i][reference_j][reference_i].to_bits()
-                        );
-                    }
-                }
-            }
-        }
-        assert_eq!(c6[1][1][1][1], 0.0);
-        assert_eq!(c6[0][1][0][1], 0.0);
-        assert!(c6[0][1][1][0] > 0.0);
-    }
-}

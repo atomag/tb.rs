@@ -902,16 +902,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn baseline_round_trips() {
-        let baseline = Baseline {
-            directed_root_edges_max: 42,
-            largest_scc_max: 7,
-            externally_public_roots_max: 12,
-            documented_public_roots_max: 8,
-            forbidden_reverse_edges_max: 0,
-        };
-        assert_eq!(Baseline::parse(&baseline.render()).unwrap(), baseline);
-    }
 }

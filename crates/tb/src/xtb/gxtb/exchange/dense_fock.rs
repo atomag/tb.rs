@@ -621,26 +621,6 @@ impl Fock {
         })
     }
 
-    #[cfg(all(test, feature = "gxtb-audit"))]
-    pub(crate) fn takes_retained_gradient_products_for_test(
-        &mut self,
-        input: DenseFockInput<'_>,
-    ) -> bool {
-        self.take_retained_gradient_products(input).is_some()
-    }
-
-    #[cfg(all(test, feature = "gxtb-audit"))]
-    pub(crate) fn released_next_fock_cache_len_for_test(&self) -> Option<usize> {
-        self.next_fock_cache
-            .as_ref()
-            .map(|cache| cache.ao_caches.len())
-    }
-
-    #[cfg(all(test, feature = "gxtb-audit"))]
-    pub(crate) fn released_next_fock_identity_matrix_count_for_test(&self) -> Option<usize> {
-        self.next_fock_cache.as_ref().map(|_| 0)
-    }
-
     /// Build combined dense exchange from explicit MFX and OFX scalar inputs.
     pub fn from_gxtb_tables(
         structure: &Structure,
@@ -766,14 +746,6 @@ impl Fock {
         self.kfock_mut()
             .ok_or_else(|| Error::InvalidInput("resident KFOCK requires an active owner".into()))?
             .prepare_resident_webgpu_metadata_f32(structure, basis)
-    }
-
-    #[cfg(all(test, feature = "gxtb-audit"))]
-    pub(crate) fn inactive_paper_matrix_count_for_test(&self) -> usize {
-        match self.storage {
-            GxtbExchangeStorage::Diagnostic { .. } => 2,
-            GxtbExchangeStorage::Combined { .. } => 0,
-        }
     }
 
     pub fn term_weights(&self) -> GxtbExchangeTermWeights {
@@ -2879,26 +2851,6 @@ fn live_qsh_kfock_directional_fock_products(
     Ok(derivative.final_cache)
 }
 
-#[cfg(all(test, feature = "gxtb-audit"))]
-pub(crate) fn combined_exchange_directional_fock_derivative(
-    kfock: &GxtbKfockDenseFock,
-    input: DenseFockInput<'_>,
-    density: ArrayView2<'_, Real>,
-    overlap_derivative: ArrayView2<'_, Real>,
-    gamma_derivative: ArrayView2<'_, Real>,
-    atom_bond_order_damping_derivative: ArrayView2<'_, Real>,
-) -> Result<Array2<Real>> {
-    kfock_hadamard_directional_fock_derivative_with_prepared_evaluation(
-        kfock,
-        input,
-        density,
-        overlap_derivative,
-        gamma_derivative,
-        atom_bond_order_damping_derivative,
-        None,
-    )
-}
-
 fn kfock_hadamard_directional_fock_derivative_with_prepared_evaluation(
     kfock: &GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
@@ -4393,37 +4345,6 @@ fn mfx_gamma_derivative_pair_matrices(
     }
 
     Ok(derivatives)
-}
-
-#[cfg(all(test, feature = "gxtb-audit"))]
-pub(crate) fn gxtb_bocorr_damping_derivative_pair_matrix(
-    structure: &Structure,
-    iat: usize,
-    jat: usize,
-    distance: Real,
-    vector: &[Real; 3],
-    direction: usize,
-) -> Result<Array2<Real>> {
-    if direction >= 3 {
-        return Err(Error::InvalidInput(format!(
-            "g-xTB BO derivative pair is invalid: iat={iat}, jat={jat}, direction={direction}, distance={distance}"
-        )));
-    }
-    let damping_widths = gxtb_mfx_reference_distances_from_tables(structure)?;
-    let atom_parameters = gxtb_mfx_atom_parameters_from_tables(structure)?;
-    let pair_strength = gxtb_bocorr_pair_strength_from_atom_parameters(&atom_parameters)?;
-    let pair_radius = gxtb_bocorr_pair_radius_from_atom_parameters(&atom_parameters)?;
-    Ok(gxtb_bocorr_damping_derivative_pair_matrices_from_prepared(
-        structure.natoms,
-        iat,
-        jat,
-        distance,
-        vector,
-        damping_widths.view(),
-        pair_strength.view(),
-        pair_radius.view(),
-    )?[direction]
-        .clone())
 }
 
 fn gxtb_bocorr_damping_derivative_pair_matrices_from_prepared(

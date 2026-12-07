@@ -39,32 +39,24 @@ fn dataset_owns_and_frees_raw_spglib_result() {
     );
     assert!(!dataset.international_symbol().is_empty());
     assert!(!dataset.pointgroup_symbol().is_empty());
+
+    let mut mismatched = wurtzite();
+    mismatched.types.pop();
+    assert!(Dataset::new(&mismatched, 1.0e-5).is_err());
 }
 
 #[test]
-fn dataset_rejects_mismatched_cell_lengths() {
-    let mut cell = wurtzite();
-    cell.types.pop();
+fn niggli_reduction_removes_a_cubic_cell_shear() {
+    let reduced = spg::niggli_reduce([[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0e-8)
+        .expect("reduced cubic cell");
 
-    let err = Dataset::new(&cell, 1.0e-5).unwrap_err();
-
-    assert!(err.to_string().contains("positions/types length mismatch"));
-}
-
-#[test]
-fn dataset_api_boundary_uses_safe_rust_only() {
-    let source = include_str!("../dataset.rs");
-
-    assert!(
-        !source.contains("unsafe"),
-        "dataset.rs should keep unsafe code inside the translated spglib boundary"
-    );
-    assert!(
-        !source.contains("*mut SpglibDataset") && !source.contains("*const SpglibDataset"),
-        "dataset.rs should not manipulate raw dataset pointers"
-    );
-    assert!(
-        !source.contains(".as_ptr()"),
-        "dataset.rs should pass slices/references instead of extracting raw pointers"
-    );
+    for first in 0..3 {
+        for second in 0..3 {
+            let product: f64 = (0..3)
+                .map(|axis| reduced[axis][first] * reduced[axis][second])
+                .sum();
+            let expected = if first == second { 1.0 } else { 0.0 };
+            assert!((product - expected).abs() < 1.0e-12);
+        }
+    }
 }

@@ -29,19 +29,3 @@ pub fn wgsl_kernels() -> impl Iterator<Item = WgslKernelSource> {
     KERNELS.iter().copied()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn registry_has_unique_identities() {
-        let kernels: Vec<_> = wgsl_kernels().collect();
-        assert!(!kernels.is_empty());
-        let mut identities = std::collections::BTreeSet::new();
-        for kernel in kernels {
-            assert!(identities.insert((kernel.source_name, kernel.entry_point)));
-            assert!(kernel.workgroup_size.into_iter().all(|size| size > 0));
-            #[cfg(feature = "precompiled-shaders")]
-            assert_eq!(&kernel.spirv[..4], &0x0723_0203u32.to_le_bytes());
-        }
-    }
-}

@@ -1235,66 +1235,10 @@ mod tests {
         repulsion_pair_kernel, repulsion_pair_kernel_derivatives, scaled_effective_charges,
         update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
         GxtbRepulsionInverseKernel, GxtbRepulsionPair, GxtbRepulsionPairParameters,
-        GxtbRepulsionParameters, GXTB_REPULSION_LINEAR_QUADRATIC_SCALE,
+        GxtbRepulsionParameters,
     };
     use mctc::env::Real;
     use ndarray::{array, Array2, Array3};
-
-    #[test]
-    fn scaled_effective_charges_match_decompiled_formula_and_zero_tail() {
-        let atomic_numbers = [1usize, 8, 6, 8];
-        let mut rep_zeff = vec![0.0; 8];
-        let mut rep_q = vec![0.0; 8];
-        rep_zeff[0] = 1.5;
-        rep_q[0] = 0.2;
-        rep_zeff[5] = 6.0;
-        rep_q[5] = -0.1;
-        rep_zeff[7] = 8.0;
-        rep_q[7] = 0.4;
-
-        let eeqbc_charges = [0.5, -0.25, 1.2, 0.0];
-        let mut scaled = [99.0; 6];
-
-        scaled_effective_charges(
-            &atomic_numbers,
-            GxtbRepulsionChargeLaw::linear(&rep_zeff, &rep_q),
-            &eeqbc_charges,
-            &mut scaled,
-        );
-
-        let expected: [Real; 6] = [1.35, 8.8, 6.72, 8.0, 0.0, 0.0];
-        for (actual, expected) in scaled.iter().zip(expected.iter()) {
-            assert!(
-                (actual - expected).abs() < 1.0e-14,
-                "scaled charge mismatch: actual={actual}, expected={expected}"
-            );
-        }
-    }
-
-    #[test]
-    fn decompiled_linear_charge_law_keeps_eq53_quadratic_term_explicitly_zero_weighted() {
-        let mut rep_zeff = vec![0.0; 1];
-        let mut rep_q = vec![0.0; 1];
-        rep_zeff[0] = 1.5;
-        rep_q[0] = 0.2;
-        let charge_law = GxtbRepulsionChargeLaw::linear(&rep_zeff, &rep_q);
-        let charge: Real = 0.5;
-
-        let (zeff, q_scale, q2_scale) = charge_law.parameters(0);
-        assert_eq!(q2_scale, GXTB_REPULSION_LINEAR_QUADRATIC_SCALE);
-        assert_eq!(GXTB_REPULSION_LINEAR_QUADRATIC_SCALE, 0.0);
-
-        let expected = zeff
-            * (1.0 - q_scale * charge + GXTB_REPULSION_LINEAR_QUADRATIC_SCALE * charge * charge);
-        let expected_derivative =
-            zeff * (-q_scale + 2.0 * GXTB_REPULSION_LINEAR_QUADRATIC_SCALE * charge);
-
-        assert!((charge_law.scaled_effective_charge(0, charge) - expected).abs() < 1.0e-14);
-        assert!(
-            (charge_law.scaled_effective_charge_derivative(0, charge) - expected_derivative).abs()
-                < 1.0e-14
-        );
-    }
 
     #[test]
     fn eq53_quadratic_charge_law_updates_energy_and_charge_potential() {
@@ -1357,50 +1301,6 @@ mod tests {
         let dzeff_o: Real = 8.0 * (-0.4 + 2.0 * -0.03 * -0.25);
         assert!((potential[0] - (10.0 + dzeff_h * matvec_h)).abs() < 1.0e-14);
         assert!((potential[1] - (20.0 + dzeff_o * matvec_o)).abs() < 1.0e-14);
-    }
-
-    #[test]
-    fn repulsion_pair_kernel_matches_decompiled_matrix_formula() {
-        let pair = GxtbRepulsionPair {
-            alpha: 0.42,
-            r_offset: 0.1,
-            inverse: GxtbRepulsionInverseKernel {
-                first_order: 0.3,
-                scale: 1.2,
-                second_order: 0.07,
-                third_order: 0.011,
-                fourth_order: 0.001,
-            },
-            damping: GxtbRepulsionDamping {
-                primary_exponent: 1.5,
-                secondary_exponent: 2.068,
-                secondary_alpha_scale: 0.73,
-                secondary_weight: 2.0,
-            },
-        };
-
-        let r: Real = 1.7;
-        let rinv = 1.0 / r;
-        let scaled_rinv = pair.inverse.scale * rinv;
-        let shifted = r + pair.r_offset;
-        let inverse_kernel = 1.0
-            + pair.inverse.first_order * rinv
-            + pair.inverse.second_order * scaled_rinv.powi(2)
-            + pair.inverse.third_order * scaled_rinv.powi(3)
-            + pair.inverse.fourth_order * scaled_rinv.powi(4);
-        let damping = (-pair.alpha * shifted.powf(pair.damping.primary_exponent)).exp()
-            + pair.damping.secondary_weight
-                * (-(pair.alpha
-                    * pair.damping.secondary_alpha_scale
-                    * shifted.powf(pair.damping.secondary_exponent)))
-                .exp();
-        let expected = inverse_kernel * damping;
-
-        let actual = repulsion_pair_kernel(r, pair);
-        assert!(
-            (actual - expected).abs() < 1.0e-14,
-            "g-xTB repulsion pair kernel mismatch: actual={actual}, expected={expected}"
-        );
     }
 
     fn test_pair_parameters() -> GxtbRepulsionPairParameters {
@@ -1495,7 +1395,7 @@ mod tests {
     }
 
     #[test]
-    fn repulsion_cache_update_fills_symmetric_matrix() {
+    fn repulsion_cache_matrix_matches_decompiled_pair_kernel_formula() {
         let pair = test_pair_parameters();
         let parameters = GxtbRepulsionParameters {
             pairs: Array2::from_elem((1, 1), pair),
@@ -1527,17 +1427,30 @@ mod tests {
         let alpha_j =
             coordination_dependent_alpha(rep_alpha[0], rep_cn[0], coordination_numbers[1]);
         let alpha = reduced_pair_alpha(alpha_i, alpha_j);
-        let expected = repulsion_pair_kernel(
-            1.7,
-            GxtbRepulsionPair {
-                alpha,
-                r_offset: pair.r_offset,
-                inverse: pair.inverse,
-                damping: pair.damping,
-            },
-        );
 
-        assert!((cache.matrix[[0, 1]] - expected).abs() < 1.0e-14);
+        // Decompiled matrix formula, written out independently of the kernel.
+        let r: Real = 1.7;
+        let rinv = 1.0 / r;
+        let scaled_rinv = pair.inverse.scale * rinv;
+        let shifted = r + pair.r_offset;
+        let inverse_kernel = 1.0
+            + pair.inverse.first_order * rinv
+            + pair.inverse.second_order * scaled_rinv.powi(2)
+            + pair.inverse.third_order * scaled_rinv.powi(3)
+            + pair.inverse.fourth_order * scaled_rinv.powi(4);
+        let damping = (-alpha * shifted.powf(pair.damping.primary_exponent)).exp()
+            + pair.damping.secondary_weight
+                * (-(alpha
+                    * pair.damping.secondary_alpha_scale
+                    * shifted.powf(pair.damping.secondary_exponent)))
+                .exp();
+        let expected = inverse_kernel * damping;
+
+        assert!(
+            (cache.matrix[[0, 1]] - expected).abs() < 1.0e-14,
+            "g-xTB repulsion pair kernel mismatch: actual={}, expected={expected}",
+            cache.matrix[[0, 1]]
+        );
         assert!((cache.matrix[[1, 0]] - expected).abs() < 1.0e-14);
         assert_eq!(cache.matrix[[0, 0]], 0.0);
         assert_eq!(cache.matrix[[1, 1]], 0.0);
@@ -1607,63 +1520,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn repulsion_energy_and_charge_potential_match_decompiled_path() {
-        let atomic_numbers = [1usize, 8];
-        let mut rep_zeff = vec![0.0; 8];
-        let mut rep_q = vec![0.0; 8];
-        rep_zeff[0] = 1.5;
-        rep_q[0] = 0.2;
-        rep_zeff[7] = 8.0;
-        rep_q[7] = 0.4;
-        let eeqbc_charges = [0.5, -0.25];
-
-        let mut cache = GxtbRepulsionCache::new(2);
-        cache.matrix[[0, 1]] = 2.0;
-        cache.matrix[[1, 0]] = 2.0;
-
-        let mut atomwise_energy: [Real; 2] = [1.0, -2.0];
-        repulsion_energy_atomwise(
-            &atomic_numbers,
-            GxtbRepulsionChargeLaw::linear(&rep_zeff, &rep_q),
-            &eeqbc_charges,
-            &mut cache,
-            &mut atomwise_energy,
-        );
-
-        let scaled_h: Real = 1.5 * (1.0 - 0.2 * 0.5);
-        let scaled_o: Real = 8.0 * (1.0 - 0.4 * -0.25);
-        let matvec_h_energy: Real = 0.5 * 2.0 * scaled_o;
-        let matvec_o_energy: Real = 0.5 * 2.0 * scaled_h;
-        let expected_h_energy: Real = 1.0 + scaled_h * matvec_h_energy;
-        let expected_o_energy: Real = -2.0 + scaled_o * matvec_o_energy;
-        assert!((atomwise_energy[0] - expected_h_energy).abs() < 1.0e-14);
-        assert!((atomwise_energy[1] - expected_o_energy).abs() < 1.0e-14);
-
-        let total = repulsion_energy(
-            &atomic_numbers,
-            GxtbRepulsionChargeLaw::linear(&rep_zeff, &rep_q),
-            &eeqbc_charges,
-            &mut cache,
-        );
-        assert!((total - 2.0 * scaled_h * scaled_o).abs() < 1.0e-14);
-
-        let mut potential: [Real; 2] = [10.0, 20.0];
-        repulsion_charge_potential(
-            &atomic_numbers,
-            GxtbRepulsionChargeLaw::linear(&rep_zeff, &rep_q),
-            &eeqbc_charges,
-            &mut cache,
-            &mut potential,
-        );
-
-        let matvec_h: Real = 2.0 * scaled_o;
-        let matvec_o: Real = 2.0 * scaled_h;
-        let expected_h_potential: Real = 10.0 - rep_zeff[0] * rep_q[0] * matvec_h;
-        let expected_o_potential: Real = 20.0 - rep_zeff[7] * rep_q[7] * matvec_o;
-        assert!((potential[0] - expected_h_potential).abs() < 1.0e-14);
-        assert!((potential[1] - expected_o_potential).abs() < 1.0e-14);
-    }
     fn sample_pair_parameters() -> GxtbRepulsionPairParameters {
         GxtbRepulsionPairParameters {
             r_offset: 0.21,

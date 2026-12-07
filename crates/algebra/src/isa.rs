@@ -161,7 +161,7 @@ mod tests {
     static LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn env_override_resolution() {
+    fn cpu_isa_resolution_and_override() {
         assert_eq!(resolve_cpu_isa(None, true), Ok(CpuIsa::Avx2Fma));
         assert_eq!(resolve_cpu_isa(Some("auto"), false), Ok(CpuIsa::Baseline));
         assert_eq!(
@@ -171,10 +171,7 @@ mod tests {
         assert_eq!(resolve_cpu_isa(Some("avx2"), true), Ok(CpuIsa::Avx2Fma));
         assert!(resolve_cpu_isa(Some("avx2"), false).is_err());
         assert!(resolve_cpu_isa(Some("sse9"), true).is_err());
-    }
 
-    #[test]
-    fn override_changes_level() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_cpu_isa_override(Some(CpuIsa::Baseline));
         assert_eq!(cpu_isa(), CpuIsa::Baseline);
@@ -207,21 +204,6 @@ mod tests {
         set_cpu_isa_override(None);
         for (i, (a, b)) in base.iter().zip(&fast).enumerate() {
             assert_eq!(a.to_bits(), b.to_bits(), "exp bits differ at {i}");
-        }
-    }
-
-    #[test]
-    fn fma_rows_matches_scalar() {
-        for n in [0, 1, 3, 4, 5, 17] {
-            let a: Vec<f64> = (0..n).map(|i| 0.37 * i as f64 - 1.1).collect();
-            let b: Vec<f64> = (0..n).map(|i| 1.0 / (i as f64 + 1.3)).collect();
-            let mut fast: Vec<f64> = (0..n).map(|i| i as f64 * 0.01).collect();
-            let mut slow = fast.clone();
-            fma_rows(&mut fast, &a, &b);
-            for i in 0..n {
-                slow[i] = a[i].madd(b[i], slow[i]);
-            }
-            assert_eq!(fast, slow);
         }
     }
 }

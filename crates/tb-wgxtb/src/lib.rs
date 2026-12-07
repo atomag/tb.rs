@@ -6,6 +6,6 @@
 pub mod cc_gradient;
 pub mod ccsd;
 pub mod wb97mv_xc;
-#[cfg(any(test, feature = "test-instrumentation"))]
+#[cfg(test)]
 #[doc(hidden)]
 pub mod execution_audit;

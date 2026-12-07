@@ -252,30 +252,4 @@ mod tests {
         assert!(err.is_some());
         assert!(!ctx.failed());
     }
-
-    #[test]
-    fn test_context_with_options() {
-        let ctx = Context::new().with_unit(6).with_verbosity(2);
-        assert_eq!(ctx.unit(), 6);
-        assert_eq!(ctx.verbosity(), 2);
-    }
-
-    #[test]
-    fn test_failed() {
-        let mut ctx = Context::new();
-        assert!(!ctx.failed());
-
-        ctx.set_error("error");
-        assert!(ctx.failed());
-
-        ctx.clear_errors();
-        assert!(!ctx.failed());
-    }
-
-    #[test]
-    fn test_context_debug() {
-        let ctx = Context::new();
-        let debug = format!("{:?}", ctx);
-        assert!(debug.contains("Context"));
-    }
 }

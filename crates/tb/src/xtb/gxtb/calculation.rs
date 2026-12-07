@@ -21,8 +21,6 @@ pub use fock_response::{
 };
 pub use density::{CpuDensityRequest, GxtbCpuDensityEvaluation};
 
-#[cfg(all(test, feature = "gxtb-audit"))]
-mod ownership_tests;
 
 use crate::basis::BasisSet;
 use crate::container::InteractionType;

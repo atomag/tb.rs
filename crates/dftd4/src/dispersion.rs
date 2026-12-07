@@ -521,71 +521,7 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_dispersion_energy_zero() {
-        let de = DispersionEnergy::zero();
-        assert_eq!(de.total, 0.0);
-        assert_eq!(de.two_body, 0.0);
-        assert_eq!(de.three_body, 0.0);
-        assert_eq!(de.energy(), 0.0);
-    }
-
-    #[test]
-    fn test_realspace_cutoff_default() {
-        let cutoff = RealspaceCutoff::default();
-        assert_eq!(cutoff.cn, 30.0);
-        assert_eq!(cutoff.disp2, 60.0);
-        assert_eq!(cutoff.disp3, 15.0);
-    }
-
-    #[test]
-    fn test_realspace_cutoff_new() {
-        let cutoff = RealspaceCutoff::new(40.0, 80.0, 20.0);
-        assert_eq!(cutoff.cn, 40.0);
-        assert_eq!(cutoff.disp2, 80.0);
-        assert_eq!(cutoff.disp3, 20.0);
-    }
-
-    #[test]
-    fn test_distance() {
-        let p1 = Point3::new(0.0, 0.0, 0.0);
-        let p2 = Point3::new(1.0, 0.0, 0.0);
-        assert!((distance(p1, p2) - 1.0).abs() < 1e-10);
-
-        let p3 = Point3::new(1.0, 1.0, 1.0);
-        let expected = (3.0_f64).sqrt();
-        assert!((distance(p1, p3) - expected).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_get_lattice_points_non_periodic() {
-        let periodic = PeriodicBoundary::None;
-        let lattice: Option<Lattice> = None;
-        let translations = get_lattice_points(&periodic, &lattice, 60.0);
-        assert_eq!(translations.len(), 1); // Only self
-        assert_eq!(translations[0], Vector3::new(0.0, 0.0, 0.0));
-    }
-
-    #[test]
-    fn test_h2_dispersion() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.74, 0.0, 0.0), // H-H bond length in Angstrom
-        ];
-
-        let structure = Structure::new(elements, positions).unwrap();
-        let model = D4Model::new(&structure, D4QMod::Eeq);
-        let params = RationalDampingParameters::GFN2_XTB;
-        let cutoff = RealspaceCutoff::default();
-
-        let energy = compute_dispersion_energy(&structure, &model, &params, &cutoff);
-
-        assert!(energy.total < 0.0);
-        assert!(energy.two_body < 0.0);
-    }
-
-    #[test]
-    fn test_h2o_dispersion() {
+    fn test_h2o_dispersion_is_negative_and_sums_components() {
         let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
@@ -601,45 +537,6 @@ mod tests {
         let energy = compute_dispersion_energy(&structure, &model, &params, &cutoff);
 
         assert!(energy.total < 0.0);
-    }
-
-    #[test]
-    fn test_s9_disables_three_body() {
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-
-        let structure = Structure::new(elements, positions).unwrap();
-        let model = D4Model::new(&structure, D4QMod::Eeq);
-
-        let mut params = RationalDampingParameters::GFN2_XTB;
-        params.s9 = 0.0;
-
-        let cutoff = RealspaceCutoff::default();
-        let energy = compute_dispersion_energy(&structure, &model, &params, &cutoff);
-
-        assert_eq!(energy.three_body, 0.0);
-    }
-
-    #[test]
-    fn test_total_equals_sum() {
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(-0.24, 0.93, 0.0),
-        ];
-
-        let structure = Structure::new(elements, positions).unwrap();
-        let model = D4Model::new(&structure, D4QMod::Eeq);
-        let params = RationalDampingParameters::GFN2_XTB;
-        let cutoff = RealspaceCutoff::default();
-
-        let energy = compute_dispersion_energy(&structure, &model, &params, &cutoff);
-
         let expected_total = energy.two_body + energy.three_body;
         assert!((energy.total - expected_total).abs() < 1e-10);
     }

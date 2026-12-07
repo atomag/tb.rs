@@ -24,7 +24,7 @@ DEFAULT_XTB_SHARE = (
     ROOT / "ref" / "xtb-gxtb" / "gxtb_arm64_parity_test" / "share" / "xtb"
 )
 DEFAULT_JSON_OUT = ROOT / "tmp" / "gxtb_h0_dump" / "lldb" / "gxtb_eeqbc_direct_params.json"
-DEFAULT_RUST_OUT = ROOT / "crates" / "tblite" / "src" / "multicharge" / "eeqbc2025_gxtb_param.rs"
+DEFAULT_RUST_OUT = ROOT / "crates" / "tb" / "src" / "multicharge" / "eeqbc2025_gxtb_param.rs"
 SUPPORTED_MAX_ELEM = 103
 
 PARAM_SYMBOLS = {
@@ -173,11 +173,31 @@ def validate_extracted_arrays(arrays: dict[str, list[float]], max_elem: int) -> 
         raise ValueError("; ".join(messages))
 
 
+def rust_float(value: float) -> str:
+    """Shortest decimal that parses back to the same f64, as a Rust float literal."""
+    text = repr(float(value))
+    if "e" in text:
+        mantissa, exponent = text.split("e")
+        if "." not in mantissa:
+            mantissa += ".0"
+        return f"{mantissa}e{int(exponent)}"
+    return text if "." in text else text + ".0"
+
+
 def rust_source(arrays: dict[str, list[float]], max_elem: int) -> str:
     validate_extracted_arrays(arrays, max_elem)
     lines = [
-        "// This file is generated from the closed g-xTB ARM64 binary EEQBC2025 scalar helpers.",
+        "// Production g-xTB EEQBC2025 parameter table for this repo.",
+        "//",
+        "// Generated from the closed modern `xtb --gxtb` ARM64 binary EEQBC2025 scalar",
+        "// helpers (not the older standalone `ref/g-xtb/parameters/.eeq` file).",
         "// Regenerate with `python3 scripts/extract_gxtb_eeqbc_params.py`.",
+        "// Shortest round-trip decimals, five elements per line (Z = 1-5, 6-10, ...).",
+        "//",
+        "// Ownership (2026-07 G1):",
+        "// - Production default: `Eeqbc2025Parameters::gxtb_2025()` → this table.",
+        "// - Open multicharge / older .eeq: `Eeqbc2025Parameters::multicharge_2025()`.",
+        "// Water binary LLDB q-vSZP charges O/H ≈ −0.3334 / +0.1667 come from this table.",
         "",
         "use super::eeqbc2025::{",
         "    Eeqbc2025ElementParameters, Eeqbc2025GlobalParameters, Eeqbc2025Parameters,",
@@ -189,9 +209,9 @@ def rust_source(arrays: dict[str, list[float]], max_elem: int) -> str:
     for const_name, array_name in RUST_ARRAYS:
         values = arrays[array_name]
         lines.extend(["", "#[rustfmt::skip]", f"pub(crate) const {const_name}: [Real; MAX_ELEM] = ["])
-        for offset in range(0, len(values), 4):
-            chunk = values[offset : offset + 4]
-            lines.append("    " + ", ".join(f"{value:.16e}" for value in chunk) + ",")
+        for offset in range(0, len(values), 5):
+            chunk = values[offset : offset + 5]
+            lines.append("    " + ", ".join(rust_float(value) for value in chunk) + ",")
         lines.append("];")
 
     lines.extend(

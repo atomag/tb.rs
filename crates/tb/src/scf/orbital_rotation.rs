@@ -789,182 +789,166 @@ mod tests {
     use ndarray::array;
 
     #[test]
-    fn occupied_virtual_layout_uses_occupation_differences() {
-        let occupations = vec![array![2.0, 0.0, 1.0]];
-        let layout =
-            OrbitalRotationLayout::from_occupations_with_threshold(&occupations, 1, 1.0e-12)
-                .unwrap();
+    fn rotation_layout_gradient_and_preconditioner_follow_occupation_differences() {
+        {
+            let occupations = vec![array![2.0, 0.0, 1.0]];
+            let layout =
+                OrbitalRotationLayout::from_occupations_with_threshold(&occupations, 1, 1.0e-12)
+                    .unwrap();
 
-        let pairs = layout.pairs();
-        assert_eq!(pairs.len(), 3);
-        assert_eq!(pairs[0].occupied, 0);
-        assert_eq!(pairs[0].virtual_orbital, 1);
-        assert!((pairs[0].occupation_delta - 2.0).abs() < 1.0e-14);
-        assert_eq!(pairs[1].occupied, 0);
-        assert_eq!(pairs[1].virtual_orbital, 2);
-        assert!((pairs[1].occupation_delta - 1.0).abs() < 1.0e-14);
-        assert_eq!(pairs[2].occupied, 2);
-        assert_eq!(pairs[2].virtual_orbital, 1);
-        assert!((pairs[2].occupation_delta - 1.0).abs() < 1.0e-14);
-    }
-
-    #[test]
-    fn gradient_and_preconditioner_give_first_order_rotation() {
-        let fock = array![[1.0, 0.25], [0.25, 3.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![1.0, 3.0]];
-        let occupations = vec![array![2.0, 0.0]];
-
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
-                .unwrap();
-        let step = problem.perturbative_update(10.0);
-
-        assert_eq!(problem.layout.len(), 1);
-        assert!((problem.gradient[0] - 1.0).abs() < 1.0e-14);
-        assert!((problem.hessian_diagonal[0] - 8.0).abs() < 1.0e-14);
-        assert!((step[0] + 0.125).abs() < 1.0e-14);
-    }
-
-    #[test]
-    fn taylor_rotation_reduces_two_level_offdiagonal_fock() {
-        let fock = array![[0.0, 0.1], [0.1, 1.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 1.0]];
-        let occupations = vec![array![2.0, 0.0]];
-        let problem = OrbitalRotationProblem::build(
-            &[fock.clone()],
-            &[coeff.clone()],
-            &energies,
-            &occupations,
-            1,
-            1.0e-8,
-        )
-        .unwrap();
-        let step = problem.perturbative_update(10.0);
-        let rotated = apply_orbital_rotation(
-            &[coeff],
-            &problem.layout,
-            step.view(),
-            1,
-            ScfTrahOrbitalUpdate::Taylor,
-        )
-        .unwrap();
-        let projected = project_fock_to_mo(fock.view(), rotated[0].view()).unwrap();
-
-        assert!(projected[[1, 0]].abs() < 2.0e-3);
-    }
-
-    #[test]
-    fn cayley_rotation_is_orthonormal_for_large_step() {
-        let coeff = Array2::eye(2);
-        let occupations = vec![array![2.0, 0.0]];
-        let layout = OrbitalRotationLayout::from_occupations(&occupations, 1).unwrap();
-        let step = array![0.75];
-
-        let rotated = apply_orbital_rotation(
-            &[coeff.clone()],
-            &layout,
-            step.view(),
-            1,
-            ScfTrahOrbitalUpdate::Cayley,
-        )
-        .unwrap();
-        let overlap = rotated[0].t().dot(&rotated[0]);
-        let taylor = apply_orbital_rotation(
-            &[coeff],
-            &layout,
-            step.view(),
-            1,
-            ScfTrahOrbitalUpdate::Taylor,
-        )
-        .unwrap();
-
-        assert!((overlap[[0, 0]] - 1.0).abs() < 1.0e-12);
-        assert!((overlap[[1, 1]] - 1.0).abs() < 1.0e-12);
-        assert!(overlap[[0, 1]].abs() < 1.0e-12);
-        assert!(
-            (&rotated[0] - &taylor[0])
-                .iter()
-                .any(|value| value.abs() > 1.0e-3),
-            "Cayley should not collapse to the truncated Taylor update for large rotations"
-        );
-    }
-
-    #[test]
-    fn inactive_canonicalization_diagonalizes_equal_occupation_blocks() {
-        let fock = array![[0.0, 0.25, 0.0], [0.25, 1.0, 0.0], [0.0, 0.0, 2.0]];
-        let coeff = Array2::eye(3);
-        let occupations = vec![array![2.0, 2.0, 0.0]];
-
-        let (canonical, energies) =
-            canonicalize_inactive_orbitals(&[fock.clone()], &[coeff], &occupations, 1).unwrap();
-        let projected = project_fock_to_mo(fock.view(), canonical[0].view()).unwrap();
-
-        assert!(projected[[0, 1]].abs() < 1.0e-12);
-        assert!(projected[[1, 0]].abs() < 1.0e-12);
-        assert!((energies[0][2] - 2.0).abs() < 1.0e-12);
-    }
-
-
-    #[test]
-    fn inactive_canonicalization_near_equal_occupations_are_not_gauge() {
-        let c = Array2::eye(3);
-        let f = array![[0.0, 0.3, 0.0], [0.3, 0.0, 0.0], [0.0, 0.0, 2.0]];
-        for value in [1.0, 0.5] {
-            let occ = array![value, value - 5e-11, 0.0];
-            let (out, _) =
-                canonicalize_inactive_orbitals(&[f.clone()], &[c.clone()], &[occ.clone()], 1).unwrap();
-            assert_eq!(out[0], c, "unequal occupations cannot share a gauge block");
-            let p = out[0].dot(&Array2::from_diag(&occ)).dot(&out[0].t());
-            assert_eq!(p, Array2::from_diag(&occ));
+            let pairs = layout.pairs();
+            assert_eq!(pairs.len(), 3);
+            assert_eq!(pairs[0].occupied, 0);
+            assert_eq!(pairs[0].virtual_orbital, 1);
+            assert!((pairs[0].occupation_delta - 2.0).abs() < 1.0e-14);
+            assert_eq!(pairs[1].occupied, 0);
+            assert_eq!(pairs[1].virtual_orbital, 2);
+            assert!((pairs[1].occupation_delta - 1.0).abs() < 1.0e-14);
+            assert_eq!(pairs[2].occupied, 2);
+            assert_eq!(pairs[2].virtual_orbital, 1);
+            assert!((pairs[2].occupation_delta - 1.0).abs() < 1.0e-14);
         }
-        for value in [1.0, 0.5] {
-            let occ = array![value, value, 0.0];
-            let (out, _) =
-                canonicalize_inactive_orbitals(&[f.clone()], &[c.clone()], &[occ.clone()], 1).unwrap();
-            assert!(out[0][[0, 1]].abs() > 0.1);
-            let p = out[0].dot(&Array2::from_diag(&occ)).dot(&out[0].t());
-            assert!((&p - &Array2::from_diag(&occ))
-                .iter()
-                .all(|v| v.abs() < 1e-14));
+        {
+            let fock = array![[1.0, 0.25], [0.25, 3.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![1.0, 3.0]];
+            let occupations = vec![array![2.0, 0.0]];
+
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let step = problem.perturbative_update(10.0);
+
+            assert_eq!(problem.layout.len(), 1);
+            assert!((problem.gradient[0] - 1.0).abs() < 1.0e-14);
+            assert!((problem.hessian_diagonal[0] - 8.0).abs() < 1.0e-14);
+            assert!((step[0] + 0.125).abs() < 1.0e-14);
         }
     }
 
     #[test]
-    fn inactive_canonicalization_preserves_metric_density_and_fractional_blocks() {
-        let n = 17;
-        let metric_scale = Array1::from_iter((0..n).map(|i| 1.0 + 0.03 * i as f64));
-        let y = Array2::from_diag(&metric_scale);
-        let c = Array2::from_diag(&metric_scale.mapv(|v| 1.0 / v));
-        let s = y.dot(&y);
-        let occupations = Array1::from_iter((0..n).map(|i| match i {
-            0..=5 => 2.0, 6 => 1.5, 7..=10 => 1.0, _ => 0.0,
-        }));
-        let mut h = Array2::from_diag(&Array1::from_iter((0..n).map(|i| -2.0 + 0.2 * (i / 3) as f64)));
-        for i in 0..n { for j in i+1..n {
-            let coupling = if occupations[i] == occupations[j] { 0.013 * ((i+j)%5) as f64 } else { 0.0001 };
-            h[[i,j]] = coupling; h[[j,i]] = coupling;
-        }}
-        let f = y.dot(&h).dot(&y);
-        let p = c.dot(&Array2::from_diag(&occupations)).dot(&c.t());
-        let (out, levels) = canonicalize_inactive_orbitals(&[f.clone(), f.clone()],
-            &[c.clone(), c], &[occupations.clone(), occupations.clone()], 2).unwrap();
-        for spin in 0..2 {
-            let d = out[spin].dot(&Array2::from_diag(&occupations)).dot(&out[spin].t());
-            assert!((&d-&p).iter().all(|v|v.abs()<2e-12), "canonicalization must preserve density");
-            let metric = out[spin].t().dot(&s).dot(&out[spin]);
-            assert!((&metric-Array2::<f64>::eye(n)).iter().all(|v|v.abs()<2e-12));
-            let projected = out[spin].t().dot(&f).dot(&out[spin]);
-            for i in 0..n {
-                assert!((projected[[i,i]]-levels[spin][i]).abs()<2e-12);
-                for j in i+1..n { if occupations[i] == occupations[j] {
-                    assert!(projected[[i,j]].abs()<2e-12);
-                }}
+    fn taylor_rotation_reduces_offdiagonal_fock_and_cayley_stays_orthonormal() {
+        {
+            let fock = array![[0.0, 0.1], [0.1, 1.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 1.0]];
+            let occupations = vec![array![2.0, 0.0]];
+            let problem = OrbitalRotationProblem::build(
+                &[fock.clone()],
+                &[coeff.clone()],
+                &energies,
+                &occupations,
+                1,
+                1.0e-8,
+            )
+            .unwrap();
+            let step = problem.perturbative_update(10.0);
+            let rotated = apply_orbital_rotation(
+                &[coeff],
+                &problem.layout,
+                step.view(),
+                1,
+                ScfTrahOrbitalUpdate::Taylor,
+            )
+            .unwrap();
+            let projected = project_fock_to_mo(fock.view(), rotated[0].view()).unwrap();
+
+            assert!(projected[[1, 0]].abs() < 2.0e-3);
+        }
+        {
+            let coeff = Array2::eye(2);
+            let occupations = vec![array![2.0, 0.0]];
+            let layout = OrbitalRotationLayout::from_occupations(&occupations, 1).unwrap();
+            let step = array![0.75];
+
+            let rotated = apply_orbital_rotation(
+                &[coeff.clone()],
+                &layout,
+                step.view(),
+                1,
+                ScfTrahOrbitalUpdate::Cayley,
+            )
+            .unwrap();
+            let overlap = rotated[0].t().dot(&rotated[0]);
+            let taylor = apply_orbital_rotation(
+                &[coeff],
+                &layout,
+                step.view(),
+                1,
+                ScfTrahOrbitalUpdate::Taylor,
+            )
+            .unwrap();
+
+            assert!((overlap[[0, 0]] - 1.0).abs() < 1.0e-12);
+            assert!((overlap[[1, 1]] - 1.0).abs() < 1.0e-12);
+            assert!(overlap[[0, 1]].abs() < 1.0e-12);
+            assert!(
+                (&rotated[0] - &taylor[0])
+                    .iter()
+                    .any(|value| value.abs() > 1.0e-3),
+                "Cayley should not collapse to the truncated Taylor update for large rotations"
+            );
+        }
+    }
+
+    #[test]
+    fn inactive_canonicalization_mixes_only_equal_occupations_and_preserves_metric_density() {
+        {
+            let c = Array2::eye(3);
+            let f = array![[0.0, 0.3, 0.0], [0.3, 0.0, 0.0], [0.0, 0.0, 2.0]];
+            for value in [1.0, 0.5] {
+                let occ = array![value, value - 5e-11, 0.0];
+                let (out, _) =
+                    canonicalize_inactive_orbitals(&[f.clone()], &[c.clone()], &[occ.clone()], 1).unwrap();
+                assert_eq!(out[0], c, "unequal occupations cannot share a gauge block");
+                let p = out[0].dot(&Array2::from_diag(&occ)).dot(&out[0].t());
+                assert_eq!(p, Array2::from_diag(&occ));
+            }
+            for value in [1.0, 0.5] {
+                let occ = array![value, value, 0.0];
+                let (out, _) =
+                    canonicalize_inactive_orbitals(&[f.clone()], &[c.clone()], &[occ.clone()], 1).unwrap();
+                assert!(out[0][[0, 1]].abs() > 0.1);
+                let p = out[0].dot(&Array2::from_diag(&occ)).dot(&out[0].t());
+                assert!((&p - &Array2::from_diag(&occ))
+                    .iter()
+                    .all(|v| v.abs() < 1e-14));
             }
         }
-        assert!(canonicalize_inactive_orbitals(&[f], &out[..1],
-            &[Array1::from_elem(n,f64::NAN)],1).is_err());
+        {
+            let n = 17;
+            let metric_scale = Array1::from_iter((0..n).map(|i| 1.0 + 0.03 * i as f64));
+            let y = Array2::from_diag(&metric_scale);
+            let c = Array2::from_diag(&metric_scale.mapv(|v| 1.0 / v));
+            let s = y.dot(&y);
+            let occupations = Array1::from_iter((0..n).map(|i| match i {
+                0..=5 => 2.0, 6 => 1.5, 7..=10 => 1.0, _ => 0.0,
+            }));
+            let mut h = Array2::from_diag(&Array1::from_iter((0..n).map(|i| -2.0 + 0.2 * (i / 3) as f64)));
+            for i in 0..n { for j in i+1..n {
+                let coupling = if occupations[i] == occupations[j] { 0.013 * ((i+j)%5) as f64 } else { 0.0001 };
+                h[[i,j]] = coupling; h[[j,i]] = coupling;
+            }}
+            let f = y.dot(&h).dot(&y);
+            let p = c.dot(&Array2::from_diag(&occupations)).dot(&c.t());
+            let (out, levels) = canonicalize_inactive_orbitals(&[f.clone(), f.clone()],
+                &[c.clone(), c], &[occupations.clone(), occupations.clone()], 2).unwrap();
+            for spin in 0..2 {
+                let d = out[spin].dot(&Array2::from_diag(&occupations)).dot(&out[spin].t());
+                assert!((&d-&p).iter().all(|v|v.abs()<2e-12), "canonicalization must preserve density");
+                let metric = out[spin].t().dot(&s).dot(&out[spin]);
+                assert!((&metric-Array2::<f64>::eye(n)).iter().all(|v|v.abs()<2e-12));
+                let projected = out[spin].t().dot(&f).dot(&out[spin]);
+                for i in 0..n {
+                    assert!((projected[[i,i]]-levels[spin][i]).abs()<2e-12);
+                    for j in i+1..n { if occupations[i] == occupations[j] {
+                        assert!(projected[[i,j]].abs()<2e-12);
+                    }}
+                }
+            }
+            assert!(canonicalize_inactive_orbitals(&[f], &out[..1],
+                &[Array1::from_elem(n,f64::NAN)],1).is_err());
+        }
     }
 
     #[test]
@@ -994,68 +978,68 @@ mod tests {
     }
 
     #[test]
-    fn finite_temperature_density_response_includes_occupation_response() {
-        let fock = array![[0.0, 0.1], [0.1, 0.02]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 0.02]];
-        let occupations = vec![array![1.1, 0.9]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+    fn finite_temperature_density_response_conserves_charge_and_follows_response_fock() {
+        {
+            let fock = array![[0.0, 0.1], [0.1, 0.02]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 0.02]];
+            let occupations = vec![array![1.1, 0.9]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let step = array![0.25];
+
+            let rotation_only = problem.density_response(step.view()).unwrap();
+            let zero_response_focks = vec![Array2::zeros((2, 2))];
+            let with_occupation = problem
+                .density_response_with_response_focks(step.view(), &zero_response_focks, 0.05)
                 .unwrap();
-        let step = array![0.25];
 
-        let rotation_only = problem.density_response(step.view()).unwrap();
-        let zero_response_focks = vec![Array2::zeros((2, 2))];
-        let with_occupation = problem
-            .density_response_with_response_focks(step.view(), &zero_response_focks, 0.05)
-            .unwrap();
+            assert!(rotation_only[0][[0, 0]].abs() < 1.0e-14);
+            assert!(rotation_only[0][[1, 1]].abs() < 1.0e-14);
+            assert!(
+                with_occupation[0][[0, 0]].abs() > 1.0e-8,
+                "finite-temperature occupation response should add diagonal AO density"
+            );
+            assert!(
+                with_occupation[0][[1, 1]].abs() > 1.0e-8,
+                "finite-temperature occupation response should conserve charge through compensating diagonal density"
+            );
+            assert!(
+                (with_occupation[0][[0, 0]] + with_occupation[0][[1, 1]]).abs() < 1.0e-12,
+                "occupation response must conserve electron count"
+            );
+        }
+        {
+            let fock = array![[0.0, 0.0], [0.0, 0.0]];
+            let coeff = Array2::eye(2);
+            let energies = vec![array![0.0, 0.0]];
+            let occupations = vec![array![1.2, 0.8]];
+            let problem =
+                OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+                    .unwrap();
+            let step = array![0.0];
+            let response_fock = array![[-0.02, 0.0], [0.0, 0.02]];
 
-        assert!(rotation_only[0][[0, 0]].abs() < 1.0e-14);
-        assert!(rotation_only[0][[1, 1]].abs() < 1.0e-14);
-        assert!(
-            with_occupation[0][[0, 0]].abs() > 1.0e-8,
-            "finite-temperature occupation response should add diagonal AO density"
-        );
-        assert!(
-            with_occupation[0][[1, 1]].abs() > 1.0e-8,
-            "finite-temperature occupation response should conserve charge through compensating diagonal density"
-        );
-        assert!(
-            (with_occupation[0][[0, 0]] + with_occupation[0][[1, 1]]).abs() < 1.0e-12,
-            "occupation response must conserve electron count"
-        );
-    }
-
-    #[test]
-    fn finite_temperature_density_response_uses_projected_response_fock_energies() {
-        let fock = array![[0.0, 0.0], [0.0, 0.0]];
-        let coeff = Array2::eye(2);
-        let energies = vec![array![0.0, 0.0]];
-        let occupations = vec![array![1.2, 0.8]];
-        let problem =
-            OrbitalRotationProblem::build(&[fock], &[coeff], &energies, &occupations, 1, 1.0e-8)
+            let rotation_only = problem.density_response(step.view()).unwrap();
+            let with_occupation = problem
+                .density_response_with_response_focks(step.view(), &[response_fock], 0.05)
                 .unwrap();
-        let step = array![0.0];
-        let response_fock = array![[-0.02, 0.0], [0.0, 0.02]];
 
-        let rotation_only = problem.density_response(step.view()).unwrap();
-        let with_occupation = problem
-            .density_response_with_response_focks(step.view(), &[response_fock], 0.05)
-            .unwrap();
-
-        assert!(rotation_only[0][[0, 0]].abs() < 1.0e-14);
-        assert!(rotation_only[0][[1, 1]].abs() < 1.0e-14);
-        assert!(
-            with_occupation[0][[0, 0]] > 1.0e-4,
-            "projected response Fock must increase the lower-energy fractional occupation"
-        );
-        assert!(
-            with_occupation[0][[1, 1]] < -1.0e-4,
-            "projected response Fock must decrease the higher-energy fractional occupation"
-        );
-        assert!(
-            (with_occupation[0][[0, 0]] + with_occupation[0][[1, 1]]).abs() < 1.0e-12,
-            "projected response Fock occupation response must conserve electron count"
-        );
+            assert!(rotation_only[0][[0, 0]].abs() < 1.0e-14);
+            assert!(rotation_only[0][[1, 1]].abs() < 1.0e-14);
+            assert!(
+                with_occupation[0][[0, 0]] > 1.0e-4,
+                "projected response Fock must increase the lower-energy fractional occupation"
+            );
+            assert!(
+                with_occupation[0][[1, 1]] < -1.0e-4,
+                "projected response Fock must decrease the higher-energy fractional occupation"
+            );
+            assert!(
+                (with_occupation[0][[0, 0]] + with_occupation[0][[1, 1]]).abs() < 1.0e-12,
+                "projected response Fock occupation response must conserve electron count"
+            );
+        }
     }
 }

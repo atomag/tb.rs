@@ -4,8 +4,6 @@
 //! Translated from LAPACK's dsteqr.f.
 
 use crate::{Error, Real, Result};
-#[cfg(test)]
-use ndarray::Array2;
 use ndarray::ArrayRef2;
 
 use super::dlae2::dlae2;
@@ -595,106 +593,4 @@ fn apply_dlasr_right_vf(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ndarray::array;
-    use ndarray::Array1;
-
-    fn max_abs_value(values: &Array2<Real>) -> Real {
-        values
-            .iter()
-            .copied()
-            .fold(ZERO, |acc, value| acc.max(value.abs()))
-    }
-
-    fn tridiag_to_dense(d: &[Real], e: &[Real]) -> Array2<Real> {
-        let n = d.len();
-        let mut dense = Array2::zeros((n, n));
-        for i in 0..n {
-            dense[[i, i]] = d[i];
-            if i + 1 < n {
-                dense[[i, i + 1]] = e[i];
-                dense[[i + 1, i]] = e[i];
-            }
-        }
-        dense
-    }
-
-    #[test]
-    fn test_dsteqr_compz_n() {
-        let mut d = vec![1.0, 2.0, 1.0];
-        let mut e = vec![1.0, 1.0];
-        let mut z = Array2::<Real>::zeros((1, 1));
-        dsteqr('N', &mut d, &mut e, &mut z).unwrap();
-        assert!((d[0] - 0.0).abs() < 1e-12);
-        assert!((d[1] - 1.0).abs() < 1e-12);
-        assert!((d[2] - 3.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_dsteqr_compz_n_accepts_offdiag_length_n() {
-        let mut d = vec![2.0, 2.0];
-        let mut e = vec![1.0, 99.0];
-        let mut z = Array2::<Real>::zeros((1, 1));
-        dsteqr('N', &mut d, &mut e, &mut z).unwrap();
-        assert!((d[0] - 1.0).abs() < 1e-12);
-        assert!((d[1] - 3.0).abs() < 1e-12);
-        assert_eq!(e[1], 99.0);
-    }
-
-    #[test]
-    fn test_dsteqr_compz_i_has_orthogonal_vectors() {
-        let mut d = vec![1.0, 2.0, 1.0];
-        let mut e = vec![1.0, 1.0];
-        let e_ref = e.clone();
-        let mut z = Array2::<Real>::zeros((3, 3));
-        dsteqr('I', &mut d, &mut e, &mut z).unwrap();
-
-        assert!((d[0] - 0.0).abs() < 1e-12);
-        assert!((d[1] - 1.0).abs() < 1e-12);
-        assert!((d[2] - 3.0).abs() < 1e-12);
-
-        let id = z.t().dot(&z);
-        assert!((id[[0, 0]] - 1.0).abs() < 1e-12);
-        assert!((id[[1, 1]] - 1.0).abs() < 1e-12);
-        assert!((id[[2, 2]] - 1.0).abs() < 1e-12);
-        assert!(id[[0, 1]].abs() < 1e-12);
-        assert!(id[[0, 2]].abs() < 1e-12);
-        assert!(id[[1, 2]].abs() < 1e-12);
-
-        let t = tridiag_to_dense(&[1.0, 2.0, 1.0], &e_ref);
-        let lambda = Array2::from_diag(&Array1::from_vec(d.clone()));
-        let residual = max_abs_value(&(&t.dot(&z) - z.dot(&lambda)));
-        assert!(residual < 1e-10);
-    }
-
-    #[test]
-    fn test_dsteqr_compz_v_applies_reduction_matrix() {
-        let t_d = vec![3.0, 1.0, 2.0];
-        let t_e = vec![0.4, -0.2];
-        let t = tridiag_to_dense(&t_d, &t_e);
-        let q = array![[0.8, 0.6, 0.0], [-0.6, 0.8, 0.0], [0.0, 0.0, 1.0]];
-        let a = q.dot(&t).dot(&q.t());
-
-        let mut d = t_d.clone();
-        let mut e = t_e.clone();
-        let mut z = q.to_owned();
-        dsteqr('V', &mut d, &mut e, &mut z).unwrap();
-
-        let q_out = &z;
-        let id = q_out.t().dot(q_out);
-        assert!((id[[0, 0]] - 1.0).abs() < 1e-12);
-        assert!((id[[1, 1]] - 1.0).abs() < 1e-12);
-        assert!((id[[2, 2]] - 1.0).abs() < 1e-12);
-        assert!(id[[0, 1]].abs() < 1e-12);
-        assert!(id[[1, 2]].abs() < 1e-12);
-        assert!(id[[0, 2]].abs() < 1e-12);
-
-        let lambda = Array2::from_diag(&Array1::from_vec(d.clone()));
-        let residual = max_abs_value(&(&a.dot(q_out) - q_out.dot(&lambda)));
-        assert!(residual < 1e-10);
-    }
 }

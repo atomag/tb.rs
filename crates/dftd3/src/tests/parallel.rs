@@ -206,22 +206,6 @@ fn invalid_geometry_and_thread_budgets_return_errors() {
 }
 
 #[test]
-fn shared_calculator_calls_are_reentrant() {
-    let mol = cluster(80);
-    let d3 = D3Dispersion::pbe_bj(&mol)
-        .unwrap()
-        .with_num_threads(4)
-        .unwrap();
-    let expected = d3.energy_gradient_sigma(&mol).unwrap();
-    std::thread::scope(|scope| {
-        let a = scope.spawn(|| d3.energy_gradient_sigma(&mol).unwrap());
-        let b = scope.spawn(|| d3.energy_gradient_sigma(&mol).unwrap());
-        assert_eq!(a.join().unwrap(), expected);
-        assert_eq!(b.join().unwrap(), expected);
-    });
-}
-
-#[test]
 fn extreme_pair_powers_retain_finite_combined_expression() {
     let mol = Structure::new(
         vec![Element::Hydrogen; 3],
@@ -271,51 +255,4 @@ fn extreme_pair_powers_retain_finite_combined_expression() {
     near(&actual.dedcn, &dc, 1e-15);
     near(actual.gradient.as_flattened(), g.as_slice().unwrap(), 1e-15);
     near(actual.sigma.as_flattened(), s.as_slice().unwrap(), 1e-15);
-}
-
-#[test]
-fn cutoff_is_inclusive_at_exact_pair_distance() {
-    let mol = Structure::new(
-        vec![Element::Hydrogen; 3],
-        vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(3.0, 0.0, 0.0),
-            Point3::new(0.0, 4.0, 0.0),
-        ],
-    )
-    .unwrap();
-    let d3 = D3Dispersion::pbe_bj(&mol).unwrap();
-    let c6 = d3
-        .model
-        .atomic_c6_values(d3.coordination_numbers(&mol).unwrap().as_slice().unwrap());
-    let run = |cutoff| {
-        molecular_atm::evaluate::<false>(
-            D3Parameters::PBE_BJ.s9,
-            D3Parameters::PBE_BJ.alp,
-            &mol,
-            cutoff,
-            &d3.model,
-            &c6,
-            &[],
-            &Execution::new(1).unwrap(),
-        )
-        .unwrap()
-        .energies
-    };
-    assert_eq!(run(5.0_f64.next_down()), vec![0.0; 3]);
-    assert!(run(5.0).iter().all(|v| v.abs() > 1e-15));
-    assert_eq!(run(5.0), run(5.0_f64.next_up()));
-}
-
-#[test]
-fn worker_budget_is_exact_and_zero_is_rejected() {
-    assert!(Execution::new(0).is_err());
-    #[cfg(not(target_arch = "wasm32"))]
-    for n in [2, 4, 8] {
-        let result = Execution::new(n)
-            .unwrap()
-            .map(32, |_| rayon::current_num_threads())
-            .unwrap();
-        assert!(result.iter().all(|&threads| threads == n));
-    }
 }

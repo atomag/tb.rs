@@ -26,90 +26,92 @@ impl Sink<u64> for Blocked {
 }
 
 #[test]
-fn saturation_never_waits() {
-    for (policy, queue_frames, queue_bytes) in [
-        (Overflow::Error, 2, 1024),
-        (Overflow::Skip, 2, 1024),
-        (Overflow::Error, 128, 16),
-        (Overflow::Skip, 128, 16),
-    ] {
+fn overflow_policies_never_block_the_producer() {
+    // saturation never waits
+    {
+        for (policy, queue_frames, queue_bytes) in [
+            (Overflow::Error, 2, 1024),
+            (Overflow::Skip, 2, 1024),
+            (Overflow::Error, 128, 16),
+            (Overflow::Skip, 128, 16),
+        ] {
+            let (entered, ready) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let values = Arc::new(Mutex::new(Vec::new()));
+            let output = Arc::new(
+                Background::new(
+                    Blocked {
+                        entered,
+                        release: gate,
+                        values: values.clone(),
+                    },
+                    Settings {
+                        batch_frames: 1,
+                        queue_frames,
+                        queue_bytes,
+                        overflow: policy,
+                        ..Settings::default()
+                    },
+                )
+                .unwrap(),
+            );
+            output.try_submit(1, 8).unwrap();
+            ready.recv_timeout(Duration::from_secs(2)).unwrap();
+            output.try_submit(2, 8).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let producer = output.clone();
+            let task = std::thread::spawn(move || {
+                tx.send(producer.try_submit(3, 8).map_err(|e| e.to_string()))
+                    .unwrap();
+            });
+            let result = rx.recv_timeout(Duration::from_secs(1));
+            assert!(output.try_submit_required(4, 8).is_err());
+            release.send(()).unwrap();
+            task.join().unwrap();
+            assert!(result.is_ok(), "producer waited for the blocked file sink");
+            let result = result.unwrap();
+            if policy == Overflow::Error {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap(), false);
+            }
+            let mut output = Arc::try_unwrap(output).ok().unwrap();
+            output.close().unwrap();
+            assert_eq!(*values.lock().unwrap(), [1, 2]);
+            assert!(output.statistics().peak_pending_bytes <= 16);
+        }
+    }
+    // latest is explicit
+    {
         let (entered, ready) = mpsc::channel();
         let (release, gate) = mpsc::channel();
         let values = Arc::new(Mutex::new(Vec::new()));
-        let output = Arc::new(
-            Background::new(
-                Blocked {
-                    entered,
-                    release: gate,
-                    values: values.clone(),
-                },
-                Settings {
-                    batch_frames: 1,
-                    queue_frames,
-                    queue_bytes,
-                    overflow: policy,
-                    ..Settings::default()
-                },
-            )
-            .unwrap(),
-        );
+        let mut output = Background::new(
+            Blocked {
+                entered,
+                release: gate,
+                values: values.clone(),
+            },
+            Settings {
+                batch_frames: 1,
+                queue_frames: 2,
+                queue_bytes: 24,
+                overflow: Overflow::Latest,
+                ..Settings::default()
+            },
+        )
+        .unwrap();
         output.try_submit(1, 8).unwrap();
         ready.recv_timeout(Duration::from_secs(2)).unwrap();
         output.try_submit(2, 8).unwrap();
-        let (tx, rx) = mpsc::channel();
-        let producer = output.clone();
-        let task = std::thread::spawn(move || {
-            tx.send(producer.try_submit(3, 8).map_err(|e| e.to_string()))
-                .unwrap();
-        });
-        let result = rx.recv_timeout(Duration::from_secs(1));
-        assert!(output.try_submit_required(4, 8).is_err());
+        output.try_submit(3, 16).unwrap();
         release.send(()).unwrap();
-        task.join().unwrap();
-        assert!(result.is_ok(), "producer waited for the blocked file sink");
-        let result = result.unwrap();
-        if policy == Overflow::Error {
-            assert!(result.is_err());
-        } else {
-            assert_eq!(result.unwrap(), false);
-        }
-        let mut output = Arc::try_unwrap(output).ok().unwrap();
         output.close().unwrap();
-        assert_eq!(*values.lock().unwrap(), [1, 2]);
-        assert!(output.statistics().peak_pending_bytes <= 16);
+        assert_eq!(*values.lock().unwrap(), [1, 3]);
+        assert_eq!(output.statistics().coalesced, 1);
+        assert_eq!(output.statistics().pending_bytes, 0);
+        assert_eq!(output.statistics().peak_pending_bytes, 24);
     }
-}
-
-#[test]
-fn latest_is_explicit() {
-    let (entered, ready) = mpsc::channel();
-    let (release, gate) = mpsc::channel();
-    let values = Arc::new(Mutex::new(Vec::new()));
-    let mut output = Background::new(
-        Blocked {
-            entered,
-            release: gate,
-            values: values.clone(),
-        },
-        Settings {
-            batch_frames: 1,
-            queue_frames: 2,
-            queue_bytes: 24,
-            overflow: Overflow::Latest,
-            ..Settings::default()
-        },
-    )
-    .unwrap();
-    output.try_submit(1, 8).unwrap();
-    ready.recv_timeout(Duration::from_secs(2)).unwrap();
-    output.try_submit(2, 8).unwrap();
-    output.try_submit(3, 16).unwrap();
-    release.send(()).unwrap();
-    output.close().unwrap();
-    assert_eq!(*values.lock().unwrap(), [1, 3]);
-    assert_eq!(output.statistics().coalesced, 1);
-    assert_eq!(output.statistics().pending_bytes, 0);
-    assert_eq!(output.statistics().peak_pending_bytes, 24);
 }
 
 struct BlockedFailure {
@@ -125,30 +127,50 @@ impl Sink<u64> for BlockedFailure {
 }
 
 #[test]
-fn failed_batches_release_queued_memory() {
-    let (entered, ready) = mpsc::channel();
-    let (release, gate) = mpsc::channel();
-    let mut output = Background::new(
-        BlockedFailure {
-            entered,
-            release: gate,
-        },
-        Settings {
-            batch_frames: 1,
-            queue_frames: 4,
-            ..Settings::default()
-        },
-    )
-    .unwrap();
-    output.try_submit(1, 8).unwrap();
-    ready.recv_timeout(Duration::from_secs(2)).unwrap();
-    output.try_submit(2, 8).unwrap();
-    output.try_submit(3, 8).unwrap();
-    assert_eq!(output.statistics().pending_bytes, 24);
-    release.send(()).unwrap();
-    assert!(output.close().is_err());
-    assert_eq!(output.statistics().pending_bytes, 0);
-    assert_eq!(output.statistics().pending_frames, 0);
+fn failures_are_observed_and_release_queued_memory() {
+    // failed batches release queued memory
+    {
+        let (entered, ready) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let mut output = Background::new(
+            BlockedFailure {
+                entered,
+                release: gate,
+            },
+            Settings {
+                batch_frames: 1,
+                queue_frames: 4,
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        output.try_submit(1, 8).unwrap();
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        output.try_submit(2, 8).unwrap();
+        output.try_submit(3, 8).unwrap();
+        assert_eq!(output.statistics().pending_bytes, 24);
+        release.send(()).unwrap();
+        assert!(output.close().is_err());
+        assert_eq!(output.statistics().pending_bytes, 0);
+        assert_eq!(output.statistics().pending_frames, 0);
+    }
+    // failures are observed
+    {
+        let mut output = Background::new(
+            Failing,
+            Settings {
+                batch_frames: 1,
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        output.try_submit(1, 8).unwrap();
+        assert!(output.flush().is_err());
+        assert!(output.close().is_err());
+        assert!(output.statistics().failed);
+        assert_eq!(output.statistics().pending_bytes, 0);
+        assert_eq!(output.statistics().pending_frames, 0);
+    }
 }
 
 struct Failing;
@@ -156,23 +178,6 @@ impl Sink<u64> for Failing {
     fn write_batch(&mut self, _: &[u64]) -> atomio::Result<()> {
         Err(std::io::Error::other("disk failure").into())
     }
-}
-#[test]
-fn failures_are_observed() {
-    let mut output = Background::new(
-        Failing,
-        Settings {
-            batch_frames: 1,
-            ..Settings::default()
-        },
-    )
-    .unwrap();
-    output.try_submit(1, 8).unwrap();
-    assert!(output.flush().is_err());
-    assert!(output.close().is_err());
-    assert!(output.statistics().failed);
-    assert_eq!(output.statistics().pending_bytes, 0);
-    assert_eq!(output.statistics().pending_frames, 0);
 }
 
 fn frame(index: u64) -> Frame {

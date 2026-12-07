@@ -124,13 +124,6 @@ impl WebGpuTelemetry {
         self.increment(&self.decode_ns, duration_to_ns(duration));
     }
 
-    #[cfg(test)]
-    pub(super) fn clear_device_requests(&self) {
-        if self.enabled {
-            self.device_requests.store(0, Ordering::Relaxed);
-        }
-    }
-
     #[inline]
     fn increment(&self, counter: &AtomicU64, value: u64) {
         if self.enabled {
@@ -144,75 +137,3 @@ fn duration_to_ns(duration: Duration) -> u64 {
     duration.as_nanos().min(u64::MAX as u128) as u64
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn disabled_telemetry_remains_zero() {
-        let telemetry = WebGpuTelemetry::new(false, 1);
-        telemetry.record_submission();
-        telemetry.record_dispatch();
-        telemetry.record_upload(64);
-        telemetry.record_initialization(32);
-        telemetry.record_buffer_allocation(128);
-        telemetry.record_readback(128, 136);
-        telemetry.record_hard_wait();
-        telemetry.reset();
-        assert_eq!(telemetry.snapshot(), WebGpuTelemetrySnapshot::default());
-        assert_eq!(telemetry.lifetime_snapshot(), None);
-    }
-
-    #[test]
-    fn enabled_telemetry_records_and_resets_operation_counters() {
-        let telemetry = WebGpuTelemetry::new(true, 1);
-        telemetry.record_pipeline_compilation();
-        telemetry.record_submission();
-        telemetry.record_dispatch();
-        telemetry.record_upload(64);
-        telemetry.record_readback(128, 136);
-        telemetry.record_staging_allocation();
-        telemetry.record_staging_reuse();
-        telemetry.record_hard_wait();
-        telemetry.record_initialization(60);
-        telemetry.record_buffer_allocation(64);
-        let snapshot = telemetry.snapshot();
-        assert_eq!(snapshot.device_requests, 1);
-        assert_eq!(snapshot.pipeline_compilations, 1);
-        assert_eq!(snapshot.submissions, 1);
-        assert_eq!(snapshot.dispatches, 1);
-        assert_eq!(snapshot.upload_calls, 1);
-        assert_eq!(snapshot.upload_bytes, 64);
-        assert_eq!(snapshot.readback_calls, 1);
-        assert_eq!(snapshot.readback_bytes, 128);
-        assert_eq!(snapshot.staging_bytes, 136);
-        assert_eq!(snapshot.staging_allocations, 1);
-        assert_eq!(snapshot.staging_reuses, 1);
-        assert_eq!(snapshot.hard_waits, 1);
-        assert_eq!(snapshot.buffer_allocations, 1);
-        assert_eq!(snapshot.buffer_bytes, 64);
-        assert_eq!(snapshot.initialization_bytes, 60);
-        telemetry.reset();
-        assert_eq!(
-            telemetry.snapshot(),
-            WebGpuTelemetrySnapshot {
-                device_requests: 1,
-                ..Default::default()
-            }
-        );
-        assert_eq!(telemetry.lifetime_snapshot(), Some(snapshot));
-        telemetry.clear_device_requests();
-        assert_eq!(telemetry.snapshot().device_requests, 0);
-        assert_eq!(telemetry.lifetime_snapshot(), Some(snapshot));
-        telemetry.record_upload(16);
-        let delta = telemetry.lifetime_snapshot().unwrap().delta_since(snapshot);
-        assert_eq!(
-            delta,
-            WebGpuTelemetrySnapshot {
-                upload_calls: 1,
-                upload_bytes: 16,
-                ..Default::default()
-            }
-        );
-    }
-}

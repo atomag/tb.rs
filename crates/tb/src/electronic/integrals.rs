@@ -154,34 +154,6 @@ impl SparseMultipoleBlock {
     }
 
     #[inline]
-    #[cfg(test)]
-    pub(crate) fn add_dipole_value(
-        &self,
-        storage: &mut [Real],
-        component: usize,
-        row_offset: usize,
-        col_offset: usize,
-        value: Real,
-    ) {
-        let idx = self.value_index(component, row_offset, col_offset);
-        storage[idx] += value;
-    }
-
-    #[inline]
-    #[cfg(test)]
-    pub(crate) fn add_quadrupole_value(
-        &self,
-        storage: &mut [Real],
-        component: usize,
-        row_offset: usize,
-        col_offset: usize,
-        value: Real,
-    ) {
-        let idx = self.value_index(3 + component, row_offset, col_offset);
-        storage[idx] += value;
-    }
-
-    #[inline]
     pub(crate) fn add_multipole_values(
         &self,
         storage: &mut [Real],

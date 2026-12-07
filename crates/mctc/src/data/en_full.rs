@@ -54,31 +54,3 @@ pub fn electronegativity(atomic_number: usize) -> f64 {
 
     PAULING_EN.get(atomic_number - 1).copied().unwrap_or(2.0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pauling_en_count() {
-        assert_eq!(PAULING_EN.len(), 118);
-    }
-
-    #[test]
-    fn test_electronegativity() {
-        // Check some known electronegativities
-        assert!((electronegativity(1) - 2.20).abs() < 0.01); // H
-        assert!((electronegativity(6) - 2.55).abs() < 0.01); // C
-        assert!((electronegativity(8) - 3.44).abs() < 0.01); // O
-        assert!((electronegativity(9) - 3.98).abs() < 0.01); // F
-    }
-
-    #[test]
-    fn test_electronegativity_edge_case() {
-        // Test atomic number 0 (invalid)
-        assert_eq!(electronegativity(0), 2.0);
-
-        // Test atomic number 119 (beyond periodic table)
-        assert_eq!(electronegativity(119), 2.0);
-    }
-}

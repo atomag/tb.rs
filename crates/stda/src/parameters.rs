@@ -542,113 +542,79 @@ mod tests {
     use mctc::io::{Element, Structure};
 
     #[test]
-    fn parses_diffuse_sp_shells() {
-        let params = load(ParameterKind::Xtb).unwrap();
-        let carbon = element(params, 6).unwrap();
+    fn embedded_parameter_files_match_xtb4stda() {
+        // embedded files cover xtb4stda upstream element ranges
+        {
+            let vtb = load(ParameterKind::Vtb).unwrap();
+            let xtb = load(ParameterKind::Xtb).unwrap();
 
-        assert_eq!(carbon.shells.len(), 3);
-        assert_eq!(carbon.shells[2].kind, ShellKind::DiffuseSp);
-        assert_eq!(carbon.shells[2].shell_type, ShellType::Diffuse);
-    }
+            let vtb_z = present_atomic_numbers(vtb);
+            let xtb_z = present_atomic_numbers(xtb);
 
-    #[test]
-    fn parses_element_gamma_overrides() {
-        let params = load(ParameterKind::Xtb).unwrap();
-        let chlorine = element(params, 17).unwrap();
-        let iron = element(params, 26).unwrap();
+            assert_eq!(
+                vtb_z,
+                vec![
+                    1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24,
+                    25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+                    46, 47, 48, 49, 50, 51, 52, 53, 55, 56, 57, 58, 72, 73, 74, 75, 76, 77, 78, 79,
+                    80, 81, 82, 83, 84, 85,
+                ]
+            );
+            assert_eq!(
+                xtb_z,
+                vec![
+                    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                    23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45,
+                    46, 47, 48, 49, 50, 51, 52, 53, 57, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82,
+                    83, 84, 85,
+                ]
+            );
+        }
+        // complete parameter coverage accepts widest common upstream edge
+        {
+            let structure =
+                Structure::new(vec![Element::Astatine], vec![[0.0, 0.0, 0.0].into()]).unwrap();
 
-        assert!((chlorine.gamma.unwrap() - 0.300).abs() < 1.0e-12);
-        assert!(iron.gamma.is_none());
-    }
+            validate_complete_parameter_coverage(&structure).unwrap();
+        }
+        // parses diffuse sp shells
+        {
+            let params = load(ParameterKind::Xtb).unwrap();
+            let carbon = element(params, 6).unwrap();
 
-    #[test]
-    fn parses_open_shell_global_parameters() {
-        let params = load(ParameterKind::Xtb).unwrap();
+            assert_eq!(carbon.shells.len(), 3);
+            assert_eq!(carbon.shells[2].kind, ShellKind::DiffuseSp);
+            assert_eq!(carbon.shells[2].shell_type, ShellType::Diffuse);
+        }
+        // parses element gamma overrides
+        {
+            let params = load(ParameterKind::Xtb).unwrap();
+            let chlorine = element(params, 17).unwrap();
+            let iron = element(params, 26).unwrap();
 
-        assert!((params.global.wllscal - 2.6).abs() < 1.0e-12);
-        assert!((params.global.lshifta - 0.2).abs() < 1.0e-12);
-    }
+            assert!((chlorine.gamma.unwrap() - 0.300).abs() < 1.0e-12);
+            assert!(iron.gamma.is_none());
+        }
+        // parses open shell global parameters
+        {
+            let params = load(ParameterKind::Xtb).unwrap();
 
-    #[test]
-    fn marks_negative_exponents_as_polarization() {
-        let params = load(ParameterKind::Vtb).unwrap();
-        let lead = element(params, 82).unwrap();
-        let pol = lead
-            .shells
-            .iter()
-            .find(|shell| shell.kind == ShellKind::D)
-            .unwrap();
+            assert!((params.global.wllscal - 2.6).abs() < 1.0e-12);
+            assert!((params.global.lshifta - 0.2).abs() < 1.0e-12);
+        }
+        // marks negative exponents as polarization
+        {
+            let params = load(ParameterKind::Vtb).unwrap();
+            let lead = element(params, 82).unwrap();
+            let pol = lead
+                .shells
+                .iter()
+                .find(|shell| shell.kind == ShellKind::D)
+                .unwrap();
 
-        assert_eq!(pol.shell_type, ShellType::Polarization);
-        assert!(pol.exponent > 0.0);
-    }
-
-    #[test]
-    fn embedded_files_cover_xtb4stda_upstream_element_ranges() {
-        let vtb = load(ParameterKind::Vtb).unwrap();
-        let xtb = load(ParameterKind::Xtb).unwrap();
-
-        let vtb_z = present_atomic_numbers(vtb);
-        let xtb_z = present_atomic_numbers(xtb);
-
-        assert_eq!(
-            vtb_z,
-            vec![
-                1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25,
-                26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-                48, 49, 50, 51, 52, 53, 55, 56, 57, 58, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82,
-                83, 84, 85,
-            ]
-        );
-        assert_eq!(
-            xtb_z,
-            vec![
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-                48, 49, 50, 51, 52, 53, 57, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85,
-            ]
-        );
-    }
-
-    #[test]
-    fn complete_parameter_coverage_accepts_widest_common_upstream_edge() {
-        let structure =
-            Structure::new(vec![Element::Astatine], vec![[0.0, 0.0, 0.0].into()]).unwrap();
-
-        validate_complete_parameter_coverage(&structure).unwrap();
-    }
-
-    #[test]
-    fn custom_parameter_pair_can_extend_complete_coverage_for_helium() {
-        let mut vtb_text = String::from(PARAM_STDA1);
-        vtb_text.push_str(
-            "\n$Z= 2 test extension\n ao=1s\n lev=  -24.587000\n exp=    1.646900\n EN=     4.500000\n$end\n",
-        );
-        let params = StdaParameterSet::from_texts(&vtb_text, PARAM_STDA2).unwrap();
-        let structure =
-            Structure::new(vec![Element::Helium], vec![[0.0, 0.0, 0.0].into()]).unwrap();
-
-        validate_complete_parameter_coverage_with_params(&structure, &params).unwrap();
-    }
-
-    #[test]
-    fn custom_parameter_set_loads_from_files() {
-        let unique = format!(
-            "ctb-stda-param-test-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        );
-        let vtb_path = std::env::temp_dir().join(format!("{unique}.param_stda1.xtb"));
-        let xtb_path = std::env::temp_dir().join(format!("{unique}.param_stda2.xtb"));
-        std::fs::write(&vtb_path, PARAM_STDA1).unwrap();
-        std::fs::write(&xtb_path, PARAM_STDA2).unwrap();
-
-        let params = StdaParameterSet::from_files(&vtb_path, &xtb_path).unwrap();
-
-        std::fs::remove_file(&vtb_path).unwrap();
-        std::fs::remove_file(&xtb_path).unwrap();
-        assert!(element(&params.vtb, 1).is_ok());
-        assert!(element(&params.xtb, 1).is_ok());
+            assert_eq!(pol.shell_type, ShellType::Polarization);
+            assert!(pol.exponent > 0.0);
+        }
     }
 
     fn present_atomic_numbers(params: &StdaParams) -> Vec<usize> {

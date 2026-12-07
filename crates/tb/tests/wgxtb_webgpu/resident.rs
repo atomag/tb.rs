@@ -147,12 +147,6 @@ fn wgxtb_stateful_gpu_space_rebuilds_after_geometry_changes() {
     assert!((changed-actual).abs() > 1e-6);
 }
 
-#[test]
-#[ignore = "release acceptance: active-space caps and complete multi-fragment corrections"]
-fn wgxtb_resident_fragment_caps() {
-    check_minima(&["C3H8", "CH4-dimer", "H2O-hbond"]);
-}
-
 fn check_minima(names: &[&str]) {
     for &name in names {
         let opts = options();

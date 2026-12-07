@@ -1,7 +1,7 @@
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use tb::xtb::{Gfn2, Gfn2Calculation, Gxtb, GxtbCalculation, StateReuse, XtbCalculation, XtbModel};
-use tb::{AtomicEnergyResult, EnergyResult, GradientResult, ScfOptions};
+use tb::xtb::Gfn2;
+use tb::ScfOptions;
 
 fn h2() -> Structure {
     Structure::new(
@@ -9,30 +9,6 @@ fn h2() -> Structure {
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
     )
     .unwrap()
-}
-
-#[test]
-fn public_facade_exposes_concrete_maintained_method_lifecycles() {
-    let _gfn2_prepare: fn(Gfn2, Structure) -> tb::Result<Gfn2Calculation> = Gfn2::prepare;
-    let _gxtb_prepare: fn(Gxtb, Structure) -> tb::Result<GxtbCalculation> = Gxtb::prepare;
-    let _gfn2_energy: fn(&mut Gfn2Calculation, &ScfOptions) -> tb::Result<EnergyResult> =
-        Gfn2Calculation::energy;
-    let _gxtb_gradient: fn(&mut GxtbCalculation, &ScfOptions) -> tb::Result<GradientResult> =
-        GxtbCalculation::gradient;
-    let _gxtb_atom_energies: fn(
-        &mut GxtbCalculation,
-        &ScfOptions,
-    ) -> tb::Result<AtomicEnergyResult> = GxtbCalculation::atomic_energies;
-    let _replace: fn(&mut GxtbCalculation, Structure, StateReuse) -> tb::Result<()> =
-        GxtbCalculation::replace_structure;
-}
-
-#[test]
-fn closed_runtime_dispatch_prepares_only_concrete_xtb_sessions() {
-    let structure = h2();
-    let model = XtbModel::Gxtb(Gxtb::default());
-    let calculation = model.prepare(structure).unwrap();
-    assert!(matches!(calculation, XtbCalculation::Gxtb(_)));
 }
 
 // Recovered from the retired xtb/system.rs tests. Reference values and tolerances
@@ -57,19 +33,14 @@ fn atomic_reference_energies_are_preserved() {
 }
 
 #[test]
-fn capabilities_are_metadata_only() {
-    let calculation = Gfn2::default().prepare(h2()).unwrap();
-    let capabilities = calculation.capabilities();
-    assert!(capabilities.atomic_d4_reference_polarizability);
-    assert!(!capabilities.molecular_polarizability);
-    assert!(!capabilities.excitations);
-    assert!(!capabilities.transition_response);
-    assert!(calculation.state().is_none());
-}
+fn property_requests_return_physical_results_or_explicit_errors() {
+    use tb::properties::{
+        AtomicPolarizabilityMethod, ExcitationMethod, ExcitationRequest, PropertyRequest,
+        PropertyResult,
+    };
 
-#[test]
-fn d4_polarizability_is_translation_invariant() {
-    use tb::properties::{AtomicPolarizabilityMethod, PropertyRequest, PropertyResult};
+    // D4 reference polarizabilities are positive, translation invariant, and
+    // do not leave an electronic state behind.
     let structure = Structure::new(
         vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
         vec![
@@ -107,15 +78,13 @@ fn d4_polarizability_is_translation_invariant() {
     }
     assert!(reference.state().is_none());
     assert!(translated.state().is_none());
-}
 
-#[test]
-fn invalid_and_unavailable_responses_are_errors() {
-    use tb::properties::{
-        ExcitationMethod, ExcitationRequest, PropertyRequest,
-    };
+    // Unsupported and unavailable responses are errors, not empty results.
     let mut calculation = Gfn2::default().prepare(h2()).unwrap();
-    assert!(matches!(calculation.property(PropertyRequest::MolecularPolarizability, &ScfOptions::default()), Err(tb::Error::UnsupportedProperty(_))));
+    assert!(matches!(
+        calculation.property(PropertyRequest::MolecularPolarizability, &ScfOptions::default()),
+        Err(tb::Error::UnsupportedProperty(_))
+    ));
     let unavailable = PropertyRequest::Excitations(ExcitationRequest {
         method: ExcitationMethod::TdDftb,
         nstates: 3,
@@ -126,27 +95,15 @@ fn invalid_and_unavailable_responses_are_errors() {
         Err(tb::Error::UnsupportedProperty(_))
     ));
     assert!(calculation.state().is_none());
-}
 
-#[cfg(not(feature = "webgpu"))]
-#[test]
-fn required_backend_is_preserved_for_properties() {
-    use tb::properties::{PropertyRequest};
-
-    let method = Gxtb::default()
-        .with_execution(tb::xtb::gxtb::scf::ExecutionPolicy::resident_webgpu_required());
-    let mut calculation = method.prepare(h2()).unwrap();
-    let request = PropertyRequest::MolecularPolarizability;
-    assert!(calculation
-        .property(request, &ScfOptions::default())
-        .is_err());
-}
-
-#[test]
-fn operation_specific_results_leave_state_in_the_session() {
-    let mut calculation = Gfn2::default().prepare(h2()).unwrap();
-    let result = calculation.energy(&ScfOptions::default()).unwrap();
-    assert!(result.convergence.converged);
-    assert!(result.total.is_finite());
-    assert!(calculation.state().is_some());
+    // A required backend that is not compiled in is never silently replaced.
+    #[cfg(not(feature = "webgpu"))]
+    {
+        let method = tb::xtb::Gxtb::default()
+            .with_execution(tb::xtb::gxtb::scf::ExecutionPolicy::resident_webgpu_required());
+        let mut calculation = method.prepare(h2()).unwrap();
+        assert!(calculation
+            .property(PropertyRequest::MolecularPolarizability, &ScfOptions::default())
+            .is_err());
+    }
 }

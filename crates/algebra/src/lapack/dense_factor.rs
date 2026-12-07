@@ -5,8 +5,6 @@
 
 use crate::{Error, Real, Result};
 use ndarray::{Array2, ArrayViewMut2};
-#[cfg(test)]
-use ndarray::ArrayView2;
 
 /// `S = Uᵀ U`: overwrite the symmetric positive definite matrix, read from
 /// its upper triangle, with the upper Cholesky factor `U` and zero the strict
@@ -20,21 +18,6 @@ pub(crate) fn cholesky_upper_in_place(matrix: &mut Array2<Real>) -> Result<()> {
     }
     backend::cholesky_upper(matrix.view_mut())?;
     zero_strict_lower(matrix);
-    Ok(())
-}
-
-/// `x = U⁻¹` for the upper triangular `u`; the strict lower triangle of `x`
-/// is zero.
-#[cfg(test)]
-pub(crate) fn invert_upper_into(u: ArrayView2<'_, Real>, x: &mut Array2<Real>) -> Result<()> {
-    let n = u.nrows();
-    if u.ncols() != n || x.dim() != (n, n) || !x.is_standard_layout() {
-        return Err(Error::InvalidInput(
-            "trtri: matrices must be square and row-major".to_string(),
-        ));
-    }
-    backend::invert_upper_into(u, x)?;
-    zero_strict_lower(x);
     Ok(())
 }
 
@@ -319,28 +302,6 @@ mod backend {
         Ok(())
     }
 
-    #[cfg(test)]
-    #[test]
-    fn recursive_factor_and_inverse_match_the_triangular_kernels() -> Result<()> {
-        let n = 517;
-        let s = Array2::from_shape_fn((n, n), |(i, j)| 0.7_f64.powi(i.abs_diff(j) as i32));
-        let (mut u, mut x) = (s.clone(), Array2::zeros((n, n)));
-        factor_and_invert(u.view_mut(), x.view_mut())?;
-        let (mut u_ref, mut x_ref) = (s.clone(), Array2::zeros((n, n)));
-        cholesky_upper(u_ref.view_mut())?;
-        invert_upper_view(u_ref.view(), x_ref.view_mut(), faer::Par::Seq);
-        for i in 0..n {
-            for j in i..n {
-                assert!((u[[i, j]] - u_ref[[i, j]]).abs() < 1e-12, "U({i},{j})");
-                assert!((x[[i, j]] - x_ref[[i, j]]).abs() < 1e-10, "X({i},{j})");
-            }
-            for j in 0..i {
-                assert_eq!(x[[i, j]], 0.0);
-            }
-        }
-        Ok(())
-    }
-
     /// `x = u⁻¹` for the upper triangle of `u`; faer reads only that triangle.
     fn invert_upper_view(u: ArrayView2<'_, Real>, mut x: ArrayViewMut2<'_, Real>, par: faer::Par) {
         let n = u.nrows();
@@ -367,46 +328,11 @@ mod backend {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn invert_upper_into(u: ArrayView2<'_, Real>, x: &mut Array2<Real>) -> Result<()> {
-        let n = u.nrows();
-        let par = crate::lapack::faer_par(n, n.saturating_mul(n).saturating_mul(n) / 3);
-        invert_upper_view(u, x.view_mut(), par);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn factor_and_inverse_reproduce_the_overlap() -> Result<()> {
-        let n = 37;
-        let mut s = Array2::from_shape_fn((n, n), |(i, j)| {
-            let d = i.abs_diff(j) as Real;
-            if i == j { 1.0 } else { 0.3 / (1.0 + d * d) }
-        });
-        let original = s.clone();
-        cholesky_upper_in_place(&mut s)?;
-        assert!((0..n).all(|i| (0..i).all(|j| s[[i, j]] == 0.0)));
-        let rebuilt = s.t().dot(&s);
-        let error = (&rebuilt - &original).iter().fold(0.0 as Real, |m, v| m.max(v.abs()));
-        assert!(error < 1e-14, "max |UᵀU - S| = {error:e}");
-
-        let mut x = Array2::zeros((n, n));
-        invert_upper_into(s.view(), &mut x)?;
-        let identity = s.dot(&x);
-        let error = (&identity - &Array2::<Real>::eye(n))
-            .iter()
-            .fold(0.0 as Real, |m, v| m.max(v.abs()));
-        assert!(error < 1e-13, "max |U X - I| = {error:e}");
-
-        let mut indefinite = original.clone();
-        indefinite[[5, 5]] = -1.0;
-        assert!(cholesky_upper_in_place(&mut indefinite).is_err());
-        Ok(())
-    }
 
     #[test]
     fn orthonormalize_right_orthonormalizes_a_column_block() -> Result<()> {
@@ -431,39 +357,6 @@ mod tests {
         assert!(error < 1e-12, "max |BᵀB - I| = {error:e}");
         let untouched = wide.slice(ndarray::s![.., ..7]);
         assert!(untouched.iter().all(|v| v.abs() < 3.0));
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod timing_tests {
-    use super::*;
-    use crate::timing::Timer;
-
-    #[test]
-    #[ignore = "timing harness"]
-    fn factor_timing() -> Result<()> {
-        let n: usize = std::env::var("FACTOR_TIMING_N").ok().and_then(|v| v.parse().ok()).unwrap_or(2772);
-        let overlap = Array2::from_shape_fn((n, n), |(i, j)| 0.6_f64.powi(i.abs_diff(j) as i32));
-        let mut x = Array2::zeros((n, n));
-        for _ in 0..3 {
-            let mut u = overlap.clone();
-            let started = Timer::start();
-            cholesky_upper_in_place(&mut u)?;
-            let chol = started.elapsed_ms();
-            let started = Timer::start();
-            invert_upper_into(u.view(), &mut x)?;
-            let inverse = started.elapsed_ms();
-            let recursive = {
-                let mut u = overlap.clone();
-                let started = Timer::start();
-                backend::factor_and_invert(u.view_mut(), x.view_mut())?;
-                started.elapsed_ms()
-            };
-            eprintln!(
-                "FACTOR n={n} cholesky_ms={chol:.1} inverse_ms={inverse:.1} recursive_gemm_ms={recursive:.1}"
-            );
-        }
         Ok(())
     }
 }

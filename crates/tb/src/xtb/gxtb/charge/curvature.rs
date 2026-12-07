@@ -326,14 +326,12 @@ fn contract_pairs(
                             let mut coefficients = [0.0; 2];
                             coefficients[k] = kernel.value;
                             let h = hubbard.map_or([0.0; 2], |v| [v[s],v[t]]);
-                            let mut dq = [[0.0; 2]; 6];
-                            let mut dg = [[0.0; 2]; 6];
-                            tb_gxtb_scalar::tb23::gxtb_raman_tb23(&[charges[s],charges[t]],
-                                &coefficients,&h,&field,&mut dq,&mut dg);
-                            for lane in 0..6 {
-                                w.shell[[s,lane]] += multiplicity * dq[lane][0];
-                                w.shell[[t,lane]] += multiplicity * dq[lane][1];
-                                kernel_weights[lane] = multiplicity * dg[lane][k];
+                            let pairs = tb_gxtb_scalar::raman::tb23(&[charges[s],charges[t]],
+                                &coefficients,&h,&field);
+                            for (lane,d) in pairs.into_iter().enumerate() {
+                                w.shell[[s,lane]] += multiplicity * d[0];
+                                w.shell[[t,lane]] += multiplicity * d[1];
+                                kernel_weights[lane] = multiplicity * d[2 + k];
                             }
                         }
                         if x == y && x < 5 {

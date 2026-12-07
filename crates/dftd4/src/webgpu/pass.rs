@@ -37,13 +37,6 @@ struct Task {
     parameters: [[f32; 4]; 4],
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "dispatch_test.rs"]
-mod dispatch_test;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "reduction_test.rs"]
-mod reduction_test;
-
 enum Inputs<'a> {
     Host(&'a [f64]),
     Device {

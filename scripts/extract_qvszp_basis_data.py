@@ -4,15 +4,20 @@
 The q-vSZP basis source is open and lives in ``ref/qvSZP``.  Production Rust
 should not rediscover individual element rows from tests or fixtures, so this
 extractor parses the complete supported range Z=1..103 and emits a checked Rust
-table constructor.
+table constructor.  The primitive and element scaling values are written as raw
+little-endian f64 files to ``qvszp_basis_data/`` next to the Rust module and
+decoded at compile time; shell layouts stay as Rust text.
 """
 
 from __future__ import annotations
 
 import argparse
+import struct
 import subprocess
 from pathlib import Path
 from typing import Any
+
+from extract_gxtb_xtb_tables import packed_lines
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -20,21 +25,17 @@ DEFAULT_BASIS = REPO_ROOT / "ref/qvSZP/q-vSZP_basis/basisq_gxtb"
 DEFAULT_OUTPUT = REPO_ROOT / "crates/tb-gxtb/src/data/qvszp_basis_data.rs"
 
 MAX_ELEM = 103
+# Table files, relative to the generated module's directory.
+PRIMITIVES_BIN = "qvszp_basis_data/primitives.bin"
+ELEMENTS_BIN = "qvszp_basis_data/elements.bin"
+PRIMITIVE_FIELDS = ("exponent", "coefficient", "charge_coefficient")
+SCALING_FIELDS = ("sqrt_cn", "charge_squared", "cn_charge")
 ANGULAR_LABELS = {
     "s": 0,
     "p": 1,
     "d": 2,
     "f": 3,
 }
-
-
-def rust_float(value: float) -> str:
-    if value == 0.0:
-        return "0.0"
-    formatted = format(value, ".17g")
-    if "." not in formatted and "e" not in formatted and "E" not in formatted:
-        formatted += ".0"
-    return formatted
 
 
 def rustfmt_module(content: str) -> str:
@@ -204,21 +205,55 @@ def basis_primitive_count(table: list[dict[str, Any]]) -> int:
 
 def render_basis(table: list[dict[str, Any]]) -> str:
     shells = [shell for element in table for shell in element["shells"]]
-    lines = ["static PRIMITIVES: [QvszpPrimitive; BASIS_PRIMITIVES] = ["]
-    for shell in shells:
-        for primitive in shell["primitives"]:
-            fields = ", ".join(f"{key}: {rust_float(value)}" for key, value in primitive.items())
-            lines.append(f"QvszpPrimitive {{ {fields} }},")
     primitive_count_type = "u8" if all(len(shell["primitives"]) <= 255 for shell in shells) else "usize"
-    lines.extend(["];", f"static SHELLS: [(u8, {primitive_count_type}); BASIS_SHELLS] = ["])
-    for shell in shells:
-        lines.append(f"({shell['angular']}, {len(shell['primitives'])}),")
     shell_count_type = "u8" if all(len(element["shells"]) <= 255 for element in table) else "usize"
-    lines.extend(["];", f"static ELEMENTS: [(QvszpStandaloneScalingParameters, {shell_count_type}); MAX_ELEM] = ["])
-    for element in table:
-        fields = ", ".join(f"{key}: {rust_float(value)}" for key, value in element["scaling"].items())
-        lines.append(f"(QvszpStandaloneScalingParameters {{ {fields} }}, {len(element['shells'])}),")
-    lines.append("];")
+    shell_counts = ", ".join(str(len(element["shells"])) for element in table)
+    lines = [
+        "/// `[exponent, coefficient, charge_coefficient]` rows, shell after shell.",
+        "static PRIMITIVES: [QvszpPrimitive; BASIS_PRIMITIVES] =",
+        f'    primitives(include_bytes!("{PRIMITIVES_BIN}"));',
+        "",
+        "/// `(angular momentum, primitive count)` per shell, element after element.",
+        "#[rustfmt::skip]",
+        f"static SHELLS: [(u8, {primitive_count_type}); BASIS_SHELLS] = [",
+        *packed_lines([f"({shell['angular']}, {len(shell['primitives'])})" for shell in shells]),
+        "];",
+        "",
+        "/// `[sqrt_cn, charge_squared, cn_charge]` rows and the shell count per element.",
+        f"static ELEMENTS: [(QvszpStandaloneScalingParameters, {shell_count_type}); MAX_ELEM] = elements(",
+        f'    include_bytes!("{ELEMENTS_BIN}"),',
+        f"    [{shell_counts}],",
+        ");",
+        f"""
+const fn primitives(bytes: &[u8]) -> [QvszpPrimitive; BASIS_PRIMITIVES] {{
+    let rows: [[f64; 3]; BASIS_PRIMITIVES] = table::matrix(bytes);
+    const ZERO: QvszpPrimitive = QvszpPrimitive {{ exponent: 0.0, coefficient: 0.0, charge_coefficient: 0.0 }};
+    let mut out = [ZERO; BASIS_PRIMITIVES];
+    let mut i = 0;
+    while i < BASIS_PRIMITIVES {{
+        let [exponent, coefficient, charge_coefficient] = rows[i];
+        out[i] = QvszpPrimitive {{ exponent, coefficient, charge_coefficient }};
+        i += 1;
+    }}
+    out
+}}
+
+const fn elements(
+    bytes: &[u8],
+    shells: [{shell_count_type}; MAX_ELEM],
+) -> [(QvszpStandaloneScalingParameters, {shell_count_type}); MAX_ELEM] {{
+    let rows: [[f64; 3]; MAX_ELEM] = table::matrix(bytes);
+    const ZERO: QvszpStandaloneScalingParameters = QvszpStandaloneScalingParameters {{ sqrt_cn: 0.0, charge_squared: 0.0, cn_charge: 0.0 }};
+    let mut out = [(ZERO, 0); MAX_ELEM];
+    let mut i = 0;
+    while i < MAX_ELEM {{
+        let [sqrt_cn, charge_squared, cn_charge] = rows[i];
+        out[i] = (QvszpStandaloneScalingParameters {{ sqrt_cn, charge_squared, cn_charge }}, shells[i]);
+        i += 1;
+    }}
+    out
+}}""",
+    ]
     lines.append("""
 /// Build the owned basis in atomic number order.
 pub fn basis_elements() -> Vec<QvszpElementBasis> {
@@ -236,6 +271,24 @@ pub fn basis_elements() -> Vec<QvszpElementBasis> {
     return "\n".join(lines)
 
 
+def f64_bytes(values: list[float]) -> bytes:
+    """Little-endian f64 values; adding 0.0 stores negative zero as 0.0."""
+    return struct.pack(f"<{len(values)}d", *(value + 0.0 for value in values))
+
+
+def basis_tables(table: list[dict[str, Any]]) -> dict[str, bytes]:
+    """Table file contents keyed by path relative to the generated module's directory."""
+    primitives = [
+        primitive[field]
+        for element in table
+        for shell in element["shells"]
+        for primitive in shell["primitives"]
+        for field in PRIMITIVE_FIELDS
+    ]
+    scaling = [element["scaling"][field] for element in table for field in SCALING_FIELDS]
+    return {PRIMITIVES_BIN: f64_bytes(primitives), ELEMENTS_BIN: f64_bytes(scaling)}
+
+
 def generate(basis: Path) -> str:
     table = parse_qvszp_basis(basis)
     out = [
@@ -245,11 +298,14 @@ def generate(basis: Path) -> str:
         "//! g-xTB q-vSZP basis data extracted from the open q-vSZP basis source.",
         "//!",
         f"//! Generated by `scripts/extract_qvszp_basis_data.py` from `{basis.relative_to(REPO_ROOT)}`.",
-        f"//! The table covers all supported g-xTB elements Z=1..{MAX_ELEM}.",
+        f"//! The table covers all supported g-xTB elements Z=1..{MAX_ELEM}. Primitive and",
+        "//! element scaling values are stored as raw little-endian f64 files in",
+        "//! `qvszp_basis_data/` and decoded at compile time.",
         "",
         "use crate::qvszp::{",
         "    QvszpElementBasis, QvszpPrimitive, QvszpShell, QvszpStandaloneScalingParameters,",
         "};",
+        "use mctc::table;",
         "",
         "pub const MAX_ELEM: usize = 103;",
         f"pub const BASIS_SHELLS: usize = {basis_shell_count(table)};",
@@ -267,10 +323,16 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
 
-    content = generate(args.basis.resolve())
+    basis = args.basis.resolve()
+    content = generate(basis)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(content, encoding="utf-8")
     print(f"wrote {args.output}")
+    for name, data in basis_tables(parse_qvszp_basis(basis)).items():
+        path = args.output.parent / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        print(f"wrote {path}")
 
 
 if __name__ == "__main__":

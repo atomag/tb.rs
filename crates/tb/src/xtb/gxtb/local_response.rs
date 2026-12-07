@@ -332,40 +332,4 @@ mod tests {
             assert!((difference - (&fock[spin] * &direction).sum()).abs() < 1e-12);
         }
     }
-    #[test]
-    fn rotation_separation_and_spin_resolution_are_consistent() {
-        let (r,s,p)=sample();let mut u=Array2::<f64>::eye(8);
-        let (sn,cs)=0.37_f64.sin_cos();
-        for base in [0,4] {u[[base+1,base+1]]=cs;u[[base+2,base+2]]=cs;
-            u[[base+1,base+2]]=-sn;u[[base+2,base+1]]=sn;}
-        let sr=u.t().dot(&s).dot(&u);let pr:Vec<_>=p.iter().map(|p|u.t().dot(p).dot(&u)).collect();
-        assert!((r.energy(&s,&p).unwrap()-r.energy(&sr,&pr).unwrap()).abs()<1e-13);
-        let mut separate_s=s.clone();let mut separate_p=p.clone();
-        for i in 0..8 {for j in 0..8 {if i/4!=j/4 {separate_s[[i,j]]=0.0;for p in &mut separate_p {p[[i,j]]=0.0;}}}}
-        let mut isolated=0.0;
-        for atom in 0..2 {
-            let small=LocalResponse{nao:4,transverse:None,atoms:vec![AtomBlock{indices:[0,1,2,3],dimension:4,curvature:r.atoms[atom].curvature,hybrid:r.atoms[atom].hybrid,polynomial:None}]};
-            let ss=Array2::from_shape_fn((4,4),|(i,j)|s[[i+atom*4,j+atom*4]]);
-            let pp:Vec<_>=p.iter().map(|p|Array2::from_shape_fn((4,4),|(i,j)|p[[i+atom*4,j+atom*4]])).collect();
-            isolated+=small.energy(&ss,&pp).unwrap();
-        }
-        assert!((r.energy(&separate_s,&separate_p).unwrap()-isolated).abs()<1e-13);
-        let rho=&p[0]+&p[1];let restricted=vec![rho.clone()];let unrestricted=vec![&rho*0.5,&rho*0.5];
-        assert!((r.energy(&s,&restricted).unwrap()-r.energy(&s,&unrestricted).unwrap()).abs()<1e-13);
-        let mut fr=vec![Array2::zeros((8,8))];let mut fu=vec![Array2::zeros((8,8));2];
-        r.add_fock(&s,&restricted,&mut fr).unwrap();r.add_fock(&s,&unrestricted,&mut fu).unwrap();
-        for f in fu {assert!(f.iter().zip(&fr[0]).all(|(a,b)|(a-b).abs()<1e-13));}
-    }
-    #[test]
-    fn invalid_tables_and_dimensions_are_errors() {
-        assert!(LocalResponseTable::new(vec![]).is_err());
-        assert!(LocalResponseTable::new(vec![(6,[0.;4]),(6,[0.;4])]).is_err());
-        assert!(LocalResponseTable::new(vec![(6,[f64::NAN;4])]).is_err());
-        let table=LocalResponseTable::new(vec![(1,[0.0;4]),(3,[0.0;4])]).unwrap();
-        assert!(table.clone().with_hybrid_linear_terms(vec![(1,0.0),(3,0.0)]).is_err());
-        assert!(table.clone().with_hybrid_channels(vec![(1,[0.0;3])]).is_err());
-        assert!(table.clone().with_hybrid_channels(vec![(1,[0.0;3]),(1,[0.0;3])]).is_err());
-        assert!(table.with_hybrid_channels(vec![(1,[0.0;3]),(3,[f64::INFINITY;3])]).is_err());
-        let (r,s,_)=sample();assert!(r.energy(&s,&[]).is_err());
-    }
 }

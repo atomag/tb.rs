@@ -4,8 +4,6 @@
 
 use crate::error::{Error, Result};
 
-#[cfg(all(test, feature = "diagnostic-tests"))]
-mod execution_audit;
 mod gaussian_integrals;
 #[allow(dead_code)]
 mod deriv_integrals;

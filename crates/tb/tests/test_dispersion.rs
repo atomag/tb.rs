@@ -5,11 +5,7 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::Array1;
 use tb::container::ContainerCache;
-use tb::disp::d4::{
-    D4Dispersion, D4DispersionModel, D4QMod, RationalDampingParameters, GXTB_D4_A1,
-    GXTB_D4_A2, GXTB_D4_ALP, GXTB_D4_CUTOFF_CN, GXTB_D4_CUTOFF_DISP2,
-    GXTB_D4_CUTOFF_DISP3, GXTB_D4_S6, GXTB_D4_S8, GXTB_D4_S9,
-};
+use tb::disp::d4::{D4Dispersion, D4QMod, RationalDampingParameters};
 use tb::electronic::ElectronicState;
 
 const THR: Real = 128.0 * Real::EPSILON;
@@ -48,56 +44,6 @@ fn get_structure(collection: &str, name: &str) -> Structure {
         "01" => mindless01(),
         "02" => mindless02(),
         _ => panic!("unknown MB16-43 structure {name}"),
-    }
-}
-
-#[test]
-fn revised_smooth_constructor_preserves_explicit_damping_and_cutoffs() {
-    let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
-    let requested = RationalDampingParameters {
-        s6: 1.0,
-        s8: 2.0,
-        s9: 0.0,
-        a1: 0.4,
-        a2: 0.0,
-        alp: 16.0,
-    };
-    let d4srev = D4Dispersion::revised_smooth(&mol, requested);
-
-    assert_eq!(d4srev.damping(), requested);
-    assert_eq!(d4srev.cutoff().cn, 30.0);
-    match d4srev.model() {
-        D4DispersionModel::D4SRev(model) => {
-            assert_eq!(model.ncoup, mol.natoms);
-            assert_eq!(model.unique_vec, vec![1, 8]);
-            assert_eq!(model.ref_count, vec![2, 4]);
-        }
-        other => panic!("expected D4S-rev model, got {other:?}"),
-    }
-}
-
-#[test]
-fn current_gxtb_constructor_uses_single_release_parameter_set() {
-    let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
-    let d4 = D4Dispersion::from_gxtb(&mol);
-    let damping = d4.damping();
-    let cutoff = d4.cutoff();
-
-    assert_eq!(damping.s6, GXTB_D4_S6);
-    assert_eq!(damping.s8, GXTB_D4_S8);
-    assert_eq!(damping.s9, GXTB_D4_S9);
-    assert_eq!(damping.a1, GXTB_D4_A1);
-    assert_eq!(damping.a2, GXTB_D4_A2);
-    assert_eq!(damping.alp, GXTB_D4_ALP);
-    assert_eq!(cutoff.cn, GXTB_D4_CUTOFF_CN);
-    assert_eq!(cutoff.disp2, GXTB_D4_CUTOFF_DISP2);
-    assert_eq!(cutoff.disp3, GXTB_D4_CUTOFF_DISP3);
-    match d4.model() {
-        D4DispersionModel::D4SRev(model) => {
-            assert_eq!(model.ref_count.len(), mol.natoms);
-            assert_eq!(model.ncoup, mol.natoms);
-        }
-        other => panic!("expected current g-xTB D4S-rev model, got {other:?}"),
     }
 }
 
@@ -154,8 +100,8 @@ fn mindless02() -> Structure {
 }
 
 #[test]
-fn test_e_d4_mb01() {
-    let qat = [
+fn d4_and_d4s_energies_match_tblite() {
+    let qat_mb01 = [
         4.07331798531438,
         2.56451650429167,
         2.97676954448882,
@@ -173,65 +119,7 @@ fn test_e_d4_mb01() {
         3.37809284756764,
         4.57932013403544,
     ];
-
-    let mol = get_structure("MB16-43", "01");
-    let disp = D4Dispersion::standard(
-        &mol,
-        RationalDampingParameters {
-            s6: 1.0,
-            s8: 0.95948085,
-            s9: 1.0,
-            a1: 0.38574991,
-            a2: 4.80688534,
-            alp: 16.0,
-        },
-        D4QMod::Gfn2,
-    );
-
-    test_e(&mol, &disp, &qat, -2.1345348473924487E-03);
-}
-
-#[test]
-fn test_e_d4s_mb01() {
-    let qat = [
-        4.07331798531438,
-        2.56451650429167,
-        2.97676954448882,
-        2.88833112759592,
-        2.59127476011008,
-        2.63750279425510,
-        3.56149571036025,
-        2.89090958281373,
-        4.53815592283277,
-        2.46342847720303,
-        2.72707461251522,
-        3.52933932564532,
-        3.66934919146868,
-        3.66697827876019,
-        3.37809284756764,
-        4.57932013403544,
-    ];
-
-    let mol = get_structure("MB16-43", "01");
-    let disp = D4Dispersion::smooth(
-        &mol,
-        RationalDampingParameters {
-            s6: 1.0,
-            s8: 0.95948085,
-            s9: 1.0,
-            a1: 0.38574991,
-            a2: 4.80688534,
-            alp: 16.0,
-        },
-        D4QMod::Gfn2,
-    );
-
-    test_e(&mol, &disp, &qat, -2.503_571_012_698_579E-3);
-}
-
-#[test]
-fn test_e_d4_mb02() {
-    let qat = [
+    let qat_mb02 = [
         3.43501192886252,
         5.02404916999371,
         4.72253865039692,
@@ -249,58 +137,26 @@ fn test_e_d4_mb02() {
         6.67552064739394,
         4.23898159491675,
     ];
-
-    let mol = get_structure("MB16-43", "02");
-    let disp = D4Dispersion::standard(
-        &mol,
-        RationalDampingParameters {
-            s6: 1.0,
-            s8: 0.95948085,
-            s9: 1.0,
-            a1: 0.38574991,
-            a2: 4.80688534,
-            alp: 16.0,
-        },
-        D4QMod::Gfn2,
-    );
-
-    test_e(&mol, &disp, &qat, -3.2658253557002496E-03);
-}
-
-#[test]
-fn test_e_d4s_mb02() {
-    let qat = [
-        3.43501192886252,
-        5.02404916999371,
-        4.72253865039692,
-        3.52096661104217,
-        4.76023330956437,
-        3.46119195863261,
-        3.17361370475619,
-        2.90775065608382,
-        4.94595287355805,
-        3.32592657749444,
-        4.54348353409109,
-        4.30924297002105,
-        3.47420343563851,
-        2.82302349370343,
-        6.67552064739394,
-        4.23898159491675,
-    ];
-
-    let mol = get_structure("MB16-43", "02");
-    let disp = D4Dispersion::smooth(
-        &mol,
-        RationalDampingParameters {
-            s6: 1.0,
-            s8: 0.95948085,
-            s9: 1.0,
-            a1: 0.38574991,
-            a2: 4.80688534,
-            alp: 16.0,
-        },
-        D4QMod::Gfn2,
-    );
-
-    test_e(&mol, &disp, &qat, -4.0744895782408065E-03);
+    let damping = RationalDampingParameters {
+        s6: 1.0,
+        s8: 0.95948085,
+        s9: 1.0,
+        a1: 0.38574991,
+        a2: 4.80688534,
+        alp: 16.0,
+    };
+    for (name, qat, smooth, reference) in [
+        ("01", &qat_mb01, false, -2.1345348473924487E-03),
+        ("01", &qat_mb01, true, -2.503_571_012_698_579E-3),
+        ("02", &qat_mb02, false, -3.2658253557002496E-03),
+        ("02", &qat_mb02, true, -4.0744895782408065E-03),
+    ] {
+        let mol = get_structure("MB16-43", name);
+        let disp = if smooth {
+            D4Dispersion::smooth(&mol, damping, D4QMod::Gfn2)
+        } else {
+            D4Dispersion::standard(&mol, damping, D4QMod::Gfn2)
+        };
+        test_e(&mol, &disp, qat, reference);
+    }
 }

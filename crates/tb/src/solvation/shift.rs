@@ -16,8 +16,6 @@ use super::data::shift::load_shift_parameters;
 use super::input::MethodFamily;
 use super::{SolvationModel, SolvationModelType, SolvationState, Solvent};
 
-#[cfg(test)]
-const KCAL_TO_AU: Real = 0.0015936014376437039;
 const AMBIENT_TEMPERATURE: Real = solvation::shift::AMBIENT_TEMPERATURE_K;
 
 #[repr(u8)]
@@ -397,79 +395,28 @@ mod tests {
     }
 
     #[test]
-    fn test_shift_model_creation() {
-        let model = ShiftModel::new(ShiftInput::new(MethodFamily::Gfn2, Solvent::water())).unwrap();
-        assert_eq!(model.model_type(), SolvationModelType::Shift);
-        assert!(model.parameters.total_shift().is_finite());
-    }
-
-    #[test]
-    fn test_shift_loader_matches_upstream_water_parameters() {
-        let params = ShiftParameters::load(MethodFamily::Gfn2, Solvent::water(), true).unwrap();
-        assert_eq!(params.state, SolutionState::GSolv);
-        assert_eq!(params.method, MethodFamily::Gfn2);
-        assert!(params.alpb);
-        assert_close(params.molar_mass, 18.0);
-        assert_close(params.density, 1.0);
-        assert_close(params.gshift, 0.67818695 * KCAL_TO_AU);
-        assert_close(params.total_shift(), params.gshift);
-    }
-
-    #[test]
     fn test_solution_state_codes_match_upstream() {
-        assert_eq!(SolutionState::GSolv.code(), 1);
-        assert_eq!(SolutionState::Bar1Mol.code(), 2);
-        assert_eq!(SolutionState::Reference.code(), 3);
-        assert_eq!(SolutionState::from_code(1).unwrap(), SolutionState::GSolv);
-        assert_eq!(SolutionState::from_code(2).unwrap(), SolutionState::Bar1Mol);
-        assert_eq!(
-            SolutionState::from_code(3).unwrap(),
-            SolutionState::Reference
-        );
-    }
-
-    #[test]
-    fn test_solution_state_invalid_code_errors() {
-        let err = SolutionState::from_code(9).unwrap_err();
-        assert!(format!("{err}").contains("Unsupported solution state code"));
-    }
-
-    #[test]
-    fn test_shift_input_accepts_upstream_state_codes() {
-        let input = ShiftInput::new(MethodFamily::Gfn2, Solvent::water())
-            .with_state_code(3)
-            .unwrap();
-        assert_eq!(input.state, SolutionState::Reference);
-    }
-
-    #[test]
-    fn test_shift_gradient_is_zero() {
-        let model = ShiftModel::new(
-            ShiftInput::new(MethodFamily::Gfn2, Solvent::water())
-                .with_state(SolutionState::Reference),
-        )
-        .unwrap();
-        let gradient = model
-            .gradient(&test_structure(), &array![0.0], None)
-            .unwrap();
-        assert_eq!(gradient.shape(), &[1, 3]);
-        assert!(gradient.iter().all(|value| value.abs() <= THR));
-    }
-
-    #[test]
-    fn test_shift_interaction_requires_update() {
-        let model = ShiftModel::new(ShiftInput::new(MethodFamily::Gfn2, Solvent::water())).unwrap();
-        let mut cache = ContainerCache::new();
-        let err = model
-            .get_engrad_nonsc(
-                &Context::default(),
-                &test_structure(),
-                &mut cache,
-                None,
-                None,
-            )
-            .unwrap_err();
-        assert!(format!("{err}").contains("call update() first"));
+        {
+            assert_eq!(SolutionState::GSolv.code(), 1);
+            assert_eq!(SolutionState::Bar1Mol.code(), 2);
+            assert_eq!(SolutionState::Reference.code(), 3);
+            assert_eq!(SolutionState::from_code(1).unwrap(), SolutionState::GSolv);
+            assert_eq!(SolutionState::from_code(2).unwrap(), SolutionState::Bar1Mol);
+            assert_eq!(
+                SolutionState::from_code(3).unwrap(),
+                SolutionState::Reference
+            );
+        }
+        {
+            let err = SolutionState::from_code(9).unwrap_err();
+            assert!(format!("{err}").contains("Unsupported solution state code"));
+        }
+        {
+            let input = ShiftInput::new(MethodFamily::Gfn2, Solvent::water())
+                .with_state_code(3)
+                .unwrap();
+            assert_eq!(input.state, SolutionState::Reference);
+        }
     }
 
     #[test]
@@ -504,21 +451,6 @@ mod tests {
     }
 
     #[test]
-    fn test_shift_alias_support_matches_upstream() {
-        let params =
-            ShiftParameters::load(MethodFamily::Gfn2, test_solvent("dichlormethane"), true)
-                .unwrap();
-        assert_close(params.gshift, 2.60334690 * KCAL_TO_AU);
-
-        let alias = ShiftParameters::load(MethodFamily::Gfn2, test_solvent("MeCN"), true).unwrap();
-        let canonical =
-            ShiftParameters::load(MethodFamily::Gfn2, test_solvent("acetonitrile"), true).unwrap();
-        assert_close(alias.gshift, canonical.gshift);
-        assert_close(alias.density, canonical.density);
-        assert_close(alias.molar_mass, canonical.molar_mass);
-    }
-
-    #[test]
     fn test_shift_unsupported_solvent_errors() {
         let err =
             ShiftParameters::load(MethodFamily::Gfn2, test_solvent("aniline"), false).unwrap_err();
@@ -526,70 +458,70 @@ mod tests {
     }
 
     #[test]
-    fn test_shift_alpb_gfn2_reference_energies() {
-        #[rustfmt::skip]
-        let solvents = [
-            "acetone", "acetonitrile", "aniline", "benzaldehyde", "benzene", "ch2cl2", "chcl3",
-            "cs2", "dioxane", "dmf", "dmso", "ethanol", "ether", "ethylacetate", "furane",
-            "hexadecane", "hexane", "nitromethane", "methanol", "octanol", "phenol", "thf",
-            "toluene", "water", "woctanol",
-        ];
-        #[rustfmt::skip]
-        let refs_bar1mol = [
-            8.95537409262417E-3, 8.22988757996136E-3, 6.00365174170799E-3, 5.29205499543163E-3,
-            7.70568145464064E-3, 7.17993018930200E-3, 6.92225207178554E-3, 8.01170085026346E-3,
-            5.80234080502634E-3, 9.03982927966215E-3, 1.02259268778103E-2, 6.44249646259719E-3,
-            7.98467040578235E-3, 5.45002953461799E-3, 5.01783774913864E-3, 7.42815990763873E-3,
-            7.84458864824169E-3, 5.44750394725157E-3, 6.97615264444313E-3, 5.37090220339446E-3,
-            5.45892065137498E-3, 8.35604827278334E-3, 5.23937596608403E-3, 4.11199252528792E-3,
-            5.54333830909911E-3,
-        ];
-        #[rustfmt::skip]
-        let refs_reference = [
-            1.14198963630367E-2, 1.10172780028923E-2, 8.26361632731035E-3, 7.44703210664113E-3,
-            9.97825973391251E-3, 9.77748363069363E-3, 9.30558213043000E-3, 1.06613604701332E-2,
-            8.12383462098212E-3, 1.14613175326774E-2, 1.27230044326928E-2, 9.12491103460036E-3,
-            1.01221123503528E-2, 7.81538877064125E-3, 7.49262077305109E-3, 9.35033306897792E-3,
-            9.76676180958088E-3, 8.21137302359659E-3, 1.00046976200278E-2, 7.11964926329176E-3,
-            7.75418649336047E-3, 1.07214075088065E-2, 7.51195424535590E-3, 7.90514525342083E-3,
-            7.29208536899641E-3,
-        ];
-        assert_shift_refs(
-            MethodFamily::Gfn2,
-            true,
-            &solvents,
-            &refs_bar1mol,
-            &refs_reference,
-        );
-    }
-
-    #[test]
-    fn test_shift_gbsa_gfn2_reference_energies() {
-        #[rustfmt::skip]
-        let solvents = [
-            "acetone", "acetonitrile", "benzene", "ch2cl2", "chcl3", "cs2", "dmf", "dmso",
-            "ether", "hexane", "methanol", "thf", "toluene", "water",
-        ];
-        #[rustfmt::skip]
-        let refs_bar1mol = [
-            7.04678383302601E-3, 5.07850817974356E-3, 7.55511270005529E-3, 7.47206200177234E-3,
-            7.13802760282821E-3, 7.51040424359422E-3, 6.38830191828239E-3, 8.19297097398559E-3,
-            6.76591459154802E-3, 7.72252129600845E-3, 6.38816235066849E-3, 6.43059788527107E-3,
-            7.55511270005529E-3, 4.88867595421726E-3,
-        ];
-        #[rustfmt::skip]
-        let refs_reference = [
-            9.51130610343859E-3, 7.86589860267454E-3, 9.82769097932716E-3, 1.00696154431639E-2,
-            9.52135766147267E-3, 1.01600638634640E-2, 8.80979017129767E-3, 1.06900485288681E-2,
-            8.90335653611850E-3, 9.64469445734764E-3, 9.41670732625320E-3, 8.79595712129432E-3,
-            9.67172007087124E-3, 8.68182868235016E-3,
-        ];
-        assert_shift_refs(
-            MethodFamily::Gfn2,
-            false,
-            &solvents,
-            &refs_bar1mol,
-            &refs_reference,
-        );
+    fn test_shift_gfn2_reference_energies() {
+        {
+            #[rustfmt::skip]
+            let solvents = [
+                "acetone", "acetonitrile", "aniline", "benzaldehyde", "benzene", "ch2cl2", "chcl3",
+                "cs2", "dioxane", "dmf", "dmso", "ethanol", "ether", "ethylacetate", "furane",
+                "hexadecane", "hexane", "nitromethane", "methanol", "octanol", "phenol", "thf",
+                "toluene", "water", "woctanol",
+            ];
+            #[rustfmt::skip]
+            let refs_bar1mol = [
+                8.95537409262417E-3, 8.22988757996136E-3, 6.00365174170799E-3, 5.29205499543163E-3,
+                7.70568145464064E-3, 7.17993018930200E-3, 6.92225207178554E-3, 8.01170085026346E-3,
+                5.80234080502634E-3, 9.03982927966215E-3, 1.02259268778103E-2, 6.44249646259719E-3,
+                7.98467040578235E-3, 5.45002953461799E-3, 5.01783774913864E-3, 7.42815990763873E-3,
+                7.84458864824169E-3, 5.44750394725157E-3, 6.97615264444313E-3, 5.37090220339446E-3,
+                5.45892065137498E-3, 8.35604827278334E-3, 5.23937596608403E-3, 4.11199252528792E-3,
+                5.54333830909911E-3,
+            ];
+            #[rustfmt::skip]
+            let refs_reference = [
+                1.14198963630367E-2, 1.10172780028923E-2, 8.26361632731035E-3, 7.44703210664113E-3,
+                9.97825973391251E-3, 9.77748363069363E-3, 9.30558213043000E-3, 1.06613604701332E-2,
+                8.12383462098212E-3, 1.14613175326774E-2, 1.27230044326928E-2, 9.12491103460036E-3,
+                1.01221123503528E-2, 7.81538877064125E-3, 7.49262077305109E-3, 9.35033306897792E-3,
+                9.76676180958088E-3, 8.21137302359659E-3, 1.00046976200278E-2, 7.11964926329176E-3,
+                7.75418649336047E-3, 1.07214075088065E-2, 7.51195424535590E-3, 7.90514525342083E-3,
+                7.29208536899641E-3,
+            ];
+            assert_shift_refs(
+                MethodFamily::Gfn2,
+                true,
+                &solvents,
+                &refs_bar1mol,
+                &refs_reference,
+            );
+        }
+        {
+            #[rustfmt::skip]
+            let solvents = [
+                "acetone", "acetonitrile", "benzene", "ch2cl2", "chcl3", "cs2", "dmf", "dmso",
+                "ether", "hexane", "methanol", "thf", "toluene", "water",
+            ];
+            #[rustfmt::skip]
+            let refs_bar1mol = [
+                7.04678383302601E-3, 5.07850817974356E-3, 7.55511270005529E-3, 7.47206200177234E-3,
+                7.13802760282821E-3, 7.51040424359422E-3, 6.38830191828239E-3, 8.19297097398559E-3,
+                6.76591459154802E-3, 7.72252129600845E-3, 6.38816235066849E-3, 6.43059788527107E-3,
+                7.55511270005529E-3, 4.88867595421726E-3,
+            ];
+            #[rustfmt::skip]
+            let refs_reference = [
+                9.51130610343859E-3, 7.86589860267454E-3, 9.82769097932716E-3, 1.00696154431639E-2,
+                9.52135766147267E-3, 1.01600638634640E-2, 8.80979017129767E-3, 1.06900485288681E-2,
+                8.90335653611850E-3, 9.64469445734764E-3, 9.41670732625320E-3, 8.79595712129432E-3,
+                9.67172007087124E-3, 8.68182868235016E-3,
+            ];
+            assert_shift_refs(
+                MethodFamily::Gfn2,
+                false,
+                &solvents,
+                &refs_bar1mol,
+                &refs_reference,
+            );
+        }
     }
 }

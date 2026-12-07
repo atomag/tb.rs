@@ -546,85 +546,106 @@ mod tests {
         }
     }
 
+    type Writer = fn(&mut Vec<u8>, &Structure, CoordinateUnit) -> Result<()>;
+    type Reader = fn(Cursor<Vec<u8>>, CoordinateUnit) -> Result<Structure>;
+
     #[test]
-    fn write_and_read_xyz() {
+    fn writers_round_trip_through_readers() {
+        let molecular: [(&str, Writer, Reader, f64); 5] = [
+            (
+                "xyz",
+                |w, s, u| write_xyz(w, s, u),
+                |r, u| read::read_xyz(r, u),
+                1e-9,
+            ),
+            (
+                "turbomole",
+                |w, s, u| write_turbomole(w, s, u),
+                |r, u| read::read_turbomole(r, u),
+                1e-9,
+            ),
+            (
+                "gaussian",
+                |w, s, u| write_gaussian(w, s, u),
+                |r, u| read::read_gaussian(r, u),
+                1e-6,
+            ),
+            (
+                "pdb",
+                |w, s, u| write_pdb(w, s, u),
+                |r, u| read::read_pdb(r, u),
+                1e-6,
+            ),
+            (
+                "sdf",
+                |w, s, u| write_sdf(w, s, u),
+                |r, u| read::read_sdf(r, u),
+                1e-9,
+            ),
+        ];
         let structure = bohr_structure();
+        for (name, write, read, tol) in molecular {
+            let mut buffer = Vec::new();
+            write(&mut buffer, &structure, CoordinateUnit::Angstrom).unwrap();
+            let parsed = read(Cursor::new(buffer), CoordinateUnit::Angstrom)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_atoms_match(&structure, &parsed, tol);
+        }
 
-        let mut buffer = Vec::new();
-        write_xyz(&mut buffer, &structure, CoordinateUnit::Angstrom).unwrap();
-        let parsed = read::read_xyz(Cursor::new(buffer), CoordinateUnit::Angstrom).unwrap();
-
-        assert_atoms_match(&structure, &parsed, 1e-9);
+        // POSCAR carries a skewed lattice in both unit systems.
+        let skewed = Matrix3::new(4.0, 2.0, 0.0, 0.0, 3.464_101_615_1, 0.0, 0.0, 0.0, 6.0);
+        for unit in [CoordinateUnit::Angstrom, CoordinateUnit::Bohr] {
+            let lattice = Lattice {
+                vectors: skewed,
+                reciprocal: Matrix3::identity(),
+                volume: skewed.determinant().abs(),
+            };
+            let structure = bohr_structure().with_lattice(lattice, PeriodicBoundary::Bulk);
+            let mut buffer = Vec::new();
+            write_poscar(&mut buffer, &structure, unit).unwrap();
+            let parsed = read::read_poscar(Cursor::new(buffer), unit).unwrap();
+            assert_eq!(parsed.periodic, PeriodicBoundary::Bulk);
+            assert_atoms_match(&structure, &parsed, 1e-9);
+            let parsed_lattice = parsed.lattice.as_ref().unwrap();
+            assert!((parsed_lattice.vectors - skewed).amax() < 1e-9);
+        }
     }
 
     #[test]
-    fn write_and_read_turbomole() {
-        let structure = bohr_structure();
-        let mut buffer = Vec::new();
-        write_turbomole(&mut buffer, &structure, CoordinateUnit::Angstrom).unwrap();
-        let parsed = read::read_turbomole(Cursor::new(buffer), CoordinateUnit::Angstrom).unwrap();
-        assert_atoms_match(&structure, &parsed, 1e-9);
-    }
-
-    #[test]
-    fn write_and_read_poscar() {
-        let mut structure = bohr_structure();
-        let lattice = Matrix3::new(
-            1.889_726_124_620_440_4,
-            0.0,
-            0.0,
-            0.0,
-            1.889_726_124_620_440_4,
-            0.0,
-            0.0,
-            0.0,
-            1.889_726_124_620_440_4,
+    fn structure_files_dispatch_on_extension() {
+        assert_eq!(
+            FileType::from_path(Path::new("test.xyz")).unwrap(),
+            FileType::Xyz
         );
-        let lattice = Lattice {
-            vectors: lattice,
-            reciprocal: Matrix3::identity(),
-            volume: lattice.determinant().abs(),
-        };
-        structure = structure.with_lattice(lattice, PeriodicBoundary::Bulk);
-
-        let mut buffer = Vec::new();
-        write_poscar(&mut buffer, &structure, CoordinateUnit::Angstrom).unwrap();
-        let parsed = read::read_poscar(Cursor::new(buffer), CoordinateUnit::Angstrom).unwrap();
-
-        assert_eq!(parsed.periodic, PeriodicBoundary::Bulk);
-        assert_atoms_match(&structure, &parsed, 1e-9);
-    }
-
-    #[test]
-    fn write_and_read_poscar_nonorthogonal_lattice() {
-        let mut structure = bohr_structure();
-        let lattice = Matrix3::new(4.0, 2.0, 0.0, 0.0, 3.464_101_615_1, 0.0, 0.0, 0.0, 6.0);
-        let lattice = Lattice {
-            vectors: lattice,
-            reciprocal: Matrix3::identity(),
-            volume: lattice.determinant().abs(),
-        };
-        structure = structure.with_lattice(lattice, PeriodicBoundary::Bulk);
-
-        let mut buffer = Vec::new();
-        write_poscar(&mut buffer, &structure, CoordinateUnit::Bohr).unwrap();
-        let parsed = read::read_poscar(Cursor::new(buffer), CoordinateUnit::Bohr).unwrap();
-
-        assert_eq!(parsed.periodic, PeriodicBoundary::Bulk);
-        assert_atoms_match(&structure, &parsed, 1e-9);
-        let parsed_lattice = parsed.lattice.as_ref().unwrap();
-        assert!(
-            (parsed_lattice.vectors - structure.lattice.as_ref().unwrap().vectors).amax() < 1e-9
+        assert_eq!(
+            FileType::from_path(Path::new("protein.pdb")).unwrap(),
+            FileType::Pdb
         );
-    }
+        assert_eq!(
+            FileType::from_path(Path::new("molecule.qchem")).unwrap(),
+            FileType::Qchem
+        );
 
-    #[test]
-    fn write_and_read_gaussian() {
         let structure = bohr_structure();
-        let mut buffer = Vec::new();
-        write_gaussian(&mut buffer, &structure, CoordinateUnit::Angstrom).unwrap();
-        let parsed = read::read_gaussian(Cursor::new(buffer), CoordinateUnit::Angstrom).unwrap();
-        assert_atoms_match(&structure, &parsed, 1e-6);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|t| t.as_nanos())
+            .unwrap_or_default();
+        let xyz_path = test_temp_dir().join(format!("tb-rs-write-{stamp}.xyz"));
+        write_structure(&xyz_path, &structure, None, CoordinateUnit::Angstrom).unwrap();
+        let parsed = read::read_structure(&xyz_path, None, CoordinateUnit::Angstrom).unwrap();
+        assert_atoms_match(&structure, &parsed, 1e-9);
+        let _ = std::fs::remove_file(&xyz_path);
+
+        // Without an extension the writer falls back to XYZ, but the reader
+        // refuses to guess.
+        let bare_path = test_temp_dir().join(format!("tb-rs-write-nameless-{stamp}"));
+        write_structure(&bare_path, &structure, None, CoordinateUnit::Angstrom).unwrap();
+        let contents = std::fs::read_to_string(&bare_path).unwrap();
+        assert!(contents.starts_with("3"));
+        let error = read::read_structure(&bare_path, None, CoordinateUnit::Bohr).unwrap_err();
+        assert!(matches!(error, Error::FileFormat(_)));
+        let _ = std::fs::remove_file(&bare_path);
     }
 
     #[cfg(feature = "qcschema")]
@@ -635,41 +656,5 @@ mod tests {
         write_qcschema(&mut buffer, &structure, CoordinateUnit::Angstrom).unwrap();
         let parsed = read::read_qcschema(Cursor::new(buffer), CoordinateUnit::Angstrom).unwrap();
         assert_atoms_match(&structure, &parsed, 1e-6);
-    }
-
-    #[test]
-    fn write_and_read_pdb() {
-        let structure = bohr_structure();
-        let mut buffer = Vec::new();
-        write_pdb(&mut buffer, &structure, CoordinateUnit::Angstrom).unwrap();
-        let parsed = read::read_pdb(Cursor::new(buffer), CoordinateUnit::Angstrom).unwrap();
-        assert_atoms_match(&structure, &parsed, 1e-6);
-    }
-
-    #[test]
-    fn write_and_read_sdf() {
-        let structure = bohr_structure();
-        let mut buffer = Vec::new();
-        write_sdf(&mut buffer, &structure, CoordinateUnit::Angstrom).unwrap();
-        let parsed = read::read_sdf(Cursor::new(buffer), CoordinateUnit::Angstrom).unwrap();
-        assert_atoms_match(&structure, &parsed, 1e-9);
-    }
-
-    #[test]
-    fn write_structure_auto_fallback() {
-        let structure = bohr_structure();
-        let path = test_temp_dir().join(format!(
-            "tb-rs-write-nameless-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|t| t.as_nanos())
-                .unwrap_or_default()
-        ));
-        let _ = std::fs::remove_file(&path);
-        write_structure(&path, &structure, None, CoordinateUnit::Angstrom).unwrap();
-
-        let contents = std::fs::read_to_string(&path).unwrap();
-        assert!(contents.starts_with("3"));
-        let _ = std::fs::remove_file(&path);
     }
 }

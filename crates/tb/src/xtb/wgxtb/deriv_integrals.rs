@@ -4770,20 +4770,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "caffeine RI timing"]
-    fn ri_gradient_caffeine_timing() {
-        let fx = xyz_fixture("bench_data/caffeine.xyz");
-        let p = pseudo_sym(fx.n, 0.4, 0.05);
-        let kt = vec![(p.clone(), 0.25)];
-        let t0 = std::time::Instant::now();
-        ri_fixed_energy_gradient(&ri_input(&fx, &fx.eri_shells, &p, &kt), true);
-        eprintln!("caffeine n_ao={} natoms={} energy+gradient wall {:?}", fx.n, fx.structure.natoms, t0.elapsed());
-        let t1 = std::time::Instant::now();
-        let e0 = ri_fixed_energy_gradient(&ri_input(&fx, &fx.eri_shells, &p, &kt), false).energy();
-        eprintln!("caffeine energy-only wall {:?} (E={e0:.8})", t1.elapsed());
-    }
-
-    #[test]
     fn one_electron_overlap_matches_enlarged_gaussian_basis() {
         for (name, el, pos) in molecules() {
             let fx = fixture(&el, &pos);

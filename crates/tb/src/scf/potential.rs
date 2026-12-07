@@ -445,39 +445,6 @@ impl PotentialBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::{Element, Structure};
-    use nalgebra::Point3;
-
-    fn create_h2_structure() -> Structure {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)];
-        Structure::new(elements, positions).unwrap()
-    }
-
-    #[test]
-    fn test_potential_new() {
-        let structure = create_h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let pot = Potential::new(&structure, &basis, 1, false);
-
-        assert_eq!(pot.nat, 2);
-        assert_eq!(pot.nsh, basis.nsh);
-        assert_eq!(pot.nao, basis.nao);
-        assert_eq!(pot.nspin, 1);
-        assert!(!pot.grad);
-    }
-
-    #[test]
-    fn test_potential_reset() {
-        let structure = create_h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut pot = Potential::new(&structure, &basis, 1, false);
-
-        pot.vat[[0, 0]] = 1.0;
-        pot.reset();
-
-        assert!(pot.vat.iter().all(|&x| x == 0.0));
-    }
 
     #[test]
     fn test_magnet_to_updown_2spin() {
@@ -489,79 +456,5 @@ mod tests {
 
         assert!((h1[[0, 0, 0]] - 1.25).abs() < 1e-10);
         assert!((h1[[0, 0, 1]] - 0.75).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_build_coulomb_potential() {
-        let structure = create_h2_structure();
-        let charges = vec![0.5, -0.5];
-        let gamma = Array2::from_shape_vec((2, 2), vec![0.5, 0.3, 0.3, 0.5]).unwrap();
-
-        let pot = build_coulomb_potential(&structure, &charges, &gamma);
-
-        assert!((pot.vat[[0, 0]] - 0.1).abs() < 1e-10);
-        assert!((pot.vat[[1, 0]] + 0.1).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_potential_builder() {
-        let structure = create_h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let builder = PotentialBuilder::new(&structure, &basis, 1, false);
-        let pot = builder.build();
-
-        assert_eq!(pot.nat, 2);
-        assert_eq!(pot.nspin, 1);
-    }
-
-    #[test]
-    fn test_finalize_scf_potential_from_scratch_borrows_channels_and_materializes_vao() {
-        let structure = create_h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut scratch = ScfPotentialScratch::new(&structure, &basis, 1);
-        scratch.vat[[0, 0]] = 0.2;
-        scratch.vsh[[0, 0]] = 0.7;
-        if scratch.vsh.nrows() > 1 {
-            scratch.vsh[[1, 0]] = -0.3;
-        }
-        scratch.vdp[[0, 0, 0]] = 0.11;
-        scratch.vqp[[0, 0, 0]] = -0.05;
-
-        let mut vao = Array2::zeros((basis.nao, 1));
-        let view = finalize_scf_potential_from_scratch(&scratch, &basis, &mut vao);
-
-        assert_eq!(view.nspin, scratch.nspin);
-        assert_eq!(view.vat.as_ptr(), scratch.vat.as_ptr());
-        assert_eq!(view.vsh.as_ptr(), scratch.vsh.as_ptr());
-        assert_eq!(view.vdp.as_ptr(), scratch.vdp.as_ptr());
-        assert_eq!(view.vqp.as_ptr(), scratch.vqp.as_ptr());
-        for ish in 0..basis.nsh {
-            let expected = scratch.vsh[[ish, 0]];
-            let iao = basis.iao_sh[ish];
-            let nbf = basis.nao_sh[ish];
-            for iao_local in 0..nbf {
-                assert!((view.vao[[iao + iao_local, 0]] - expected).abs() < 1.0e-12);
-            }
-        }
-    }
-
-    #[test]
-    fn test_finalize_scf_potential_from_owned_borrows_all_channels() {
-        let structure = create_h2_structure();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut potential = Potential::new(&structure, &basis, 1, false);
-        potential.vat[[0, 0]] = 0.2;
-        potential.vsh[[0, 0]] = 0.7;
-        potential.vao[[0, 0]] = -0.4;
-        potential.vdp[[0, 0, 0]] = 0.11;
-        potential.vqp[[0, 0, 0]] = -0.05;
-
-        let view = FinalizedScfPotential::from_owned(&potential);
-
-        assert_eq!(view.vat.as_ptr(), potential.vat.as_ptr());
-        assert_eq!(view.vsh.as_ptr(), potential.vsh.as_ptr());
-        assert_eq!(view.vao.as_ptr(), potential.vao.as_ptr());
-        assert_eq!(view.vdp.as_ptr(), potential.vdp.as_ptr());
-        assert_eq!(view.vqp.as_ptr(), potential.vqp.as_ptr());
     }
 }

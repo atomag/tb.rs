@@ -30,7 +30,6 @@ fn energy(s: &Structure, q: &Array1<f64>, radius: f64, widths: [f64; 2]) -> f64 
         .unwrap()
         .total_energy
 }
-#[test]
 fn historical_hard_pair_cutoff_has_a_nonzero_jump() {
     let q = Array1::from_vec(vec![0.2, -0.1]);
     let inside = energy(&pair(50.0 - 1e-5), &q, 50.0, [0.0, 0.0]);
@@ -38,7 +37,6 @@ fn historical_hard_pair_cutoff_has_a_nonzero_jump() {
     assert!(inside.abs() > 1e-10);
     assert_eq!(outside, 0.0);
 }
-#[test]
 fn explicit_revd4_pair_switch_at_midpoint_and_cutoff() {
     let q = Array1::from_vec(vec![0.2, -0.1]);
     for distance in [45.0, 47.5, 49.999, 50.0, 50.001] {
@@ -57,7 +55,6 @@ fn explicit_revd4_pair_switch_at_midpoint_and_cutoff() {
     assert!(energy(&pair(50.0 - 1e-5), &q, 50.0, [5.0, 0.0]).abs() < 1e-22);
     assert_eq!(energy(&pair(50.0 + 1e-5), &q, 50.0, [5.0, 0.0]), 0.0);
 }
-#[test]
 fn explicit_revd4_pair_and_atm_switch_preserve_all_derivative_owners() {
     let s = Structure::new(
         vec![Element::Carbon; 3],
@@ -162,7 +159,6 @@ fn native_gxtb_explicit_cutoff_survives_geometry_replacement() {
         .with_dispersion_cutoff(cutoff, [1.0, 0.0])
         .is_err());
 }
-#[test]
 fn explicit_revd4_self_image_switch_keeps_cell_virial() {
     let s = Structure::new(vec![Element::Carbon], vec![Point3::origin()])
         .unwrap()
@@ -180,4 +176,12 @@ fn explicit_revd4_self_image_switch_keeps_cell_virial() {
         d.two_body_pair_sigma[[0, 0]] + d.two_body_cn_sigma[[0, 0]] + d.atm_sigma[[0, 0]];
     assert!(analytic.abs() > 1e-5);
     assert!(d.two_body_pair_gradient.iter().all(|x| x.abs() < 1e-14));
+}
+
+#[test]
+fn explicit_revd4_switch_controls_pair_atm_and_self_image_terms() {
+    historical_hard_pair_cutoff_has_a_nonzero_jump();
+    explicit_revd4_pair_switch_at_midpoint_and_cutoff();
+    explicit_revd4_pair_and_atm_switch_preserve_all_derivative_owners();
+    explicit_revd4_self_image_switch_keeps_cell_virial();
 }

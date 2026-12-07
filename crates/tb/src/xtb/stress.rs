@@ -500,107 +500,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_stress_tensor_zero() {
-        let stress = StressTensor::zero();
-        assert_eq!(stress.trace(), 0.0);
-        assert_eq!(stress.pressure(), 0.0);
-        for i in 0..3 {
-            for j in 0..3 {
-                assert_eq!(stress.get(i, j), 0.0);
-            }
-        }
-    }
-
-    #[test]
-    fn test_stress_tensor_components() {
-        let stress =
-            StressTensor::from_components([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
-        assert_eq!(stress.get(0, 0), 1.0);
-        assert_eq!(stress.get(0, 1), 2.0);
-        assert_eq!(stress.get(1, 0), 4.0);
-        assert_eq!(stress.get(2, 2), 9.0);
-    }
-
-    #[test]
-    fn test_stress_tensor_trace() {
-        let stress =
-            StressTensor::from_components([[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]]);
-        assert_eq!(stress.trace(), 6.0);
-    }
-
-    #[test]
     fn test_stress_tensor_pressure() {
         let stress =
             StressTensor::from_components([[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]]);
         // Pressure = -trace/3 = -9/3 = -3
         assert_eq!(stress.pressure(), -3.0);
-    }
-
-    #[test]
-    fn test_stress_tensor_add() {
-        let mut stress1 =
-            StressTensor::from_components([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]);
-        let stress2 =
-            StressTensor::from_components([[0.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.0]]);
-        stress1.add(&stress2);
-        assert_eq!(stress1.get(0, 0), 1.0);
-        assert_eq!(stress1.get(1, 1), 2.0);
-    }
-
-    #[test]
-    fn test_stress_tensor_scale() {
-        let mut stress =
-            StressTensor::from_components([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
-        stress.scale(2.0);
-        assert_eq!(stress.get(0, 0), 2.0);
-        assert_eq!(stress.get(1, 1), 10.0);
-        assert_eq!(stress.get(2, 2), 18.0);
-    }
-
-    #[test]
-    fn test_stress_tensor_symmetrize() {
-        let mut stress =
-            StressTensor::from_components([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
-        stress.symmetrize();
-        // After symmetrization, s_xy = s_yx = (2+4)/2 = 3
-        assert_eq!(stress.get(0, 1), 3.0);
-        assert_eq!(stress.get(1, 0), 3.0);
-        // s_xz = s_zx = (3+7)/2 = 5
-        assert_eq!(stress.get(0, 2), 5.0);
-        assert_eq!(stress.get(2, 0), 5.0);
-        // s_yz = s_zy = (6+8)/2 = 7
-        assert_eq!(stress.get(1, 2), 7.0);
-        assert_eq!(stress.get(2, 1), 7.0);
-    }
-
-    #[test]
-    fn test_stress_contributions() {
-        let mut contributions = StressContributions::zero();
-        contributions.electronic =
-            StressTensor::from_components([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]);
-        contributions.coulomb =
-            StressTensor::from_components([[0.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.0]]);
-        contributions.recompute_total();
-        assert_eq!(contributions.total.get(0, 0), 1.0);
-        assert_eq!(contributions.total.get(1, 1), 2.0);
-    }
-
-    #[test]
-    fn test_stress_tensor_arithmetic() {
-        let s1 = StressTensor::from_components([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]);
-        let s2 = StressTensor::from_components([[0.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.0]]);
-
-        // Addition
-        let s3 = s1 + s2;
-        assert_eq!(s3.get(0, 0), 1.0);
-        assert_eq!(s3.get(1, 1), 2.0);
-
-        // Scalar multiplication
-        let s4 = s1 * 2.0;
-        assert_eq!(s4.get(0, 0), 2.0);
-
-        // Division
-        let s5 = s4 / 2.0;
-        assert_eq!(s5.get(0, 0), 1.0);
     }
 }

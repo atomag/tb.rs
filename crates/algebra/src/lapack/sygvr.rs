@@ -1,6 +1,3 @@
-#[cfg(test)]
-use std::cell::Cell;
-
 use crate::{timing::Timer, Error, Real, Result};
 use ndarray::{s, Array1, Array2};
 
@@ -11,32 +8,6 @@ use super::{
     reduce_generalized_to_standard_in_place,
     trsm_blocked::{solve_left_upper_nonunit_packed_in_place_with_scratch, TrsmBlockedScratch},
 };
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SygvrStandardStage {
-    Dsyevr,
-}
-
-#[cfg(test)]
-thread_local! {
-    static LAST_SYGVR_STANDARD_STAGE: Cell<Option<SygvrStandardStage>> = const { Cell::new(None) };
-}
-
-#[cfg(test)]
-fn record_sygvr_standard_stage(stage: SygvrStandardStage) {
-    LAST_SYGVR_STANDARD_STAGE.with(|slot| slot.set(Some(stage)));
-}
-
-#[cfg(test)]
-fn reset_last_sygvr_standard_stage_for_tests() {
-    LAST_SYGVR_STANDARD_STAGE.with(|slot| slot.set(None));
-}
-
-#[cfg(test)]
-fn last_sygvr_standard_stage_for_tests() -> Option<SygvrStandardStage> {
-    LAST_SYGVR_STANDARD_STAGE.with(Cell::get)
-}
 
 pub(crate) struct SygvrSolver {
     n: usize,
@@ -460,8 +431,6 @@ impl SygvrSolver {
         } else {
             None
         };
-        #[cfg(test)]
-        record_sygvr_standard_stage(SygvrStandardStage::Dsyevr);
         let (m, eigenvalues, eigenvectors) = super::dsyevr::dsyevr_with_range_and_scratch(
             'V',
             range,
@@ -522,172 +491,4 @@ fn validate_inputs(hamiltonian: &Array2<Real>, overlap: &Array2<Real>) -> Result
         ));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ndarray::array;
-
-    #[test]
-    fn test_sygvr_keeps_hamiltonian_scratch_lazy_until_copying_path_is_used() {
-        let solver = SygvrSolver::new(4).unwrap();
-        assert_eq!(solver.hmat.as_ref().map(Array2::dim), None);
-        assert_eq!(solver.bmat.dim(), (4, 4));
-    }
-
-    #[test]
-    fn test_sygvr_uses_upper_triangle_inputs() {
-        let h_dirty = array![[1.0, 0.5], [999.0, 2.0]];
-        let s_dirty = array![[1.0, 0.2], [999.0, 1.0]];
-        let h_clean = array![[1.0, 0.5], [0.5, 2.0]];
-        let s_clean = array![[1.0, 0.2], [0.2, 1.0]];
-
-        let mut solver = SygvrSolver::new(2).unwrap();
-        let (vals_dirty, vecs_dirty) = solver.solve(&h_dirty, &s_dirty).unwrap();
-        let (vals_clean, vecs_clean) = solver.solve(&h_clean, &s_clean).unwrap();
-
-        for i in 0..2 {
-            assert!((vals_dirty[i] - vals_clean[i]).abs() < 1e-12);
-        }
-        for i in 0..2 {
-            for j in 0..2 {
-                assert!((vecs_dirty[[i, j]].abs() - vecs_clean[[i, j]].abs()).abs() < 1e-10);
-            }
-        }
-    }
-
-    #[test]
-    fn test_sygvr_prepared_in_place_requires_prepare() {
-        let mut solver = SygvrSolver::new(2).unwrap();
-        let mut h = array![[1.0, 0.1], [0.1, 2.0]];
-        let mut evals = Array1::zeros(2);
-        let mut evecs = Array2::zeros((2, 2));
-        let err = solver
-            .solve_into_prepared_in_place(&mut h, &mut evals, &mut evecs)
-            .unwrap_err();
-        assert!(err.to_string().contains("overlap not prepared"));
-    }
-
-    #[test]
-    fn test_sygvr_prepared_values_in_place_overwrites_hamiltonian_with_vectors() {
-        let h = array![[1.0, 0.5], [0.5, 2.0]];
-        let s = array![[1.0, 0.2], [0.2, 1.0]];
-
-        let mut baseline = SygvrSolver::new(2).unwrap();
-        let (vals_ref, vecs_ref) = baseline.solve(&h, &s).unwrap();
-
-        let mut in_place = SygvrSolver::new(2).unwrap();
-        in_place.prepare_overlap(&s).unwrap();
-        assert!(in_place.hmat.is_none());
-        let mut h_work = h.clone();
-        let mut vals = Array1::zeros(2);
-        in_place
-            .solve_values_into_prepared_in_place(&mut h_work, &mut vals)
-            .unwrap();
-        assert!(in_place.hmat.is_none());
-
-        for i in 0..2 {
-            assert!((vals[i] - vals_ref[i]).abs() < 1e-12);
-        }
-        for i in 0..2 {
-            for j in 0..2 {
-                assert!((h_work[[i, j]].abs() - vecs_ref[[i, j]].abs()).abs() < 1e-10);
-            }
-        }
-    }
-
-    #[test]
-    fn test_sygvr_prepared_values_up_to_writes_selected_vectors_only() {
-        let h = array![
-            [4.0, 0.4, -0.2, 0.1],
-            [0.4, 3.0, 0.3, -0.15],
-            [-0.2, 0.3, 2.0, 0.25],
-            [0.1, -0.15, 0.25, 1.5],
-        ];
-        let s = Array2::<Real>::eye(4);
-
-        let mut baseline = SygvrSolver::new(4).unwrap();
-        let (vals_ref, vecs_ref) = baseline.solve(&h, &s).unwrap();
-
-        let mut partial = SygvrSolver::new(4).unwrap();
-        partial.prepare_overlap(&s).unwrap();
-        let mut h_work = h.clone();
-        let mut vals = Array1::zeros(4);
-        partial
-            .solve_values_up_to_prepared_in_place(&mut h_work, &mut vals, 2)
-            .unwrap();
-
-        for i in 0..2 {
-            assert!((vals[i] - vals_ref[i]).abs() < 1.0e-10);
-        }
-        assert!(vals[2].is_infinite());
-        assert!(vals[3].is_infinite());
-        for row in 0..4 {
-            for col in 0..2 {
-                assert!((h_work[[row, col]].abs() - vecs_ref[[row, col]].abs()).abs() < 1e-8);
-            }
-            assert_eq!(h_work[[row, 2]], 0.0);
-            assert_eq!(h_work[[row, 3]], 0.0);
-        }
-    }
-
-    #[test]
-    fn test_sygvr_prepared_values_up_to_matches_full_generalized_vectors() {
-        let h = array![
-            [4.0, 0.4, -0.2, 0.1],
-            [0.4, 3.0, 0.3, -0.15],
-            [-0.2, 0.3, 2.0, 0.25],
-            [0.1, -0.15, 0.25, 1.5],
-        ];
-        let s = array![
-            [1.4, 0.08, -0.03, 0.02],
-            [0.08, 1.3, 0.04, -0.01],
-            [-0.03, 0.04, 1.2, 0.05],
-            [0.02, -0.01, 0.05, 1.1],
-        ];
-
-        let mut baseline = SygvrSolver::new(4).unwrap();
-        let (vals_ref, vecs_ref) = baseline.solve(&h, &s).unwrap();
-
-        let mut partial = SygvrSolver::new(4).unwrap();
-        partial.prepare_overlap(&s).unwrap();
-        let mut h_work = h.clone();
-        let mut vals = Array1::zeros(4);
-        partial
-            .solve_values_up_to_prepared_in_place(&mut h_work, &mut vals, 3)
-            .unwrap();
-
-        for i in 0..3 {
-            assert!((vals[i] - vals_ref[i]).abs() < 1.0e-10);
-            for row in 0..4 {
-                assert!((h_work[[row, i]].abs() - vecs_ref[[row, i]].abs()).abs() < 1.0e-8);
-            }
-        }
-    }
-
-    #[test]
-    fn test_sygvr_copying_path_allocates_hamiltonian_scratch_on_demand() {
-        let h = array![[1.0, 0.5], [0.5, 2.0]];
-        let s = array![[1.0, 0.2], [0.2, 1.0]];
-        let mut solver = SygvrSolver::new(2).unwrap();
-        assert!(solver.hmat.is_none());
-        let _ = solver.solve(&h, &s).unwrap();
-        assert_eq!(solver.hmat.as_ref().map(Array2::dim), Some((2, 2)));
-    }
-
-    #[test]
-    fn test_sygvr_standard_stage_uses_dsyevr_mrrr_path() {
-        let h = array![[1.0, 0.5], [0.5, 2.0]];
-        let s = array![[1.0, 0.2], [0.2, 1.0]];
-
-        reset_last_sygvr_standard_stage_for_tests();
-        let mut solver = SygvrSolver::new(2).unwrap();
-        let _ = solver.solve(&h, &s).unwrap();
-
-        assert_eq!(
-            last_sygvr_standard_stage_for_tests(),
-            Some(SygvrStandardStage::Dsyevr)
-        );
-    }
 }

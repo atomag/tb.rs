@@ -46,8 +46,6 @@ use crate::electronic::integrals::{
     AoShellBlockSpan, HamiltonianIntegrals, MultipoleFockRef, ShellColumnIndex,
     SparseMultipoleBlock,
 };
-#[cfg(test)]
-use crate::electronic::integrals::{MullikenProjectionCache, SparseIntegralKernelCache};
 
 include!("h0/integrals.rs");
 

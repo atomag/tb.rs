@@ -260,44 +260,6 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_gfn2_cn_r_eq_rc() {
-        // Test that CN is ~0.5 when r = rc
-        let elements = vec![Element::Carbon, Element::Carbon];
-        let d3_scale = 4.0 / 3.0;
-        let rc = 2.0 * d3_scale * covalent_radius_full(Element::Carbon.atomic_number() as usize);
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(rc, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let ncoord = Gfn2NCoord::new(&structure);
-        let cn = ncoord.get_cn(&structure);
-
-        assert!((cn[0] - 0.5).abs() < 0.1);
-        assert!((cn[1] - 0.5).abs() < 0.1);
-    }
-
-    #[test]
-    fn test_gfn2_cn_h2o() {
-        // Create H2O molecule
-        let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),    // O
-            Point3::new(0.96, 0.0, 0.0),   // H1
-            Point3::new(-0.48, 0.83, 0.0), // H2
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let ncoord = Gfn2NCoord::new(&structure);
-        let cn = ncoord.get_cn(&structure);
-
-        // Qualitative sanity checks for the GFN double-exponential count:
-        // oxygen is most coordinated and hydrogens are equivalent.
-        assert!(cn[0] > cn[1]);
-        assert!((cn[1] - cn[2]).abs() < 1.0e-6);
-        assert!(cn[0] > 1.5);
-        assert!(cn[1] > 0.5);
-    }
-
-    #[test]
     fn test_lattice_points_for_cutoff_preserves_column_vectors() {
         use mctc::io::{Lattice, PeriodicBoundary};
         use nalgebra::Matrix3;

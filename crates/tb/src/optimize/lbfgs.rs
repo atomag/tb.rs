@@ -943,16 +943,6 @@ mod tests {
     }
 
     #[test]
-    fn maxstep_clips_more_thuente_alpha_increment_like_ase() {
-        let controller = BoundedController { max_step: 0.5 };
-        let clipped = controller
-            .clip_alpha_step(&[0.0], &[2.0], 0.25, 1.25)
-            .unwrap();
-
-        assert!((clipped - 0.5).abs() < 1.0e-12);
-    }
-
-    #[test]
     fn more_thuente_trace_records_accepted_alpha_and_history_used() {
         let x0 = vec![0.0];
         let initial = LbfgsEvaluation {

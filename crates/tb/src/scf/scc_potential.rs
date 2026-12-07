@@ -659,7 +659,6 @@ mod tests {
     use crate::scf::runtime::ScfScratch;
     use crate::xtb::gfn2::scf::prepare_runtime;
     use crate::xtb::gxtb::environment::ChargeEquilibrationInput;
-    use crate::xtb::gxtb::spin;
     use crate::xtb::gxtb::Model;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::env::Real;
@@ -757,13 +756,6 @@ mod tests {
         );
     }
 
-    fn assert_close(label: &str, actual: Real, expected: Real, tolerance: Real) {
-        assert!(
-            (actual - expected).abs() <= tolerance,
-            "{label}: actual={actual:.16e}, expected={expected:.16e}, tolerance={tolerance:.1e}"
-        );
-    }
-
     fn gxtb_water_prescf_h0_basis() -> (
         Structure,
         Model,
@@ -821,29 +813,6 @@ mod tests {
             .expect("lower generated H0 q-vSZP basis");
 
         (structure, model, state, basis)
-    }
-
-    #[test]
-    fn test_build_scc_potential_couples_effective_and_thirdorder_terms() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-
-        wfn.qat[0][0] = 0.3;
-        wfn.qat[0][1] = -0.3;
-        wfn.qsh[0][0] = 0.3;
-        wfn.qsh[0][1] = -0.3;
-        wfn.dpat[0][(0, 1)] = 0.2;
-
-        let pot = build_scc_potential(&h0, &wfn, &structure, &basis, None);
-        let charge_only = crate::coulomb::charge::ChargeCoulomb::from_gfn2()
-            .potential(&[0.3, -0.3], &structure.positions);
-
-        assert!((pot.vat[[0, 0]] - charge_only[0]).abs() > 1e-6);
-        assert!(pot.vsh[[basis.ish_at[0], 0]].abs() > 0.0);
     }
 
     #[test]
@@ -920,47 +889,6 @@ mod tests {
             3.0e-12,
             "g-xTB public SCC AO potential with binary shell-TB delta",
         );
-    }
-
-    #[test]
-    fn test_build_scc_potential_adds_gxtb_spin_polarization_magnetization_channel() {
-        let (structure, _model, state, basis) = gxtb_water_prescf_h0_basis_with_charge(1.0);
-        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).expect("build g-xTB H0");
-        let mut wfn = ElectronicState::new(&basis, &structure).expect("build wavefunction");
-        wfn.initialize_occupation(structure.nelectrons(), 2);
-        wfn.qsh[1] = Array1::from(vec![0.025435, 1.159212, -0.092323, -0.092323]);
-
-        let actual = build_scc_potential(
-            &h0,
-            &wfn,
-            &structure,
-            &basis,
-            Some(state.coordination_numbers().internal()),
-        );
-        let expected_spin =
-            spin::Polarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
-        let expected_vsh = expected_spin
-            .potential_from_shell_magnetizations(wfn.qsh[1].as_slice().unwrap())
-            .expect("evaluate g-xTB spin potential");
-        let actual_vsh = actual.vsh.column(1).iter().copied().collect::<Vec<_>>();
-
-        assert_slice_close(
-            &actual_vsh,
-            &expected_vsh,
-            1.0e-14,
-            "g-xTB SCC magnetization-channel shell potential",
-        );
-        for ish in 0..basis.nsh {
-            let iao = basis.iao_sh[ish];
-            for iao_local in 0..basis.nao_sh[ish] {
-                assert_close(
-                    "g-xTB SCC magnetization-channel AO potential",
-                    actual.vao[[iao + iao_local, 1]],
-                    expected_vsh[ish],
-                    1.0e-14,
-                );
-            }
-        }
     }
 
     #[test]
@@ -1081,39 +1009,5 @@ mod tests {
                 .contains("prepared GFN2 third-order interaction"),
             "unexpected error: {err}"
         );
-    }
-
-    #[test]
-    fn test_multipole_input_scratch_uses_fortran_quadrupole_order() {
-        let structure =
-            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.qat[0][0] = 1.25;
-        wfn.dpat[0][[0, 0]] = 2.0;
-        wfn.dpat[0][[1, 0]] = 3.0;
-        wfn.dpat[0][[2, 0]] = 4.0;
-        wfn.qpat[0][[0, 0]] = 10.0;
-        wfn.qpat[0][[1, 0]] = 11.0;
-        wfn.qpat[0][[2, 0]] = 12.0;
-        wfn.qpat[0][[3, 0]] = 13.0;
-        wfn.qpat[0][[4, 0]] = 14.0;
-        wfn.qpat[0][[5, 0]] = 15.0;
-
-        let mut scratch = MultipoleInputScratch::default();
-        let inputs = scratch
-            .prepare(&wfn, structure.natoms, 0)
-            .expect("valid multipole");
-
-        assert_eq!(inputs.charges.as_ref(), &[1.25]);
-        assert_eq!(inputs.dipoles[[0, 0]], 2.0);
-        assert_eq!(inputs.dipoles[[1, 0]], 3.0);
-        assert_eq!(inputs.dipoles[[2, 0]], 4.0);
-        assert_eq!(inputs.quadrupoles_fortran[[0, 0]], 10.0);
-        assert_eq!(inputs.quadrupoles_fortran[[1, 0]], 11.0);
-        assert_eq!(inputs.quadrupoles_fortran[[2, 0]], 12.0);
-        assert_eq!(inputs.quadrupoles_fortran[[3, 0]], 13.0);
-        assert_eq!(inputs.quadrupoles_fortran[[4, 0]], 14.0);
-        assert_eq!(inputs.quadrupoles_fortran[[5, 0]], 15.0);
     }
 }

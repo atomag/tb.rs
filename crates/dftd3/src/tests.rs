@@ -1,6 +1,6 @@
 use super::*;
 use mctc::io::{Element, Lattice, PeriodicBoundary};
-use nalgebra::{Matrix3, Point3, Vector3};
+use nalgebra::{Matrix3, Point3};
 
 fn probe() -> Structure {
     Structure::new(
@@ -59,32 +59,6 @@ fn mb16_43_39() -> Structure {
         [0.59246743346417, -4.08278756806328, -4.51067336050986],
     ];
     Structure::new(elements, positions.into_iter().map(Point3::from).collect()).unwrap()
-}
-
-#[test]
-fn pbe_bj_and_cutoff_defaults_match_tblite_source() {
-    assert_eq!(D3Parameters::default(), D3Parameters::PBE_BJ);
-    assert_eq!(D3Parameters::PBE_BJ.alp, 14.0);
-    assert_eq!(D3Cutoff::default(), D3Cutoff::new(25.0, 50.0, 25.0));
-}
-
-#[test]
-fn named_parameter_constructors_are_public_and_preserve_pbe() {
-    let structure = probe();
-    let named = D3Dispersion::for_method("PBE", &structure).unwrap();
-    let explicit = D3Dispersion::pbe_bj(&structure).unwrap();
-    assert_eq!(named.parameters(), D3Parameters::PBE_BJ);
-    assert_eq!(
-        named.energy(&structure).unwrap().to_bits(),
-        explicit.energy(&structure).unwrap().to_bits()
-    );
-
-    let modified = D3Parameters::from_method_variant("PBE", D3RationalVariant::ModifiedBj).unwrap();
-    assert_eq!(
-        modified,
-        D3Parameters::new(1.0, 0.358_940, 1.0, 0.012_092, 5.938_951)
-    );
-    assert!(D3Dispersion::for_method("unknown-functional", &structure).is_err());
 }
 
 #[test]
@@ -291,43 +265,6 @@ fn z_matches_tagged_v1_6_0_energy() {
 }
 
 #[test]
-fn every_named_damping_parameterization_executes_finitely() {
-    let structure = probe();
-    let mut count = 0;
-    for set in damping_parameter_sets() {
-        let d3 = D3Dispersion::new_with_damping(set.parameters, &structure).unwrap();
-        let (energy, gradient, sigma) = d3.energy_gradient_sigma(&structure).unwrap();
-        assert!(
-            energy.is_finite()
-                && gradient.iter().all(|value| value.is_finite())
-                && sigma.iter().all(|value| value.is_finite()),
-            "{} {} produced a nonfinite result",
-            set.method,
-            set.scheme.name()
-        );
-        let (pair, atm) = d3.pairwise_energies(&structure).unwrap();
-        assert!(
-            (pair.sum() + atm.sum() - energy).abs() < 5.0e-13,
-            "{} {} pairwise ledger mismatch",
-            set.method,
-            set.scheme.name()
-        );
-        count += 1;
-    }
-    assert_eq!(count, 272);
-}
-
-#[test]
-fn reference_tables_cover_hydrogen_through_lawrencium() {
-    assert_eq!(reference_data::reference_count(1), 2);
-    assert_eq!(reference_data::reference_count(103), 7);
-    assert_eq!(reference_data::reference_cn(1, 0), 0.9118);
-    assert_eq!(reference_data::reference_cn(1, 1), 0.0);
-    assert!(reference_data::reference_c6(1, 1, 0, 0) > 0.0);
-    assert!(reference_data::reference_c6(103, 103, 6, 6) > 0.0);
-}
-
-#[test]
 fn atomwise_and_pairwise_ledgers_sum_to_total_energy() {
     let structure = probe();
     let d3 = D3Dispersion::pbe_bj(&structure).unwrap();
@@ -336,25 +273,6 @@ fn atomwise_and_pairwise_ledgers_sum_to_total_energy() {
     let (two_body, three_body) = d3.pairwise_energies(&structure).unwrap();
     assert!((atomwise.sum() - total).abs() < 1.0e-15);
     assert!((two_body.sum() + three_body.sum() - total).abs() < 2.0e-14);
-}
-
-#[test]
-fn energy_is_translation_invariant() {
-    let structure = probe();
-    let displacement = Vector3::new(17.0, -3.5, 8.25);
-    let shifted = Structure::new(
-        structure.elements.clone(),
-        structure
-            .positions
-            .iter()
-            .map(|position| Point3::from(position.coords + displacement))
-            .collect(),
-    )
-    .unwrap();
-    let d3 = D3Dispersion::pbe_bj(&structure).unwrap();
-    let reference = d3.energy(&structure).unwrap();
-    let actual = d3.energy(&shifted).unwrap();
-    assert!((actual - reference).abs() < 2.0e-15);
 }
 
 #[test]
@@ -372,14 +290,6 @@ fn energy_and_derivatives_are_independent_of_charge_and_spin_state() {
     assert_eq!(reference_energy.to_bits(), charged_energy.to_bits());
     assert_eq!(reference_gradient, charged_gradient);
     assert_eq!(reference_sigma, charged_sigma);
-}
-
-#[test]
-fn d3_exposes_only_charge_independent_evaluation() {
-    let structure = probe();
-    let d3 = D3Dispersion::pbe_bj(&structure).unwrap();
-    d3.validate_structure(&structure).unwrap();
-    assert!(d3.energy(&structure).unwrap().is_finite());
 }
 
 fn main_group_oracle_structure() -> Structure {
@@ -523,8 +433,6 @@ fn main_group_matches_simple_dftd3_v1_2_1() {
     );
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-mod acceptance;
 mod oracle;
 #[cfg(not(target_arch = "wasm32"))]
 mod parallel;

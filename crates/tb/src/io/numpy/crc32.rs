@@ -64,22 +64,3 @@ pub fn crc32_hash_rdp(data: &[f64], crc_in: u32) -> u32 {
 pub fn crc32_hash_str(data: &[u8], crc_in: u32) -> u32 {
     crc32_hash(data, crc_in)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_crc32_known() {
-        // Known CRC32 test vectors
-        assert_eq!(crc32_hash(b"", 0), 0);
-        assert_eq!(crc32_hash(b"hello", 0), 0x3610a686);
-    }
-
-    #[test]
-    fn test_crc32_continuation() {
-        let crc1 = crc32_hash(b"hello", 0);
-        let crc2 = crc32_hash(b" world", crc1);
-        assert_eq!(crc2, crc32_hash(b"hello world", 0));
-    }
-}

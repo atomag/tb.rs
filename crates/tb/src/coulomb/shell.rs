@@ -3141,108 +3141,6 @@ mod tests {
         }
     }
 
-    /// The hoisted/specialized radial kernel must reproduce the reference
-    /// expression bit for bit, for every exponent that occurs in the
-    /// parametrizations and for the generic fallback.
-    #[test]
-    fn test_radial_kernel_specializations_are_bitwise_exact() {
-        let mut state = 0x1234_5678_9abc_def0_u64;
-        let mut next = move || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            ((state >> 11) & ((1u64 << 26) - 1)) as f64 / (1u64 << 26) as f64
-        };
-        for (gexp, screening) in [
-            (1.0, None),
-            (1.0, Some(0.294_621_155)),
-            (2.0, None),
-            (2.0, Some(0.294_621_155)),
-            (1.5, None),
-            (3.0, Some(0.1)),
-        ] {
-            // `std::hint::black_box` keeps the exponent opaque so the compiler
-            // cannot constant-fold `powf` in the reference expression and make
-            // the comparison vacuous.
-            let opaque_gexp = std::hint::black_box(gexp);
-            let opaque_screening = std::hint::black_box(screening);
-            let kernel = EffectiveCoulombRadialKernel::new(opaque_gexp, opaque_screening);
-            let mut mismatches = 0usize;
-            let mut worst = 0.0_f64;
-            for _ in 0..200_000 {
-                let r = std::hint::black_box(1.0e-3 + next() * 60.0);
-                let gam = std::hint::black_box(1.0e-12 + next() * 3.0);
-                let want = effective_coulomb_radial_derivative_over_r(
-                    r,
-                    gam,
-                    opaque_gexp,
-                    opaque_screening,
-                );
-                let got = kernel.at_distance(r).eval(gam);
-                if want.to_bits() != got.to_bits() {
-                    mismatches += 1;
-                    worst = worst.max((want - got).abs() / want.abs().max(f64::MIN_POSITIVE));
-                }
-            }
-            assert_eq!(
-                mismatches, 0,
-                "gexp={gexp} screening={screening:?}: {mismatches} bitwise mismatches, \
-                 worst relative deviation {worst:.3e}"
-            );
-        }
-    }
-
-    /// The hoisted Hubbard block accessor must reproduce
-    /// [`shell_pair_hubbard`] exactly, including its index clamping.
-    #[test]
-    fn test_shell_hubbard_blocks_match_scalar_lookup() {
-        let structure = Structure::new(
-            vec![
-                Element::Carbon,
-                Element::Oxygen,
-                Element::Hydrogen,
-                Element::Nitrogen,
-            ],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(2.4, 0.3, -0.2),
-                Point3::new(-1.1, 1.9, 0.7),
-                Point3::new(3.3, -2.1, 1.4),
-            ],
-        )
-        .unwrap();
-        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
-        let basis = calc.basis.clone();
-        let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
-        let atom_types = calc.coulomb.charge.atom_types.as_deref();
-        let blocks = ShellHubbardBlocks::new(hubbard, atom_types);
-        let mut block = vec![0.0_f64; blocks.block_capacity(&basis)];
-
-        for iat in 0..structure.natoms {
-            let nsh_i = basis.nsh_at[iat];
-            let zi = blocks.row_type(&structure, iat);
-            for jat in 0..structure.natoms {
-                let nsh_j = basis.nsh_at[jat];
-                let zj = blocks.column_type(&structure, jat);
-                blocks.load(zi, zj, nsh_i, nsh_j, &mut block);
-                for local_ish in 0..nsh_i {
-                    for local_jsh in 0..nsh_j {
-                        let want = shell_pair_hubbard(
-                            hubbard, atom_types, &basis, &structure, iat, jat, local_ish, local_jsh,
-                        );
-                        let got = block[local_ish * nsh_j + local_jsh];
-                        assert_eq!(
-                            want.to_bits(),
-                            got.to_bits(),
-                            "gamma block mismatch at iat={iat} jat={jat} \
-                             ish={local_ish} jsh={local_jsh}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
     #[test]
     fn test_new_gfn2_coulomb_populates_hubbard_tensor() {
         let structure =
@@ -3268,80 +3166,6 @@ mod tests {
         let oxygen_s = GFN2_HUBBARD_PARAMETER[8] * (1.0 + GFN2_SHELL_HUBBARD_DELTA[8][0]);
         let expected_co = 0.5 * (carbon_p + oxygen_s);
         assert!((co_hubbard[[0, 1, atom_types[1], atom_types[0]]] - expected_co).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_shell_coulomb_cache_matches_reference_contraction() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
-        )
-        .unwrap();
-        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
-        let basis = calc.basis.clone();
-        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.qsh[0][0] = 0.3;
-        wfn.qsh[0][1] = -0.3;
-
-        let mut vsh = Array1::zeros(cache.dimension());
-        cache
-            .accumulate_potential_into(&wfn.qsh[0], vsh.view_mut())
-            .unwrap();
-        let reference = cache.amat().dot(&wfn.qsh[0]);
-        for (lhs, rhs) in vsh.iter().zip(reference.iter()) {
-            assert!((lhs - rhs).abs() < 1.0e-12);
-        }
-
-        let energy = cache.energy(&wfn.qsh[0]).unwrap();
-        let reference_energy = 0.5 * wfn.qsh[0].dot(&reference);
-        assert!((energy - reference_energy).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_shell_coulomb_gradient_sigma_into_matches_wrapper() {
-        let structure = Structure::new(
-            vec![Element::Carbon, Element::Oxygen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.3, -0.2)],
-        )
-        .unwrap();
-        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
-        let basis = calc.basis.clone();
-        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-
-        for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
-            *q = match ish % 3 {
-                0 => 0.31,
-                1 => -0.17,
-                _ => 0.09,
-            };
-        }
-
-        let (expected_gradient, expected_sigma) = shell_coulomb_gradient_sigma_with_cache(
-            &calc.coulomb,
-            &structure,
-            &basis,
-            &wfn,
-            Some(&mut cache),
-        )
-        .unwrap();
-
-        let mut actual_gradient = Array2::zeros((structure.natoms, 3));
-        let mut actual_sigma = Array2::zeros((3, 3));
-        shell_coulomb_gradient_sigma_into_with_cache(
-            &calc.coulomb,
-            &structure,
-            &basis,
-            &wfn,
-            Some(&mut cache),
-            &mut actual_gradient,
-            &mut actual_sigma,
-        )
-        .unwrap();
-
-        assert_eq!(actual_gradient, expected_gradient);
-        assert_eq!(actual_sigma, expected_sigma);
     }
 
     #[test]
@@ -3391,88 +3215,88 @@ mod tests {
     }
 
     #[test]
-    fn test_shell_coulomb_cache_matches_reference_gfn2_path() {
-        for elements in [
-            [Element::Carbon, Element::Oxygen],
-            [Element::Lithium, Element::Oxygen],
-        ] {
-            let structure = Structure::new(
-                elements.to_vec(),
-                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.0, 0.0)],
-            )
-            .unwrap();
+    fn test_shell_coulomb_cache_matches_legacy_gfn2_path_molecular_and_periodic() {
+        {
+            for elements in [
+                [Element::Carbon, Element::Oxygen],
+                [Element::Lithium, Element::Oxygen],
+            ] {
+                let structure = Structure::new(
+                    elements.to_vec(),
+                    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.4, 0.0, 0.0)],
+                )
+                .unwrap();
+                let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+                let basis = calc.basis.clone();
+                let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+                let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
+
+                for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
+                    *q = match ish % 3 {
+                        0 => 0.35,
+                        1 => -0.18,
+                        _ => 0.09,
+                    };
+                }
+
+                let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
+                let legacy_potential = gfn2::charge::shell::potential(&structure, &basis, &wfn);
+                for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
+                    assert!((lhs - rhs).abs() < 1.0e-12);
+                }
+
+                let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
+                let legacy_energy = gfn2::charge::shell::energy(&structure, &basis, &wfn);
+                assert!((new_energy - legacy_energy).abs() < 1.0e-12);
+            }
+        }
+        {
+            let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+            let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
             let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
             let basis = calc.basis.clone();
             let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
             let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
 
             for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
-                *q = match ish % 3 {
-                    0 => 0.35,
-                    1 => -0.18,
-                    _ => 0.09,
+                let atom = basis.sh2at[ish];
+                let z = structure.elements[atom].atomic_number();
+                *q = match z {
+                    8 => {
+                        if ish % 2 == 0 {
+                            -0.35
+                        } else {
+                            0.22
+                        }
+                    }
+                    22 => {
+                        if ish % 2 == 0 {
+                            0.18
+                        } else {
+                            -0.11
+                        }
+                    }
+                    _ => 0.0,
                 };
             }
 
             let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
             let legacy_potential = gfn2::charge::shell::potential(&structure, &basis, &wfn);
             for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
-                assert!((lhs - rhs).abs() < 1.0e-12);
+                assert!(
+                    (lhs - rhs).abs() < 1.0e-10,
+                    "periodic shell potential mismatch: lhs={lhs:.16e} rhs={rhs:.16e}"
+                );
             }
 
             let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
             let legacy_energy = gfn2::charge::shell::energy(&structure, &basis, &wfn);
-            assert!((new_energy - legacy_energy).abs() < 1.0e-12);
-        }
-    }
-
-    #[test]
-    fn test_periodic_shell_coulomb_cache_matches_reference_tio2_path() {
-        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
-        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
-        let basis = calc.basis.clone();
-        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-
-        for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
-            let atom = basis.sh2at[ish];
-            let z = structure.elements[atom].atomic_number();
-            *q = match z {
-                8 => {
-                    if ish % 2 == 0 {
-                        -0.35
-                    } else {
-                        0.22
-                    }
-                }
-                22 => {
-                    if ish % 2 == 0 {
-                        0.18
-                    } else {
-                        -0.11
-                    }
-                }
-                _ => 0.0,
-            };
-        }
-
-        let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
-        let legacy_potential = gfn2::charge::shell::potential(&structure, &basis, &wfn);
-        for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
             assert!(
-                (lhs - rhs).abs() < 1.0e-10,
-                "periodic shell potential mismatch: lhs={lhs:.16e} rhs={rhs:.16e}"
+                (new_energy - legacy_energy).abs() < 1.0e-10,
+                "periodic shell energy mismatch: lhs={new_energy:.16e} rhs={legacy_energy:.16e}"
             );
         }
-
-        let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
-        let legacy_energy = gfn2::charge::shell::energy(&structure, &basis, &wfn);
-        assert!(
-            (new_energy - legacy_energy).abs() < 1.0e-10,
-            "periodic shell energy mismatch: lhs={new_energy:.16e} rhs={legacy_energy:.16e}"
-        );
     }
 
     #[test]

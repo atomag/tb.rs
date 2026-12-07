@@ -233,7 +233,7 @@ mod tests {
     use ndarray::array;
 
     #[test]
-    fn fractional_populations_are_conserved_without_frontier_rounding() {
+    fn conserving_filling_is_exact_covariant_and_validates_targets() {
         let energies = array![-2.0, -0.7, -0.1, 0.1, 0.8, 2.0];
         for target in [0.125, 0.5, 1.25, 2.5, 3.75, 5.5, 6.0 - 1e-10] {
             for kt in [1e-4, 0.01, 0.1, 1.0] {
@@ -254,10 +254,7 @@ mod tests {
             (legacy.sum() - 2.5).abs() > 0.49,
             "fixture must expose the compatibility helper's rounded target"
         );
-    }
 
-    #[test]
-    fn degenerate_spectrum_and_energy_origin_are_covariant() {
         let energies = array![-1.0, 0.0, 0.0, 0.0, 1.0];
         let mut original = Array1::zeros(5);
         let report = conserving_fermi_filling(2.5, 0.1, energies.view(), &mut original).unwrap();
@@ -274,6 +271,23 @@ mod tests {
         let shifted_mu =
             translated.energy_reference + translated.relative_chemical_potential.unwrap();
         assert!((shifted_mu - mu - 1024.0).abs() < 1e-12);
+
+        let energies = array![-1.0, 0.0, 1.0];
+        let mut output = array![0.2, 0.3, 0.4];
+        for target in [-1.0, 3.1, f64::NAN, f64::INFINITY] {
+            assert!(conserving_fermi_filling(target, 0.1, energies.view(), &mut output).is_err());
+            assert_eq!(output, array![0.2, 0.3, 0.4]);
+        }
+        for kt in [0.0, -0.1, f64::NAN, f64::INFINITY] {
+            assert!(conserving_fermi_filling(1.0, kt, energies.view(), &mut output).is_err());
+            assert_eq!(output, array![0.2, 0.3, 0.4]);
+        }
+        for target in [0.0, 3.0] {
+            let report =
+                conserving_fermi_filling(target, 0.1, energies.view(), &mut output).unwrap();
+            assert_eq!(output.sum(), target);
+            assert!(report.relative_chemical_potential.is_none());
+        }
     }
 
     #[test]
@@ -302,25 +316,5 @@ mod tests {
         assert_eq!(state.focc, before);
         assert!(apply_conserving_fermi_occupation(&mut state, 0.1).is_err());
         assert_eq!(state.focc, before);
-    }
-
-    #[test]
-    fn empty_full_and_invalid_targets_preserve_explicit_semantics() {
-        let energies = array![-1.0, 0.0, 1.0];
-        let mut output = array![0.2, 0.3, 0.4];
-        for target in [-1.0, 3.1, f64::NAN, f64::INFINITY] {
-            assert!(conserving_fermi_filling(target, 0.1, energies.view(), &mut output).is_err());
-            assert_eq!(output, array![0.2, 0.3, 0.4]);
-        }
-        for kt in [0.0, -0.1, f64::NAN, f64::INFINITY] {
-            assert!(conserving_fermi_filling(1.0, kt, energies.view(), &mut output).is_err());
-            assert_eq!(output, array![0.2, 0.3, 0.4]);
-        }
-        for target in [0.0, 3.0] {
-            let report =
-                conserving_fermi_filling(target, 0.1, energies.view(), &mut output).unwrap();
-            assert_eq!(output.sum(), target);
-            assert!(report.relative_chemical_potential.is_none());
-        }
     }
 }

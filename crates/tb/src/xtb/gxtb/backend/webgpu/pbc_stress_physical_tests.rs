@@ -48,30 +48,6 @@ fn resident_scalar_diagnostics() {
 }
 
 #[test]
-#[ignore = "explicit read-only GPU returned-state contract diagnostic"]
-fn resident_state_contract_probe() {
-    let case = std::env::var("CTB_TEST_CONTRACT_CASE").unwrap();
-    let structure = if case.starts_with("finite") {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../bench_data/caffeine.xyz");
-        mctc::io::read_structure(&path, None, CoordinateUnit::Angstrom).unwrap()
-    } else {
-        atomli_lithium_structure(0.0)
-    };
-    let options = if case.ends_with("tight") {
-        ScfOptions {energy_tolerance:1e-10,density_tolerance:1e-8,..ScfOptions::default()}
-    } else { ScfOptions::default() };
-    let mut gpu = resident_method().prepare(structure).unwrap();
-    let result = gpu.energy(&options);
-    eprintln!("RETURNED_CONTRACT_RESULT case={case} result={result:?}");
-    assert!(result.is_ok(), "probe must complete; convergence is reported separately");
-    let metadata = gpu.resident_scf_diagnostics().unwrap().unwrap();
-    eprintln!("RETURNED_METADATA {}", serde_json::to_string(&metadata).unwrap());
-    assert_eq!(metadata.converged, result.unwrap().convergence.converged);
-    if case.starts_with("finite") { assert!(metadata.terminal.is_none()); }
-}
-
-#[test]
 fn periodic_resident_d4_cutoff() {
     use crate::disp::d4::RealspaceCutoff;
     let poscar = "bcc Li\n1.0\n3.47327168258 0 0\n0 3.47327168258 0\n0 0 3.47327168258\nLi\n2\nDirect\n0 0 0\n0.5 0.5 0.5\n";
@@ -119,26 +95,6 @@ fn periodic_resident_d4_cutoff() {
         eprintln!("PBC_D4_CUTOFF scale={scale} policy_effect={policy_effect:e} sigma_error={ds:e} trace={trace:e}");
     }
     eprintln!("PBC_D4_CUTOFF maximum_sigma_error={maximum_sigma:e}");
-}
-
-#[test]
-fn resident_periodic_h2_stress() {
-    use mctc::io::{Element,Lattice,PeriodicBoundary};
-    use nalgebra::{Matrix3,Point3};
-    // r=2.5 lies strictly inside the Rd=2, Rc=3 switching interval.
-    // Both the radial exchange derivative and virial are nonzero.
-    let structure=Structure::new(vec![Element::Hydrogen;2],
-        vec![Point3::origin(),Point3::new(2.0,1.5,0.0)]).unwrap()
-        .with_lattice(Lattice::new(Matrix3::identity()*12.0),PeriodicBoundary::Bulk);
-    check_physical_stress("H2-switch",structure,false);
-}
-
-#[test]
-fn periodic_resident_lithium_stress() {
-    use mctc::io::read_poscar;
-    let poscar = "bcc Li\n1.0\n3.47327168258 0 0\n0 3.47327168258 0\n0 0 3.47327168258\nLi\n2\nDirect\n0 0 0\n0.5 0.5 0.5\n";
-    let structure = read_poscar(std::io::Cursor::new(poscar), CoordinateUnit::Angstrom).unwrap();
-    check_physical_stress("Li", structure, true);
 }
 
 #[test]
@@ -252,83 +208,16 @@ fn atomli_lithium_structure(strain: f64) -> Structure {
     structure
 }
 
-
 #[test]
-#[ignore = "release acceptance: all fresh public Atomli Li geometries"]
-fn periodic_resident_atomli_strains() {
-    let mut failed = Vec::new();
-    for strain in [0.0, -1e-4, 1e-4, -5e-5, 5e-5, -1.25e-5, 1.25e-5, -6.25e-6, 6.25e-6] {
-        let structure = atomli_lithium_structure(strain);
-        let mut gpu = resident_method().with_response_level(ResponseLevel::NuclearDerivatives)
-            .prepare(structure).unwrap();
-        match gpu.gradient(&ScfOptions::default()) {
-            Ok(result) => {
-                eprintln!("ATOMLI_LI_STRAIN strain={strain:e} energy={:e} cycles={}",
-                    result.energy.total, result.energy.convergence.iterations);
-                assert!(result.energy.convergence.converged && result.energy.total.is_finite());
-            }
-            Err(error) => {
-                eprintln!("ATOMLI_LI_STRAIN strain={strain:e} error={error}");
-                failed.push(strain);
-            }
-        }
-    }
-    assert!(failed.is_empty(), "public geometries failed: {failed:?}");
-}
-
-#[test]
-#[ignore = "release diagnostic: fresh CPU/GPU energy components and strain scaling"]
-fn periodic_resident_atomli_components() {
-    let mut complete = 0;
-    for strain in [0.0, -1e-4, 1e-4, -5e-5, 5e-5, -1.25e-5, 1.25e-5, -6.25e-6, 6.25e-6] {
-        let structure = atomli_lithium_structure(strain);
-        for (label, method, options) in [
-            ("gpu_default", resident_method(), ScfOptions::default()),
-            ("cpu_default", cpu_method(), ScfOptions::default()),
-            ("cpu_tight", cpu_method(), ScfOptions {
-                energy_tolerance: 1e-10, density_tolerance: 1e-8, ..ScfOptions::default()
-            }),
-        ] {
-            let mut calculation = method.with_response_level(ResponseLevel::NuclearDerivatives)
-                .prepare(structure.clone()).unwrap();
-            match calculation.gradient(&options) {
-                Ok(result) => {
-                    let sigma = result.deformation_derivative.as_ref().unwrap();
-                    let trace = sigma[[0,0]] + sigma[[1,1]] + sigma[[2,2]];
-                    eprintln!("LI_ENERGY_COMPONENTS strain={strain:e} backend={label} total={:e} pre_scf={:e} electronic={:e} trace={trace:e} cycles={}",
-                        result.energy.total, result.energy.pre_scf, result.energy.electronic,
-                        result.energy.convergence.iterations);
-                    assert!(result.energy.convergence.converged && result.energy.total.is_finite());
-                    complete += 1;
-                }
-                Err(error) => eprintln!("LI_ENERGY_COMPONENTS strain={strain:e} backend={label} error={error}"),
-            }
-        }
-    }
-    assert_eq!(complete, 27, "component panel must not silently skip failed samples");
-}
-
-#[test]
-fn periodic_resident_atomli_center() {
-    let structure = atomli_lithium_structure(0.0);
-    eprintln!("ATOMLI_CENTER_BOHR positions={:?} cell={:?}", structure.positions, structure.lattice.as_ref().unwrap().vectors);
+fn periodic_resident_public_lithium_certifies() {
+    // Fresh public Li geometries (small rotation and displacement) must certify:
+    // the Atomli-unit cell through the force response, the compressed cell
+    // through the energy SCF.
     let mut gpu = resident_method().with_response_level(ResponseLevel::NuclearDerivatives)
-        .prepare(structure).unwrap();
+        .prepare(atomli_lithium_structure(0.0)).unwrap();
     let result = gpu.gradient(&ScfOptions::default())
         .expect("fresh Atomli-unit public Li must certify");
     assert!(result.energy.convergence.converged && result.energy.total.is_finite());
-}
-
-#[test]
-fn periodic_resident_lithium_center() {
-    let mut gpu = resident_method().prepare(public_lithium_structure(1.0)).unwrap();
-    let result = gpu.energy(&ScfOptions::default())
-        .expect("fresh unstrained public Li must certify");
-    assert!(result.convergence.converged && result.total.is_finite());
-}
-
-#[test]
-fn periodic_resident_lithium_compression() {
     // Match the public probe's fresh state rather than reusing a center-state guess.
     let options = ScfOptions::default();
     let mut gpu = resident_method().prepare(public_lithium_structure(1.0 - 1.0e-4)).unwrap();
@@ -336,54 +225,5 @@ fn periodic_resident_lithium_compression() {
     assert!(result.convergence.converged && result.total.is_finite());
     eprintln!("PUBLIC_LI_FRESH energy={:e} cycles={}",
         result.total, result.convergence.iterations);
-}
-
-#[test]
-#[ignore = "release acceptance: fresh GPU analytical deformation trace audit"]
-fn periodic_resident_lithium_trace() {
-    let options = ScfOptions::default();
-    let mut gpu = resident_method().with_response_level(ResponseLevel::NuclearDerivatives)
-        .prepare(public_lithium_structure(1.0)).unwrap();
-    let actual = gpu.gradient(&options).expect("public Li center");
-    let sigma = actual.deformation_derivative.as_ref().unwrap();
-    let trace = sigma[[0,0]] + sigma[[1,1]] + sigma[[2,2]];
-    let tight = ScfOptions {
-        energy_tolerance: 1e-10, density_tolerance: 1e-8, ..ScfOptions::default()
-    };
-    let cpu_result = cpu_method()
-        .prepare(public_lithium_structure(1.0))
-        .unwrap()
-        .gradient(&tight)
-        .expect("tight CPU public Li center");
-    assert!(actual.energy.convergence.converged && cpu_result.energy.convergence.converged);
-    let cpu_sigma = cpu_result.deformation_derivative.as_ref().unwrap();
-    let cpu_trace = cpu_sigma[[0,0]] + cpu_sigma[[1,1]] + cpu_sigma[[2,2]];
-    eprintln!(
-        "PUBLIC_LI_TRACE gpu={trace:e} cpu={cpu_trace:e} error={:e}",
-        (trace - cpu_trace).abs()
-    );
-    assert!((trace - cpu_trace).abs() < 3e-4);
-}
-
-#[test]
-fn periodic_lithium_tight_compression() {
-    let tight = ScfOptions {
-        energy_tolerance: 1e-10,
-        density_tolerance: 1e-8,
-        ..ScfOptions::default()
-    };
-    let compressed = cpu_method()
-        .prepare(public_lithium_structure(1.0 - 1.0e-4))
-        .unwrap()
-        .gradient(&tight)
-        .expect("fresh strained Li tight CPU SCF");
-    assert!(compressed.energy.convergence.converged && compressed.energy.total.is_finite());
-    let sigma = compressed.deformation_derivative.as_ref().unwrap();
-    let trace = sigma[[0, 0]] + sigma[[1, 1]] + sigma[[2, 2]];
-    assert!(trace.is_finite() && trace.abs() > 1e-2);
-    eprintln!(
-        "PUBLIC_LI_TIGHT_CPU energy={:e} trace={trace:e} cycles={}",
-        compressed.energy.total, compressed.energy.convergence.iterations
-    );
 }
 

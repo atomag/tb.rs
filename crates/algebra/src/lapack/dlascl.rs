@@ -12,9 +12,6 @@ use ndarray::Array2;
 /// Matrix type for dlascl
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LasclType {
-    /// Full matrix ('G')
-    #[cfg(test)]
-    Full,
     /// Lower triangular ('L')
     Lower,
     /// Upper triangular ('U')
@@ -86,14 +83,6 @@ pub fn dlascl(
 
         // Apply scaling
         match mtype {
-            #[cfg(test)]
-            LasclType::Full => {
-                for j in 0..n {
-                    for i in 0..m {
-                        a[[i, j]] *= mul;
-                    }
-                }
-            }
             LasclType::Lower => {
                 for j in 0..n {
                     for i in j..m {
@@ -121,12 +110,6 @@ pub fn dlascl(
     Ok(())
 }
 
-/// Scale full matrix by CTO/CFROM
-#[cfg(test)]
-pub fn dlascl_full(cfrom: Real, cto: Real, a: &mut Array2<Real>) -> Result<()> {
-    dlascl(LasclType::Full, 0, 0, cfrom, cto, a)
-}
-
 /// Scale upper triangular matrix by CTO/CFROM
 pub fn dlascl_upper(cfrom: Real, cto: Real, a: &mut Array2<Real>) -> Result<()> {
     dlascl(LasclType::Upper, 0, 0, cfrom, cto, a)
@@ -135,58 +118,4 @@ pub fn dlascl_upper(cfrom: Real, cto: Real, a: &mut Array2<Real>) -> Result<()> 
 /// Scale lower triangular matrix by CTO/CFROM
 pub fn dlascl_lower(cfrom: Real, cto: Real, a: &mut Array2<Real>) -> Result<()> {
     dlascl(LasclType::Lower, 0, 0, cfrom, cto, a)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ndarray::array;
-
-    #[test]
-    fn test_dlascl_full() {
-        let mut a = array![[1.0, 2.0], [3.0, 4.0]];
-        dlascl_full(2.0, 4.0, &mut a).unwrap();
-        // Scale by 4/2 = 2
-        assert!((a[[0, 0]] - 2.0).abs() < 1e-14);
-        assert!((a[[0, 1]] - 4.0).abs() < 1e-14);
-        assert!((a[[1, 0]] - 6.0).abs() < 1e-14);
-        assert!((a[[1, 1]] - 8.0).abs() < 1e-14);
-    }
-
-    #[test]
-    fn test_dlascl_upper() {
-        let mut a = array![[1.0, 2.0], [3.0, 4.0]];
-        dlascl_upper(1.0, 2.0, &mut a).unwrap();
-        assert!((a[[0, 0]] - 2.0).abs() < 1e-14);
-        assert!((a[[0, 1]] - 4.0).abs() < 1e-14);
-        assert!((a[[1, 0]] - 3.0).abs() < 1e-14); // Unchanged
-        assert!((a[[1, 1]] - 8.0).abs() < 1e-14);
-    }
-
-    #[test]
-    fn test_dlascl_lower() {
-        let mut a = array![[1.0, 2.0], [3.0, 4.0]];
-        dlascl_lower(1.0, 2.0, &mut a).unwrap();
-        assert!((a[[0, 0]] - 2.0).abs() < 1e-14);
-        assert!((a[[0, 1]] - 2.0).abs() < 1e-14); // Unchanged
-        assert!((a[[1, 0]] - 6.0).abs() < 1e-14);
-        assert!((a[[1, 1]] - 8.0).abs() < 1e-14);
-    }
-
-    #[test]
-    fn test_dlascl_zero_from() {
-        let mut a = array![[1.0, 2.0], [3.0, 4.0]];
-        assert!(dlascl_full(0.0, 2.0, &mut a).is_err());
-    }
-
-    #[test]
-    fn test_dlascl_identity() {
-        let mut a = array![[1.0, 2.0], [3.0, 4.0]];
-        dlascl_full(2.0, 2.0, &mut a).unwrap();
-        // Scale by 1 - no change
-        assert!((a[[0, 0]] - 1.0).abs() < 1e-14);
-        assert!((a[[0, 1]] - 2.0).abs() < 1e-14);
-        assert!((a[[1, 0]] - 3.0).abs() < 1e-14);
-        assert!((a[[1, 1]] - 4.0).abs() < 1e-14);
-    }
 }

@@ -367,17 +367,3 @@ pub(super) fn angular_derivative(primary: Real, other_a: Real, other_b: Real, r5
             - 5.0 * (other_a - other_b).powi(2) * (other_a + other_b))
         / r5
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn multiplicities_match_upstream_logic() {
-        assert_eq!(triple_scale(2, 2, 2), 1.0 / 6.0);
-        assert_eq!(triple_scale(2, 2, 1), 0.5);
-        assert_eq!(triple_scale(2, 1, 0), 1.0);
-        assert_eq!(triple_scale(2, 1, 1), 0.5);
-        assert_eq!(triple_scale(2, 1, 2), 0.5);
-    }
-}

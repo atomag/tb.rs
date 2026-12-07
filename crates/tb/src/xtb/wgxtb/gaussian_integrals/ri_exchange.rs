@@ -96,8 +96,6 @@ pub(super) fn accumulate_ri_k_packed(
 mod tests {
     use super::super::RiOperator;
     use super::*;
-    use std::hint::black_box;
-    use std::time::Instant;
 
     fn fixture(
         n: usize,
@@ -427,56 +425,4 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "opt-in synthetic RI exchange kernel timing; no molecular accuracy claim"]
-    fn packed_exchange_microbenchmark() {
-        let (n, nocc, naux) = (192, 64, 603);
-        for (name, keep) in [("dense", 100), ("moderate_sparse", 60), ("very_sparse", 10)] {
-            let (pairs, factors, coefficients) = fixture(n, nocc, naux, keep);
-            let mut legacy = Array2::zeros((n, n));
-            let mut packed = Array2::zeros((n, n));
-            legacy_pair_loop(n, &pairs, &factors, naux, &coefficients, -0.5, &mut legacy);
-            accumulate_ri_k_packed(n, &pairs, &factors, naux, &coefficients, -0.5, &mut packed);
-            let error = assert_close(&packed, &legacy, 2e-11);
-            let ordered_density = (2 * pairs.len() - n) as f64 / (n * n) as f64;
-            for (round, reverse) in [false, true].into_iter().enumerate() {
-                for use_packed in if reverse {
-                    [true, false]
-                } else {
-                    [false, true]
-                } {
-                    let mut output = Array2::zeros((n, n));
-                    let start = Instant::now();
-                    if use_packed {
-                        accumulate_ri_k_packed(
-                            n,
-                            black_box(&pairs),
-                            black_box(&factors),
-                            naux,
-                            black_box(&coefficients),
-                            -0.5,
-                            &mut output,
-                        );
-                    } else {
-                        legacy_pair_loop(
-                            n,
-                            black_box(&pairs),
-                            black_box(&factors),
-                            naux,
-                            black_box(&coefficients),
-                            -0.5,
-                            &mut output,
-                        );
-                    }
-                    let seconds = start.elapsed().as_secs_f64();
-                    black_box(&output);
-                    println!(
-                        "RI_EXCHANGE_BENCH {{\"case\":\"{}\",\"method\":\"{}\",\"round\":{},\"n\":{},\"nocc\":{},\"naux\":{},\"significant_pairs\":{},\"ordered_pair_density\":{},\"seconds\":{},\"max_error\":{}}}",
-                        name, if use_packed { "packed_gemm" } else { "legacy_loop" },
-                        round, n, nocc, naux, pairs.len(), ordered_density, seconds, error,
-                    );
-                }
-            }
-        }
-    }
 }

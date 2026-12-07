@@ -628,14 +628,6 @@ pub(super) struct RiActiveStreamingWork {
 }
 
 impl RiActiveStreamingWork {
-    /// Heap bytes retained during one zero-cache streamed pass.
-    #[cfg(test)]
-    pub(super) fn resident_bytes(&self) -> usize {
-        self.pair_auxiliary_mask
-            .capacity()
-            .saturating_mul(std::mem::size_of::<u64>())
-    }
-
     #[inline]
     pub(super) fn is_empty(&self) -> bool {
         self.active_total == 0

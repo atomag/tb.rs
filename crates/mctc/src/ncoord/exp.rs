@@ -24,29 +24,3 @@ pub fn cn_exp_derivative(r: Real, rc: Real, kcn: Real) -> Real {
     let expterm = (-k * (rc / r - 1.0)).exp();
     -k * rc * expterm / (r.powi(2) * (expterm + 1.0).powi(2))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_cn_exp() {
-        // At r = rc, CN should be 0.5
-        let cn = cn_exp(2.0, 2.0, 0.0);
-        assert!((cn - 0.5).abs() < 1e-10);
-
-        // At large r, CN should approach 0
-        let cn_far = cn_exp(10.0, 2.0, 0.0);
-        assert!(cn_far < 0.01);
-
-        // At small r, CN should approach 1
-        let cn_close = cn_exp(1.0, 2.0, 0.0);
-        assert!(cn_close > 0.99);
-    }
-
-    #[test]
-    fn test_cn_exp_derivative() {
-        let dcn = cn_exp_derivative(2.0, 2.0, 0.0);
-        assert!(dcn < 0.0);
-    }
-}

@@ -802,6 +802,3 @@ fn validate_coordinates(structure: &Structure) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod profile;

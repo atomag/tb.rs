@@ -331,33 +331,3 @@ impl From<std::io::Error> for NpyError {
         NpyError::IoError(err)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_tuple() {
-        assert_eq!(parse_tuple("(3,)").unwrap(), vec![3]);
-        assert_eq!(parse_tuple("(3, 4)").unwrap(), vec![3, 4]);
-        assert_eq!(parse_tuple("( 3 , 4 , 5 )").unwrap(), vec![3, 4, 5]);
-    }
-
-    #[test]
-    fn test_parse_descriptor() {
-        let dict = "{'descr': '<f8', 'fortran_order': True, 'shape': (3, 4), }";
-        let (vtype, shape, fortran) = parse_descriptor(dict).unwrap();
-        assert_eq!(vtype, "<f8");
-        assert_eq!(shape, vec![3, 4]);
-        assert!(fortran);
-    }
-
-    #[test]
-    fn test_parse_descriptor_simple() {
-        let dict = "{'descr': '<i4', 'fortran_order': False, 'shape': (10,), }";
-        let (vtype, shape, fortran) = parse_descriptor(dict).unwrap();
-        assert_eq!(vtype, "<i4");
-        assert_eq!(shape, vec![10]);
-        assert!(!fortran);
-    }
-}

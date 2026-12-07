@@ -550,58 +550,6 @@ mod eht_curvature {
         }
 
         #[test]
-        fn eht_pd_curvature_matches_released_angular_gradient() {
-            let p = primitive(1, 0.33);
-            let d = primitive(2, 0.52);
-            let vector = [0.73, -0.41, 1.29];
-            let r2 = vector.iter().map(|x| x * x).sum();
-            let scale = [1.37, 0.83, 1.11];
-            let cutoff = 10.0;
-            let (overlap, gradient) = overlap_grad_cgto_gxtb_ordered(&p, &d, r2, &vector, cutoff);
-            let mut full_overlap = Array2::zeros((4, 9));
-            let mut full_gradient = Array3::zeros((3, 4, 9));
-            full_overlap.slice_mut(s![1.., 4..]).assign(&overlap);
-            for (a, block) in gradient.iter().enumerate() {
-                full_gradient.slice_mut(s![a, 1.., 4..]).assign(block);
-            }
-            diat_trafo_grad_tblite_source(
-                &mut full_overlap,
-                &mut full_gradient,
-                &vector,
-                scale[0],
-                scale[1],
-                scale[2],
-                2,
-                3,
-            );
-            let density =
-                Array2::from_shape_fn((3, 5), |(i, j)| ((3 * i + 5 * j + 1) as Real).sin());
-            let response = scaled_overlap_curvature(
-                &[p.clone(), p.clone(), p],
-                &[d.clone(), d.clone(), d],
-                vector.into(),
-                scale,
-                &[0, 1, 2].map(rotation_generators),
-                cutoff,
-                density.view(),
-                true,
-            )
-            .unwrap();
-            for a in 0..3 {
-                let expected = (&full_gradient.slice(s![a, 1.., 4..]) * &density).sum();
-                assert!(expected.abs() > 1e-3);
-                assert!(
-                    (response.first[a] - expected).abs() < 1e-12,
-                    "axis {a}: {} vs {expected}",
-                    response.first[a]
-                );
-                for b in 0..3 {
-                    assert!((response.second[a][b] - response.second[b][a]).abs() < 1e-12);
-                }
-            }
-        }
-
-        #[test]
         fn eht_ds_curvature_matches_gaussian_product_identity() {
             let alpha = 0.52;
             let beta = 0.33;

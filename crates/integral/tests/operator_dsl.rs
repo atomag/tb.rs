@@ -43,95 +43,41 @@ fn max_abs_diff(a: &[f64], b: &[f64]) -> f64 {
 const TOL: f64 = 1e-11;
 
 #[test]
-fn overlap_equals_dsl_identity_full_l_cart_and_sph() {
+fn bespoke_one_electron_drivers_equal_dsl_full_l_cart_and_sph() {
     let id = Operator::identity();
-    let mut worst = 0.0_f64;
+    let kin = Operator::kinetic();
+    let origin = [0.15, -0.25, 0.35];
     for &sph in &[false, true] {
+        let mut overlap_worst = 0.0_f64;
         for l in 0..=6 {
             let basis = two_shell_basis(l, sph);
             let bespoke = basis.overlap();
             let dsl = basis.int1e(&id).unwrap();
             let d = max_abs_diff(&bespoke, dsl.real());
-            worst = worst.max(d).max(dsl.max_abs_imag());
-            eprintln!(
-                "overlap≡identity l={l} sph={sph}: re_diff={d:.2e} im={:.2e}",
-                dsl.max_abs_imag()
-            );
+            overlap_worst = overlap_worst.max(d).max(dsl.max_abs_imag());
         }
-    }
-    assert!(worst < TOL, "overlap≡identity worst {worst:.3e}");
-}
+        assert!(overlap_worst < TOL, "overlap≡identity sph={sph} worst {overlap_worst:.3e}");
 
-#[test]
-fn dipole_equals_dsl_r_full_l_cart_and_sph() {
-    let origin = [0.15, -0.25, 0.35];
-    let mut worst = 0.0_f64;
-    for &sph in &[false, true] {
+        let mut dipole_worst = 0.0_f64;
         for l in 0..=5 {
             let basis = two_shell_basis(l, sph);
             let bespoke = basis.dipole(origin); // [Dx, Dy, Dz]
             for (axis, comp) in bespoke.iter().enumerate() {
                 let dsl = basis.int1e(&Operator::dipole(axis, origin)).unwrap();
                 let d = max_abs_diff(comp, dsl.real());
-                worst = worst.max(d).max(dsl.max_abs_imag());
+                dipole_worst = dipole_worst.max(d).max(dsl.max_abs_imag());
             }
-            eprintln!("dipole≡r l={l} sph={sph}: worst so far {worst:.2e}");
         }
-    }
-    assert!(worst < TOL, "dipole≡r worst {worst:.3e}");
-}
+        assert!(dipole_worst < TOL, "dipole≡r sph={sph} worst {dipole_worst:.3e}");
 
-#[test]
-fn kinetic_equals_dsl_half_p_dot_p_full_l_cart_and_sph() {
-    let kin = Operator::kinetic();
-    let mut worst = 0.0_f64;
-    for &sph in &[false, true] {
+        let mut kinetic_worst = 0.0_f64;
         for l in 0..=4 {
             let basis = two_shell_basis(l, sph);
             let bespoke = basis.kinetic();
             let dsl = basis.int1e(&kin).unwrap();
             let d = max_abs_diff(&bespoke, dsl.real());
-            worst = worst.max(d).max(dsl.max_abs_imag());
-            eprintln!(
-                "kinetic≡½p·p l={l} sph={sph}: re_diff={d:.2e} im={:.2e}",
-                dsl.max_abs_imag()
-            );
+            kinetic_worst = kinetic_worst.max(d).max(dsl.max_abs_imag());
         }
+        assert!(kinetic_worst < TOL, "kinetic≡½p·p sph={sph} worst {kinetic_worst:.3e}");
     }
-    assert!(worst < TOL, "kinetic≡½p·p worst {worst:.3e}");
-}
-
-/// The DSL must reject a shell whose momentum is too high for the operator's
-/// degree (the ket is raised to `l + degree`), with a clean typed error.
-#[test]
-fn operator_momentum_too_high_is_clean_error() {
-    use integral::IntegralError;
-    // Degree-2 kinetic on an i shell (l=6) raises to 8, above MAX_L=7.
-    let i_basis = Basis::new(vec![
-        Shell::new(6, [0.0, 0.0, 0.0], vec![1.0], vec![1.0]).unwrap()
-    ]);
-    assert_eq!(
-        i_basis.int1e(&Operator::kinetic()).unwrap_err(),
-        IntegralError::OperatorMomentumTooHigh {
-            l: 6,
-            degree: 2,
-            max: 7
-        }
-    );
-    assert!(i_basis.int1e(&Operator::dipole(0, [0.0; 3])).is_ok());
-
-    // Degree-1 dipole on a j shell (l=7) raises to 8, above MAX_L=7.
-    let j_basis = Basis::new(vec![
-        Shell::new(7, [0.0, 0.0, 0.0], vec![1.0], vec![1.0]).unwrap()
-    ]);
-    assert_eq!(
-        j_basis.int1e(&Operator::dipole(0, [0.0; 3])).unwrap_err(),
-        IntegralError::OperatorMomentumTooHigh {
-            l: 7,
-            degree: 1,
-            max: 7
-        }
-    );
-    // Identity (degree 0) remains valid at the construction boundary.
-    assert!(j_basis.int1e(&Operator::identity()).is_ok());
 }

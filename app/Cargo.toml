@@ -39,7 +39,7 @@ required-features = ["audit-tools"]
 [dependencies]
 atomio = { path = "../crates/atomio", default-features = false }
 mctc.workspace = true
-tb = { workspace = true, features = ["enzyme"] }
+tb.workspace = true
 stda.workspace = true
 nalgebra.workspace = true
 ndarray.workspace = true

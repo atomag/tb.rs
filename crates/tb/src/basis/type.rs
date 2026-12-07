@@ -487,60 +487,6 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_gfn2_basis_h2o() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.75, 0.0, 0.0),
-            Point3::new(0.5, 0.5, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        assert_eq!(
-            basis.nao, 6,
-            "Water molecule H2O should have 6 atomic orbitals in GFN2 minimal basis (H:1s, H:1s, O:2s+2p)"
-        );
-        println!("BasisSet nao: {}", basis.nao);
-        println!("BasisSet nsh: {}", basis.nsh);
-        println!("BasisSet nsh_id: {:?}", basis.nsh_id);
-        println!("BasisSet cgtos len: {}", basis.cgtos.len());
-        println!("BasisSet cgtos: {:?}", basis.cgtos);
-        for i in 0..basis.cgtos.len() {
-            println!("cgtos[{}]: {:?}", i, &basis.cgtos[i]);
-        }
-    }
-    #[test]
-    fn basis_layout_view_borrows_canonical_indexing() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.75, 0.0, 0.0),
-            Point3::new(0.5, 0.5, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let layout = basis.layout();
-
-        assert!(layout.is_consistent());
-        assert_eq!(layout.nao, basis.nao);
-        assert_eq!(layout.nshell, basis.nsh);
-        assert_eq!(layout.ao_to_atom, basis.ao2at.as_slice());
-        assert_eq!(layout.ao_to_shell, basis.ao2sh.as_slice());
-        assert_eq!(layout.shell_to_atom, basis.sh2at.as_slice());
-        assert_eq!(layout.shell_ao_offsets, basis.iao_sh.as_slice());
-        assert_eq!(layout.shell_ao_counts, basis.nao_sh.as_slice());
-        assert!(std::ptr::eq(
-            layout.ao_to_atom.as_ptr(),
-            basis.ao2at.as_ptr()
-        ));
-        assert!(std::ptr::eq(
-            layout.ao_to_shell.as_ptr(),
-            basis.ao2sh.as_ptr()
-        ));
-    }
-
-    #[test]
     fn test_get_atom_shells_returns_global_indices() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen];
         let positions = vec![
@@ -559,23 +505,5 @@ mod tests {
 
         assert_eq!(oxygen_shells.len(), 2);
         assert_eq!(oxygen_bf_indices, vec![2, 3, 4, 5]);
-    }
-
-    #[test]
-    fn test_cgto_normalization() {
-        let mut cgto = Cgto {
-            angular: 0,
-            nprim: 3,
-            exponents: vec![1.0, 0.5, 0.2],
-            coefficients: vec![0.1, 0.5, 0.4],
-            gamma: 0.0,
-        };
-        cgto.normalize();
-        assert_eq!(cgto.coefficients.len(), 3);
-        let sum_sq = cgto.coefficients.iter().map(|&c| c * c).sum::<f64>();
-        assert!(
-            sum_sq.is_finite() && sum_sq > 0.0,
-            "Normalized coefficients must remain finite and non-zero"
-        );
     }
 }

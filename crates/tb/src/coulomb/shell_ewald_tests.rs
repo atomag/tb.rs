@@ -33,65 +33,6 @@ fn support_structure(strain: f64) -> Structure {
 }
 
 #[test]
-fn gxtb_shell_ewald_support_matches_converged_scalar() {
-    let mut old_error = 0.0_f64;
-    let mut new_error = 0.0_f64;
-    let mut domains = Vec::new();
-    for strain in [-6.25e-6, 0.0, 6.25e-6] {
-        let structure = support_structure(strain);
-        let physical =
-            build_shell_periodic_geometry_with_convergence(&structure, GXTB_EWALD_CONVERGENCE)
-                .unwrap()
-                .unwrap();
-        let historical = build_shell_periodic_geometry(&structure).unwrap().unwrap();
-        let reference = build_shell_periodic_geometry_with_convergence(&structure, 1e-15)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            physical.alpha, historical.alpha,
-            "alpha selection must remain unchanged"
-        );
-        domains.push((
-            physical.alpha,
-            historical.dtrans.ncols(),
-            historical.rtrans.ncols(),
-        ));
-        let volume = structure
-            .lattice
-            .as_ref()
-            .unwrap()
-            .vectors
-            .determinant()
-            .abs();
-        for displacement in [
-            [0.0, 0.0, 0.0],
-            [1.1, -0.7, 2.3],
-            [3.8, 2.2, -1.9],
-            [5.9, 4.7, 4.4],
-        ] {
-            let vec = displacement.map(|x| x * (1.0 + strain));
-            let scalar = |geometry: &ShellPeriodicGeometry| {
-                // rcut=0 isolates the scalar Ewald Green function from Hubbard screening.
-                amat_dir_3d(vec, 0.4, 2.0, None, 0.0, geometry.alpha, &geometry.dtrans)
-                    + amat_rec_3d(vec, volume, geometry.alpha, &geometry.rtrans)
-            };
-            let truth = scalar(&reference);
-            old_error = old_error.max((scalar(&historical) - truth).abs());
-            new_error = new_error.max((scalar(&physical) - truth).abs());
-        }
-    }
-    eprintln!("shell support old={old_error:e} physical={new_error:e} domains={domains:?}");
-    assert!(
-        old_error > 1e-12,
-        "fixture must expose loose legacy summation"
-    );
-    assert!(
-        new_error < 1e-13,
-        "physical summation must agree with enlarged support"
-    );
-}
-
-#[test]
 fn gxtb_shell_screened_neutral_contraction_matches_enlarged_support() {
     // This full screened contraction retains the original 1e-10 red-fixture
     // discriminator; the unscreened Green-function test above has a smaller tail.

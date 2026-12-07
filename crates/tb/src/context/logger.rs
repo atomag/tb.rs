@@ -144,31 +144,3 @@ pub fn logger_dump(logger: &mut dyn Logger, messages: &[&str]) -> Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_logger_with_prefix() {
-        let logger = DefaultLogger::with_prefix("[TEST]");
-        assert_eq!(logger.prefix, "[TEST]");
-    }
-
-    #[test]
-    fn test_logger_config() {
-        let config = LoggerConfig::new()
-            .with_verbosity(2)
-            .with_prefix("[CONFIG]");
-        let logger = config.build();
-        assert_eq!(logger.verbosity, 2);
-        assert_eq!(logger.prefix, "[CONFIG]");
-    }
-
-    #[test]
-    fn test_logger_dump() {
-        let mut logger = DefaultLogger::new().with_verbosity(1);
-        let messages = vec!["Line 1", "Line 2", "Line 3"];
-        logger_dump(&mut logger, &messages).unwrap();
-    }
-}

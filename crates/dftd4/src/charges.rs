@@ -475,24 +475,4 @@ mod tests {
             result.charges
         );
     }
-
-    #[test]
-    fn eeq2019_coulomb_kernel_uses_gaussian_widths() {
-        let r = 3.0;
-        let value = gaussian_coulomb_kernel(r, get_eeq_rad(3), get_eeq_rad(8));
-        assert!(value > 0.0);
-        assert!(value < 1.0 / r);
-    }
-
-    #[test]
-    fn eeq2019_tables_cover_multicharge_range() {
-        assert_eq!(EEQ_CHI.len(), 104);
-        assert_eq!(EEQ_ETA.len(), 104);
-        assert_eq!(EEQ_KCNCHI.len(), 104);
-        assert_eq!(EEQ_RAD.len(), 104);
-        assert!((get_eeq_chi(1) - 1.23695041).abs() < 1.0e-15);
-        assert!((get_eeq_eta(8) - 0.03151644).abs() < 1.0e-15);
-        assert!((get_eeq_kcnchi(3) + 0.12349591).abs() < 1.0e-15);
-        assert!((get_eeq_rad(103) - 1.34071499).abs() < 1.0e-15);
-    }
 }

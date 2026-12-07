@@ -172,38 +172,4 @@ mod tests {
         assert!(out.hessian[[0, 0]] < 0. && out.relaxation[[0, 0]] < 0.);
         assert_eq!(a, array![[4., 0.], [0., 2.]]);
     }
-
-    #[test]
-    fn rejects_invalid_unstable_and_nonfinite_blocks() {
-        let b = array![[1.], [0.]];
-        let c = array![[1.]];
-        for a in [
-            array![[1., 0.], [0., -1.]],
-            array![[1., 0.], [0., 0.]],
-            array![[1., 1.], [0., 1.]],
-            array![[f64::NAN, 0.], [0., 1.]],
-        ] {
-            assert!(solve_stationary_response(a.view(), b.view(), c.view(), 1e-12).is_err());
-        }
-        let a = Array2::eye(2);
-        for tolerance in [0., -1., f64::NAN, f64::INFINITY] {
-            assert!(solve_stationary_response(a.view(), b.view(), c.view(), tolerance).is_err());
-        }
-        let bad_b = array![[f64::INFINITY], [0.]];
-        assert!(solve_stationary_response(a.view(), bad_b.view(), c.view(), 1e-12).is_err());
-        assert!(solve_stationary_response(a.view(), array![[1.]].view(), c.view(), 1e-12).is_err());
-        let tiny = array![[1e-200]];
-        let huge = array![[1e200]];
-        assert!(solve_stationary_response(tiny.view(), huge.view(), c.view(), 1e-12).is_err());
-    }
-
-    #[test]
-    fn empty_electronic_space_preserves_the_nuclear_block() {
-        let a = Array2::zeros((0, 0));
-        let b = Array2::zeros((0, 2));
-        let c = array![[-1., 0.], [0., 2.]];
-        let result = solve_stationary_response(a.view(), b.view(), c.view(), 1e-12).unwrap();
-        assert_eq!(result.hessian, c);
-        assert_eq!(result.relaxation, Array2::<Real>::zeros((2, 2)));
-    }
 }

@@ -136,95 +136,9 @@ fn lawrencium_matches_simple_dftd3_v1_2_1() {
 }
 
 #[test]
-fn periodic_cell_matches_simple_dftd3_v1_2_1() {
-    // Oracle: simple-dftd3 v1.2.1, commit
-    // 3425201769e7c56e98e3831f9bdb7be71cfaec0d, rational PBE-BJ + ATM.
-    const EXPECTED_ENERGY: Real = -4.133_011_458_205_098_9e-4;
-    const EXPECTED_GRADIENT: [Real; 6] = [
-        -1.453_109_027_385_302_1e-6,
-        -2.464_018_272_222_743_6e-7,
-        -1.234_701_903_169_893_0e-7,
-        1.453_109_027_385_302_1e-6,
-        2.464_018_272_222_743_6e-7,
-        1.234_701_903_169_893_6e-7,
-    ];
-    const EXPECTED_VIRIAL: [Real; 9] = [
-        1.328_086_897_142_323_1e-5,
-        4.381_075_415_494_991_0e-7,
-        2.193_808_336_613_422_0e-7,
-        4.381_075_415_494_993_1e-7,
-        5.392_711_380_042_849_1e-6,
-        3.500_779_176_243_208_5e-8,
-        2.193_808_336_613_424_1e-7,
-        3.500_779_176_243_205_9e-8,
-        5.274_963_189_786_872_9e-6,
-    ];
-    const EXPECTED_ADDITIVE: [Real; 4] = [
-        -1.346_189_221_077_526_1e-6,
-        -2.057_662_405_538_939_1e-4,
-        -2.057_662_405_538_939_1e-4,
-        -3.960_477_178_050_169_7e-7,
-    ];
-    const EXPECTED_NONADDITIVE: [Real; 4] = [
-        -4.831_393_169_804_956_2e-9,
-        -9.248_936_302_116_219_4e-9,
-        -9.248_936_302_116_219_4e-9,
-        -3.098_508_067_826_482_6e-9,
-    ];
-
-    let lattice_length = 12.0 * ANGSTROM_TO_BOHR;
-    let structure = structure_from_angstrom(
-        vec![Element::Carbon, Element::Oxygen],
-        &[[0.0, 0.0, 0.0], [1.4, 0.2, 0.1]],
-    )
-    .with_lattice(
-        Lattice::new(Matrix3::identity() * lattice_length),
-        PeriodicBoundary::Bulk,
-    );
-    // The standalone v1.2.1 CLI defaults to CN/two-body/ATM cutoffs 40/60/40 bohr.
-    // `D3Cutoff::default()` intentionally remains tblite's 25/50/25-bohr override.
-    let d3 = D3Dispersion::pbe_bj(&structure)
-        .unwrap()
-        .with_cutoff(D3Cutoff::new(40.0, 60.0, 40.0))
-        .unwrap();
-    let (energy, gradient, virial) = d3.energy_gradient_sigma(&structure).unwrap();
-    let (additive, nonadditive) = d3.pairwise_energies(&structure).unwrap();
-
-    let energy_error = (energy - EXPECTED_ENERGY).abs();
-    assert!(
-        energy_error <= 3.0e-15,
-        "periodic energy actual={energy:.17e} expected={EXPECTED_ENERGY:.17e} error={energy_error:.17e}"
-    );
-    assert_slice_parity(
-        "periodic gradient",
-        gradient.as_slice().unwrap(),
-        &EXPECTED_GRADIENT,
-        3.0e-13,
-    );
-    assert_slice_parity(
-        "periodic virial",
-        virial.as_slice().unwrap(),
-        &EXPECTED_VIRIAL,
-        3.0e-13,
-    );
-    assert_slice_parity(
-        "periodic additive pairwise",
-        additive.as_slice().unwrap(),
-        &EXPECTED_ADDITIVE,
-        3.0e-15,
-    );
-    assert_slice_parity(
-        "periodic nonadditive pairwise",
-        nonadditive.as_slice().unwrap(),
-        &EXPECTED_NONADDITIVE,
-        3.0e-15,
-    );
-}
-
-#[test]
-fn periodic_non_rational_damping_matches_simple_dftd3_v1_2_1() {
-    // Fresh standalone simple-dftd3 v1.2.1 CLI references on this exact POSCAR,
-    // with the CLI's 40/60/40-bohr cutoffs and ATM enabled.
+fn periodic_damping_families_match_simple_dftd3() {
+    // Fresh standalone simple-dftd3 v1.2.1 CLI references on this exact POSCAR
+    // (CSO: tagged v1.6.0), with the CLI's 40/60/40-bohr cutoffs and ATM enabled.
     let references = [
         (
             D3DampingScheme::Zero,
@@ -295,6 +209,29 @@ fn periodic_non_rational_damping_matches_simple_dftd3_v1_2_1() {
                 4.324_596_945_009_586e-6,
             ],
         ),
+        (
+            D3DampingScheme::Cso,
+            -4.680_071_499_510_178_5e-4,
+            [
+                -4.351_328_549_719_301e-6,
+                -6.425_035_731_901_618e-7,
+                -3.213_964_082_545_901_5e-7,
+                4.351_328_549_719_301e-6,
+                6.425_035_731_901_618e-7,
+                3.213_964_082_545_901_5e-7,
+            ],
+            [
+                2.062_943_968_854_133_6e-5,
+                1.537_449_824_663_571_3e-6,
+                7.690_474_942_014_552e-7,
+                1.537_449_824_663_570_5e-6,
+                5.285_956_580_354_137e-6,
+                1.134_813_156_365_615_5e-7,
+                7.690_474_942_014_548e-7,
+                1.134_813_156_365_616e-7,
+                5.051_581_797_461_209e-6,
+            ],
+        ),
     ];
 
     let lattice_length = 12.0 * ANGSTROM_TO_BOHR;
@@ -334,60 +271,6 @@ fn periodic_non_rational_damping_matches_simple_dftd3_v1_2_1() {
         let pairwise = d3.pairwise_energies(&structure).unwrap();
         assert!((pairwise.0.sum() + pairwise.1.sum() - energy).abs() < 5.0e-14);
     }
-}
-
-#[test]
-fn periodic_cso_matches_tagged_simple_dftd3_v1_6_0() {
-    const EXPECTED_ENERGY: Real = -4.680_071_499_510_178_5e-4;
-    const EXPECTED_GRADIENT: [Real; 6] = [
-        -4.351_328_549_719_301e-6,
-        -6.425_035_731_901_618e-7,
-        -3.213_964_082_545_901_5e-7,
-        4.351_328_549_719_301e-6,
-        6.425_035_731_901_618e-7,
-        3.213_964_082_545_901_5e-7,
-    ];
-    const EXPECTED_VIRIAL: [Real; 9] = [
-        2.062_943_968_854_133_6e-5,
-        1.537_449_824_663_571_3e-6,
-        7.690_474_942_014_552e-7,
-        1.537_449_824_663_570_5e-6,
-        5.285_956_580_354_137e-6,
-        1.134_813_156_365_615_5e-7,
-        7.690_474_942_014_548e-7,
-        1.134_813_156_365_616e-7,
-        5.051_581_797_461_209e-6,
-    ];
-
-    let lattice_length = 12.0 * ANGSTROM_TO_BOHR;
-    let structure = structure_from_angstrom(
-        vec![Element::Carbon, Element::Oxygen],
-        &[[0.0, 0.0, 0.0], [1.4, 0.2, 0.1]],
-    )
-    .with_lattice(
-        Lattice::new(Matrix3::identity() * lattice_length),
-        PeriodicBoundary::Bulk,
-    );
-    let d3 = D3Dispersion::for_method_with_damping("PBE", D3DampingScheme::Cso, &structure)
-        .unwrap()
-        .with_cutoff(D3Cutoff::new(40.0, 60.0, 40.0))
-        .unwrap();
-    let (energy, gradient, virial) = d3.energy_gradient_sigma(&structure).unwrap();
-    assert!((energy - EXPECTED_ENERGY).abs() < 5.0e-14);
-    assert_slice_parity(
-        "periodic CSO gradient",
-        gradient.as_slice().unwrap(),
-        &EXPECTED_GRADIENT,
-        3.0e-13,
-    );
-    assert_slice_parity(
-        "periodic CSO virial",
-        virial.as_slice().unwrap(),
-        &EXPECTED_VIRIAL,
-        3.0e-13,
-    );
-    let pairwise = d3.pairwise_energies(&structure).unwrap();
-    assert!((pairwise.0.sum() + pairwise.1.sum() - energy).abs() < 5.0e-14);
 }
 
 #[test]

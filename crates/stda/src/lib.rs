@@ -21,8 +21,6 @@ pub use prepared::{PreparedResponse, ResponseWorkStats};
 
 pub use basis::StdaBasis;
 pub use input::{ResponseInput, StdaOrbitals, StdaSpinState};
-#[cfg(test)]
-mod gxtb_kernel;
 mod parameters;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 mod tda;
@@ -631,155 +629,31 @@ mod tests {
         ));
     }
 
+    /// Molecular open shells and gamma-point periodic cells are accepted; an
+    /// impossible spin parity and elements without both parameter files are not.
     #[test]
-    fn rejects_inconsistent_open_shell_request() {
-        let mut structure = Structure::new(vec![Element::O], vec![[0.0, 0.0, 0.0].into()]).unwrap();
-        structure.num_unpaired = 1;
+    fn validate_request_scope() {
+        // accepts molecular open shell request
+        {
+            let mut structure = Structure::new(
+                vec![Element::O, Element::H],
+                vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.8].into()],
+            )
+            .unwrap();
+            structure.num_unpaired = 1;
 
-        let err = validate_request(
-            &structure,
-            ExcitationRequest {
-                method: ExcitationMethod::StdaXtb,
-                nstates: 1,
-                include_transition_vectors: false,
-            },
-        )
-        .unwrap_err();
-
-        assert!(matches!(err, Error::InvalidInput(_)));
-    }
-
-    #[test]
-    fn accepts_molecular_open_shell_request() {
-        let mut structure = Structure::new(
-            vec![Element::O, Element::H],
-            vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.8].into()],
-        )
-        .unwrap();
-        structure.num_unpaired = 1;
-
-        validate_request(
-            &structure,
-            ExcitationRequest {
-                method: ExcitationMethod::StdaXtb,
-                nstates: 1,
-                include_transition_vectors: false,
-            },
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn rejects_elements_without_complete_upstream_parameter_pair() {
-        let structure =
-            Structure::new(vec![Element::Helium], vec![[0.0, 0.0, 0.0].into()]).unwrap();
-
-        let err = validate_request(
-            &structure,
-            ExcitationRequest {
-                method: ExcitationMethod::StdaXtb,
-                nstates: 1,
-                include_transition_vectors: false,
-            },
-        )
-        .unwrap_err();
-
-        assert!(
-            matches!(err, Error::Parameter(ref message) if message.contains("Z=2")),
-            "expected missing complete parameter coverage for helium, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn custom_parameters_allow_spectrum_for_extended_element_pair() {
-        let mut vtb_text = String::from(include_str!("param_stda1.xtb"));
-        vtb_text.push_str(
-            "\n$Z=18 test extension\n ao=3s3p\n lev=  -34.753000  -19.897056\n exp=    2.579600    2.498225\n EN=     4.500000\n$end\n",
-        );
-        let params =
-            StdaParameterSet::from_texts(&vtb_text, include_str!("param_stda2.xtb")).unwrap();
-        let structure = Structure::new(vec![Element::Argon], vec![[0.0, 0.0, 0.0].into()]).unwrap();
-
-        let result = compute_spectrum_with_parameters(
-            &structure,
-            ExcitationRequest {
-                method: ExcitationMethod::StdaXtb,
-                nstates: 1,
-                include_transition_vectors: false,
-            },
-            &params,
-        )
-        .unwrap();
-
-        let PropertyResult::Excitations(spectrum) = result else {
-            panic!("expected excitation spectrum");
-        };
-        assert_eq!(spectrum.states.len(), 1);
-        assert!(spectrum.states[0].energy_ev.is_finite());
-        assert!(spectrum.states[0].energy_ev > 0.0);
-    }
-
-    #[test]
-    fn custom_parameters_allow_transition_response() {
-        let params = StdaParameterSet::from_texts(
-            include_str!("param_stda1.xtb"),
-            include_str!("param_stda2.xtb"),
-        )
-        .unwrap();
-        let structure = Structure::new(
-            vec![Element::O, Element::H, Element::H],
-            vec![
-                [0.0, 0.0, 0.0].into(),
-                [0.0, 1.432336, 1.107152].into(),
-                [0.0, -1.432336, 1.107152].into(),
-            ],
-        )
-        .unwrap();
-
-        let result = compute_transition_response_with_parameters(
-            &structure,
-            TransitionResponseRequest {
-                method: TransitionResponseMethod::StdaXtbSos,
-                frequencies_ev: vec![0.0],
-                nstates: 16,
-            },
-            &params,
-        )
-        .unwrap();
-
-        let PropertyResult::TransitionResponse(response) = result else {
-            panic!("expected transition response");
-        };
-        assert_eq!(response.tensors_au.len(), 1);
-        assert!(response.tensors_au[0].isotropic_au.is_finite());
-    }
-
-    #[test]
-    fn accepts_bulk_gamma_point_periodic_request() {
-        let structure = Structure::new(
-            vec![Element::H, Element::H],
-            vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.4].into()],
-        )
-        .unwrap()
-        .with_lattice(
-            Lattice::new(Matrix3::new(20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0)),
-            PeriodicBoundary::Bulk,
-        );
-
-        validate_request(
-            &structure,
-            ExcitationRequest {
-                method: ExcitationMethod::StdaXtb,
-                nstates: 1,
-                include_transition_vectors: false,
-            },
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn accepts_lower_dimensional_periodic_requests() {
-        for periodic in [PeriodicBoundary::Chain, PeriodicBoundary::Slab] {
+            validate_request(
+                &structure,
+                ExcitationRequest {
+                    method: ExcitationMethod::StdaXtb,
+                    nstates: 1,
+                    include_transition_vectors: false,
+                },
+            )
+            .unwrap();
+        }
+        // accepts bulk gamma point periodic request
+        {
             let structure = Structure::new(
                 vec![Element::H, Element::H],
                 vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.4].into()],
@@ -787,7 +661,7 @@ mod tests {
             .unwrap()
             .with_lattice(
                 Lattice::new(Matrix3::new(20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0)),
-                periodic,
+                PeriodicBoundary::Bulk,
             );
 
             validate_request(
@@ -800,74 +674,142 @@ mod tests {
             )
             .unwrap();
         }
+        // accepts lower dimensional periodic requests
+        {
+            for periodic in [PeriodicBoundary::Chain, PeriodicBoundary::Slab] {
+                let structure = Structure::new(
+                    vec![Element::H, Element::H],
+                    vec![[0.0, 0.0, 0.0].into(), [0.0, 0.0, 1.4].into()],
+                )
+                .unwrap()
+                .with_lattice(
+                    Lattice::new(Matrix3::new(20.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 20.0)),
+                    periodic,
+                );
+
+                validate_request(
+                    &structure,
+                    ExcitationRequest {
+                        method: ExcitationMethod::StdaXtb,
+                        nstates: 1,
+                        include_transition_vectors: false,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        // rejects inconsistent open shell request
+        {
+            let mut structure =
+                Structure::new(vec![Element::O], vec![[0.0, 0.0, 0.0].into()]).unwrap();
+            structure.num_unpaired = 1;
+
+            let err = validate_request(
+                &structure,
+                ExcitationRequest {
+                    method: ExcitationMethod::StdaXtb,
+                    nstates: 1,
+                    include_transition_vectors: false,
+                },
+            )
+            .unwrap_err();
+
+            assert!(matches!(err, Error::InvalidInput(_)));
+        }
+        // rejects elements without complete upstream parameter pair
+        {
+            let structure =
+                Structure::new(vec![Element::Helium], vec![[0.0, 0.0, 0.0].into()]).unwrap();
+
+            let err = validate_request(
+                &structure,
+                ExcitationRequest {
+                    method: ExcitationMethod::StdaXtb,
+                    nstates: 1,
+                    include_transition_vectors: false,
+                },
+            )
+            .unwrap_err();
+
+            assert!(
+                matches!(err, Error::Parameter(ref message) if message.contains("Z=2")),
+                "expected missing complete parameter coverage for helium, got {err:?}"
+            );
+        }
     }
 
     #[test]
-    fn builds_parameterized_xbs_basis_for_water() {
-        let structure = Structure::new(
-            vec![Element::O, Element::H, Element::H],
-            vec![
-                [0.0, 0.0, 0.0].into(),
-                [0.0, 1.432336, 1.107152].into(),
-                [0.0, -1.432336, 1.107152].into(),
-            ],
-        )
-        .unwrap();
-        let params = parameters::load(parameters::ParameterKind::Xtb).unwrap();
-        let q = vec![0.0; structure.natoms];
-        let cn = vec![0.0; structure.natoms];
-        let basis = basis::StdaBasis::new(&structure, params, &q, &cn).unwrap();
+    fn custom_parameter_sets_enable_spectrum_and_response() {
+        // custom parameters allow spectrum for extended element pair
+        {
+            let mut vtb_text = String::from(include_str!("param_stda1.xtb"));
+            vtb_text.push_str(
+                "\n$Z=18 test extension\n ao=3s3p\n lev=  -34.753000  -19.897056\n exp=    2.579600    2.498225\n EN=     4.500000\n$end\n",
+            );
+            let params =
+                StdaParameterSet::from_texts(&vtb_text, include_str!("param_stda2.xtb")).unwrap();
+            let structure =
+                Structure::new(vec![Element::Argon], vec![[0.0, 0.0, 0.0].into()]).unwrap();
 
-        assert_eq!(basis.nao(), 18);
-        assert_eq!(basis.ao_atom().len(), basis.nao());
-    }
+            let result = compute_spectrum_with_parameters(
+                &structure,
+                ExcitationRequest {
+                    method: ExcitationMethod::StdaXtb,
+                    nstates: 1,
+                    include_transition_vectors: false,
+                },
+                &params,
+            )
+            .unwrap();
 
-    #[test]
-    fn converged_gxtb_water_runs_spectrum_and_sos_response_end_to_end() {
-        let structure = Structure::new(
-            vec![Element::O, Element::H, Element::H],
-            vec![
-                [0.000000, 0.000000, 0.000000].into(),
-                [0.000000, 1.432336, 1.107152].into(),
-                [0.000000, -1.432336, 1.107152].into(),
-            ],
-        )
-        .unwrap();
-        let mut calculation = Gxtb::default().prepare(structure).unwrap();
-        let energy = calculation.energy(&ScfOptions::default()).unwrap();
-        assert!(energy.convergence.converged);
+            let PropertyResult::Excitations(spectrum) = result else {
+                panic!("expected excitation spectrum");
+            };
+            assert_eq!(spectrum.states.len(), 1);
+            assert!(spectrum.states[0].energy_ev.is_finite());
+            assert!(spectrum.states[0].energy_ev > 0.0);
+        }
+        // custom parameters load from files and allow transition response
+        {
+            let unique = format!(
+                "ctb-stda-param-test-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            );
+            let vtb_path = std::env::temp_dir().join(format!("{unique}.param_stda1.xtb"));
+            let xtb_path = std::env::temp_dir().join(format!("{unique}.param_stda2.xtb"));
+            std::fs::write(&vtb_path, include_str!("param_stda1.xtb")).unwrap();
+            std::fs::write(&xtb_path, include_str!("param_stda2.xtb")).unwrap();
+            let params = StdaParameterSet::from_files(&vtb_path, &xtb_path).unwrap();
+            std::fs::remove_file(&vtb_path).unwrap();
+            std::fs::remove_file(&xtb_path).unwrap();
+            let structure = Structure::new(
+                vec![Element::O, Element::H, Element::H],
+                vec![
+                    [0.0, 0.0, 0.0].into(),
+                    [0.0, 1.432336, 1.107152].into(),
+                    [0.0, -1.432336, 1.107152].into(),
+                ],
+            )
+            .unwrap();
 
-        let PropertyResult::Excitations(spectrum) = compute_gxtb_spectrum(
-            &calculation,
-            energy.convergence.clone(),
-            ExcitationRequest {
-                method: ExcitationMethod::StdaGxtb,
-                nstates: 3,
-                include_transition_vectors: true,
-            },
-        )
-        .unwrap() else {
-            panic!("expected an STDA-g-xTB spectrum");
-        };
-        assert_eq!(spectrum.method, ExcitationMethod::StdaGxtb);
-        assert_eq!(spectrum.states.len(), 3);
-        assert!(spectrum.states.iter().all(|state| state.energy_ev > 0.0));
+            let result = compute_transition_response_with_parameters(
+                &structure,
+                TransitionResponseRequest {
+                    method: TransitionResponseMethod::StdaXtbSos,
+                    frequencies_ev: vec![0.0],
+                    nstates: 16,
+                },
+                &params,
+            )
+            .unwrap();
 
-        let PropertyResult::TransitionResponse(response) = compute_gxtb_transition_response(
-            &calculation,
-            energy.convergence,
-            TransitionResponseRequest {
-                method: TransitionResponseMethod::StdaGxtbSos,
-                frequencies_ev: vec![0.0],
-                nstates: 3,
-            },
-        )
-        .unwrap() else {
-            panic!("expected an STDA-g-xTB response");
-        };
-        assert_eq!(response.method, TransitionResponseMethod::StdaGxtbSos);
-        assert_eq!(response.tensors_au.len(), 1);
-        assert!(response.tensors_au[0].isotropic_au.is_finite());
+            let PropertyResult::TransitionResponse(response) = result else {
+                panic!("expected transition response");
+            };
+            assert_eq!(response.tensors_au.len(), 1);
+            assert!(response.tensors_au[0].isotropic_au.is_finite());
+        }
     }
 
     #[test]

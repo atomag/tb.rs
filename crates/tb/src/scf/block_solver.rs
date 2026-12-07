@@ -1126,31 +1126,31 @@ mod tests {
     }
 
     #[test]
-    fn exact_scf_graph_splits_separated_waters() {
-        let structure = two_water_structure(120.0);
-        let basis = BasisSet::new_gfn2(&structure).expect("basis");
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
-        let geometry =
-            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
-        let geometry = geometry.as_problem();
-        let blocks =
-            exact_scf_ao_blocks(&basis, &geometry.integrals, &geometry.h0_matrix).expect("blocks");
-        assert_eq!(blocks.len(), 2);
-        assert_eq!(blocks.iter().map(Vec::len).collect::<Vec<_>>(), vec![6, 6]);
-    }
-
-    #[test]
-    fn exact_scf_graph_keeps_nearby_waters_connected() {
-        let structure = two_water_structure(4.0);
-        let basis = BasisSet::new_gfn2(&structure).expect("basis");
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
-        let geometry =
-            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
-        let geometry = geometry.as_problem();
-        let blocks =
-            exact_scf_ao_blocks(&basis, &geometry.integrals, &geometry.h0_matrix).expect("blocks");
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].len(), basis.nao());
+    fn exact_scf_graph_splits_only_disconnected_waters() {
+        {
+            let structure = two_water_structure(120.0);
+            let basis = BasisSet::new_gfn2(&structure).expect("basis");
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+            let geometry =
+                build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+            let geometry = geometry.as_problem();
+            let blocks =
+                exact_scf_ao_blocks(&basis, &geometry.integrals, &geometry.h0_matrix).expect("blocks");
+            assert_eq!(blocks.len(), 2);
+            assert_eq!(blocks.iter().map(Vec::len).collect::<Vec<_>>(), vec![6, 6]);
+        }
+        {
+            let structure = two_water_structure(4.0);
+            let basis = BasisSet::new_gfn2(&structure).expect("basis");
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+            let geometry =
+                build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+            let geometry = geometry.as_problem();
+            let blocks =
+                exact_scf_ao_blocks(&basis, &geometry.integrals, &geometry.h0_matrix).expect("blocks");
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0].len(), basis.nao());
+        }
     }
 
     #[test]
@@ -1208,61 +1208,61 @@ mod tests {
     }
 
     #[test]
-    fn block_eigensolver_rejects_off_block_fock_entries_when_validating() {
-        let structure = two_water_structure(120.0);
-        let basis = BasisSet::new_gfn2(&structure).expect("basis");
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
-        let geometry =
-            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
-        let geometry = geometry.as_problem();
-        let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
-            &basis,
-            &geometry.integrals,
-            &geometry.h0_matrix,
-            ScfEigensolver::Sygvd,
-        )
-        .expect("block solver")
-        .expect("separated water blocks");
-        block_solver.validate_fock_blocks = true;
+    fn block_eigensolver_validation_rejects_off_block_upper_entries_only() {
+        {
+            let structure = two_water_structure(120.0);
+            let basis = BasisSet::new_gfn2(&structure).expect("basis");
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+            let geometry =
+                build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+            let geometry = geometry.as_problem();
+            let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+                &basis,
+                &geometry.integrals,
+                &geometry.h0_matrix,
+                ScfEigensolver::Sygvd,
+            )
+            .expect("block solver")
+            .expect("separated water blocks");
+            block_solver.validate_fock_blocks = true;
 
-        let first_second_block_ao = block_solver.blocks[1].indices[0];
-        let mut fock = (*geometry.h0_matrix).clone();
-        fock[[0, first_second_block_ao]] = 1.0e-6;
-        let mut eigenvalues = Array1::zeros(basis.nao());
-        let err = block_solver
-            .solve_into(&mut fock, &mut eigenvalues)
-            .expect_err("off-block entry must be rejected");
-        assert!(
-            err.to_string().contains("off-block Fock entry"),
-            "unexpected error: {err}"
-        );
-    }
+            let first_second_block_ao = block_solver.blocks[1].indices[0];
+            let mut fock = (*geometry.h0_matrix).clone();
+            fock[[0, first_second_block_ao]] = 1.0e-6;
+            let mut eigenvalues = Array1::zeros(basis.nao());
+            let err = block_solver
+                .solve_into(&mut fock, &mut eigenvalues)
+                .expect_err("off-block entry must be rejected");
+            assert!(
+                err.to_string().contains("off-block Fock entry"),
+                "unexpected error: {err}"
+            );
+        }
+        {
+            let structure = two_water_structure(120.0);
+            let basis = BasisSet::new_gfn2(&structure).expect("basis");
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+            let geometry =
+                build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+            let geometry = geometry.as_problem();
+            let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+                &basis,
+                &geometry.integrals,
+                &geometry.h0_matrix,
+                ScfEigensolver::Sygvd,
+            )
+            .expect("block solver")
+            .expect("separated water blocks");
+            block_solver.validate_fock_blocks = true;
 
-    #[test]
-    fn block_eigensolver_validation_ignores_lower_triangle_scratch() {
-        let structure = two_water_structure(120.0);
-        let basis = BasisSet::new_gfn2(&structure).expect("basis");
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
-        let geometry =
-            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
-        let geometry = geometry.as_problem();
-        let mut block_solver = ScfBlockEigensolver::from_exact_scf_graph(
-            &basis,
-            &geometry.integrals,
-            &geometry.h0_matrix,
-            ScfEigensolver::Sygvd,
-        )
-        .expect("block solver")
-        .expect("separated water blocks");
-        block_solver.validate_fock_blocks = true;
-
-        let first_second_block_ao = block_solver.blocks[1].indices[0];
-        let mut fock = (*geometry.h0_matrix).clone();
-        fock[[first_second_block_ao, 0]] = 1.0;
-        let mut eigenvalues = Array1::zeros(basis.nao());
-        block_solver
-            .solve_into(&mut fock, &mut eigenvalues)
-            .expect("lower triangle scratch should not affect upper-triangle solve contract");
+            let first_second_block_ao = block_solver.blocks[1].indices[0];
+            let mut fock = (*geometry.h0_matrix).clone();
+            fock[[first_second_block_ao, 0]] = 1.0;
+            let mut eigenvalues = Array1::zeros(basis.nao());
+            block_solver
+                .solve_into(&mut fock, &mut eigenvalues)
+                .expect("lower triangle scratch should not affect upper-triangle solve contract");
+        }
     }
 
     #[test]
@@ -1331,100 +1331,100 @@ mod tests {
     }
 
     #[test]
-    fn symmetrize_equivalent_block_state_averages_matching_blocks() {
-        let structure = two_water_structure(120.0);
-        let basis = BasisSet::new_gfn2(&structure).expect("basis");
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
-        let geometry =
-            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
-        let geometry = geometry.as_problem();
-        let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
-            &basis,
-            &geometry.integrals,
-            &geometry.h0_matrix,
-            ScfEigensolver::Sygvd,
-        )
-        .expect("block solver")
-        .expect("separated water blocks");
-        let (atom_blocks, shell_blocks) = block_solver
-            .equivalent_atom_shell_blocks(&basis, &structure)
-            .expect("equivalent blocks");
+    fn equivalent_block_symmetrization_averages_only_matching_blocks() {
+        {
+            let structure = two_water_structure(120.0);
+            let basis = BasisSet::new_gfn2(&structure).expect("basis");
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+            let geometry =
+                build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+            let geometry = geometry.as_problem();
+            let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+                &basis,
+                &geometry.integrals,
+                &geometry.h0_matrix,
+                ScfEigensolver::Sygvd,
+            )
+            .expect("block solver")
+            .expect("separated water blocks");
+            let (atom_blocks, shell_blocks) = block_solver
+                .equivalent_atom_shell_blocks(&basis, &structure)
+                .expect("equivalent blocks");
 
-        let mut wfn = ElectronicState::new(&basis, &structure).expect("wfn");
-        for (block_idx, atoms) in atom_blocks.iter().enumerate() {
-            for (local, &atom) in atoms.iter().enumerate() {
-                wfn.qat[0][atom] = 10.0 * block_idx as f64 + local as f64;
-                for comp in 0..3 {
-                    wfn.dpat[0][[comp, atom]] =
-                        100.0 * comp as f64 + 10.0 * block_idx as f64 + local as f64;
+            let mut wfn = ElectronicState::new(&basis, &structure).expect("wfn");
+            for (block_idx, atoms) in atom_blocks.iter().enumerate() {
+                for (local, &atom) in atoms.iter().enumerate() {
+                    wfn.qat[0][atom] = 10.0 * block_idx as f64 + local as f64;
+                    for comp in 0..3 {
+                        wfn.dpat[0][[comp, atom]] =
+                            100.0 * comp as f64 + 10.0 * block_idx as f64 + local as f64;
+                    }
+                    for comp in 0..6 {
+                        wfn.qpat[0][[comp, atom]] =
+                            200.0 * comp as f64 + 10.0 * block_idx as f64 + local as f64;
+                    }
                 }
-                for comp in 0..6 {
-                    wfn.qpat[0][[comp, atom]] =
-                        200.0 * comp as f64 + 10.0 * block_idx as f64 + local as f64;
+            }
+            for (block_idx, shells) in shell_blocks.iter().enumerate() {
+                for (local, &shell) in shells.iter().enumerate() {
+                    wfn.qsh[0][shell] = 10.0 * block_idx as f64 + local as f64;
+                }
+            }
+
+            assert!(block_solver
+                .symmetrize_equivalent_block_state(&mut wfn, &basis, &structure)
+                .expect("symmetrize"));
+
+            for (local, _) in atom_blocks[0].iter().enumerate() {
+                let expected = 5.0 + local as f64;
+                for atoms in &atom_blocks {
+                    let atom = atoms[local];
+                    assert!((wfn.qat[0][atom] - expected).abs() < 1.0e-12);
+                    for comp in 0..3 {
+                        assert!(
+                            (wfn.dpat[0][[comp, atom]] - (100.0 * comp as f64 + expected)).abs()
+                                < 1.0e-12
+                        );
+                    }
+                    for comp in 0..6 {
+                        assert!(
+                            (wfn.qpat[0][[comp, atom]] - (200.0 * comp as f64 + expected)).abs()
+                                < 1.0e-12
+                        );
+                    }
+                }
+            }
+            for (local, _) in shell_blocks[0].iter().enumerate() {
+                let expected = 5.0 + local as f64;
+                for shells in &shell_blocks {
+                    assert!((wfn.qsh[0][shells[local]] - expected).abs() < 1.0e-12);
                 }
             }
         }
-        for (block_idx, shells) in shell_blocks.iter().enumerate() {
-            for (local, &shell) in shells.iter().enumerate() {
-                wfn.qsh[0][shell] = 10.0 * block_idx as f64 + local as f64;
-            }
+        {
+            let structure = distorted_second_water_structure(120.0);
+            let basis = BasisSet::new_gfn2(&structure).expect("basis");
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+            let geometry =
+                build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+            let geometry = geometry.as_problem();
+            let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
+                &basis,
+                &geometry.integrals,
+                &geometry.h0_matrix,
+                ScfEigensolver::Sygvd,
+            )
+            .expect("block solver")
+            .expect("separated water blocks");
+            let mut wfn = ElectronicState::new(&basis, &structure).expect("wfn");
+
+            assert!(block_solver
+                .equivalent_atom_shell_blocks(&basis, &structure)
+                .is_none());
+            assert!(!block_solver
+                .symmetrize_equivalent_block_state(&mut wfn, &basis, &structure)
+                .expect("symmetrize"));
         }
-
-        assert!(block_solver
-            .symmetrize_equivalent_block_state(&mut wfn, &basis, &structure)
-            .expect("symmetrize"));
-
-        for (local, _) in atom_blocks[0].iter().enumerate() {
-            let expected = 5.0 + local as f64;
-            for atoms in &atom_blocks {
-                let atom = atoms[local];
-                assert!((wfn.qat[0][atom] - expected).abs() < 1.0e-12);
-                for comp in 0..3 {
-                    assert!(
-                        (wfn.dpat[0][[comp, atom]] - (100.0 * comp as f64 + expected)).abs()
-                            < 1.0e-12
-                    );
-                }
-                for comp in 0..6 {
-                    assert!(
-                        (wfn.qpat[0][[comp, atom]] - (200.0 * comp as f64 + expected)).abs()
-                            < 1.0e-12
-                    );
-                }
-            }
-        }
-        for (local, _) in shell_blocks[0].iter().enumerate() {
-            let expected = 5.0 + local as f64;
-            for shells in &shell_blocks {
-                assert!((wfn.qsh[0][shells[local]] - expected).abs() < 1.0e-12);
-            }
-        }
-    }
-
-    #[test]
-    fn equivalent_block_projection_rejects_same_formula_distorted_blocks() {
-        let structure = distorted_second_water_structure(120.0);
-        let basis = BasisSet::new_gfn2(&structure).expect("basis");
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
-        let geometry =
-            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
-        let geometry = geometry.as_problem();
-        let block_solver = ScfBlockEigensolver::from_exact_scf_graph(
-            &basis,
-            &geometry.integrals,
-            &geometry.h0_matrix,
-            ScfEigensolver::Sygvd,
-        )
-        .expect("block solver")
-        .expect("separated water blocks");
-        let mut wfn = ElectronicState::new(&basis, &structure).expect("wfn");
-
-        assert!(block_solver
-            .equivalent_atom_shell_blocks(&basis, &structure)
-            .is_none());
-        assert!(!block_solver
-            .symmetrize_equivalent_block_state(&mut wfn, &basis, &structure)
-            .expect("symmetrize"));
     }
 
     #[test]

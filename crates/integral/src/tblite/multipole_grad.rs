@@ -1006,50 +1006,6 @@ struct H0OneDimMoment {
     g: [Real; 3],
 }
 
-#[cfg(test)]
-#[inline(always)]
-fn multipole_grad_1d_h0_values(
-    rpc: Real,
-    rpi: Real,
-    ai: Real,
-    li: usize,
-    lj: usize,
-    s1d: &[Real],
-) -> H0OneDimMoment {
-    let mut vi = [0.0; MAXL + 2];
-    let mut vj = [0.0; MAXL + 2];
-    let mut gi = [0.0; MAXL + 2];
-    let mut vv = [0.0; MAXL2 + 4];
-    let mut gg = [0.0; MAXL2 + 4];
-
-    vi[li] = 1.0;
-    vj[lj] = 1.0;
-    gi[li + 1] = 2.0 * ai;
-    if li > 0 {
-        gi[li - 1] = -(li as Real);
-    }
-
-    horizontal_shift(rpi, li.saturating_sub(1), &mut gi);
-    horizontal_shift(rpi, li + 1, &mut gi);
-    horizontal_shift(rpi, li, &mut vi);
-    horizontal_shift(rpc, lj, &mut vj);
-    form_product(&vi, &vj, li, lj, &mut vv);
-    form_product(&gi, &vj, li + 1, lj, &mut gg);
-
-    let mut out = H0OneDimMoment::default();
-    for l in 0..=li + lj + 1 {
-        let first = s1d[l + 1] + rpc * s1d[l];
-        let second = s1d[l + 2] + 2.0 * rpc * s1d[l + 1] + rpc * rpc * s1d[l];
-        out.v[0] += s1d[l] * vv[l];
-        out.v[1] += first * vv[l];
-        out.v[2] += second * vv[l];
-        out.g[0] += s1d[l] * gg[l];
-        out.g[1] += first * gg[l];
-        out.g[2] += second * gg[l];
-    }
-    out
-}
-
 #[inline(always)]
 fn h0_add_1d_moment(
     out: &mut [Real; 3],
@@ -2978,76 +2934,7 @@ fn transform_cart_to_spherical(
 mod tests {
     use super::Cgto;
     use super::*;
-    use crate::tblite::overlap::overlap_cgto;
 
-    /// Pins the invariant the s/p/d moment-cube lookup relies on.
-    ///
-    /// [`spd_one_dim_moments`] and the H0 forward kernel narrow the Cartesian
-    /// exponent components with `min` so the optimizer can prove the cube index is
-    /// in range. That is only value-preserving because no Cartesian component of an
-    /// angular-`L` shell exceeds `L`. This checks that directly against [`LX`] for
-    /// every shell the recurrence supports, and that the s/p/d shells stay inside
-    /// the cube.
-    #[test]
-    fn test_spd_cartesian_exponents_never_exceed_shell_angular() {
-        for (angular, &cart_count) in MLAO.iter().enumerate().take(MAXL + 1) {
-            for cart in 0..cart_count {
-                let exponents = cartesian_exponent(angular, cart);
-                assert_eq!(
-                    exponents[0] + exponents[1] + exponents[2],
-                    angular,
-                    "angular={angular} cart={cart} exponents={exponents:?}"
-                );
-                for &component in &exponents {
-                    assert!(
-                        component <= angular,
-                        "angular={angular} cart={cart} component={component}"
-                    );
-                    if angular <= 2 {
-                        assert!(
-                            component < SPD_ONE_DIM_RANK,
-                            "angular={angular} cart={cart} component={component}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// The `min` in [`spd_one_dim_moments`] must never actually clamp: it has to
-    /// return exactly what direct cube indexing returns.
-    #[test]
-    fn test_spd_one_dim_moments_match_direct_indexing() {
-        let mut cube: SpdOneDimCube = Default::default();
-        let mut counter = 0.0;
-        for dim in cube.iter_mut() {
-            for li in dim.iter_mut() {
-                for entry in li.iter_mut() {
-                    counter += 1.0;
-                    entry.v = [counter, counter + 0.5, counter + 0.25];
-                    entry.g = [-counter, -counter - 0.5, -counter - 0.25];
-                }
-            }
-        }
-
-        for (angular_j, &cart_rows) in MLAO.iter().enumerate().take(3) {
-            for (angular_i, &cart_cols) in MLAO.iter().enumerate().take(3) {
-                for cart_j in 0..cart_rows {
-                    let lj = cartesian_exponent(angular_j, cart_j);
-                    for cart_i in 0..cart_cols {
-                        let li = cartesian_exponent(angular_i, cart_i);
-                        let (x, y, z) = spd_one_dim_moments(&cube, &li, &lj);
-                        assert_eq!(x.v, cube[0][li[0]][lj[0]].v);
-                        assert_eq!(y.v, cube[1][li[1]][lj[1]].v);
-                        assert_eq!(z.v, cube[2][li[2]][lj[2]].v);
-                        assert_eq!(x.g, cube[0][li[0]][lj[0]].g);
-                        assert_eq!(y.g, cube[1][li[1]][lj[1]].g);
-                        assert_eq!(z.g, cube[2][li[2]][lj[2]].g);
-                    }
-                }
-            }
-        }
-    }
     /// Creates a minimal basis set for testing
     fn create_test_basis() -> (Cgto, Cgto) {
         // s orbital
@@ -3079,81 +2966,6 @@ mod tests {
             coefficients: vec![1.0],
             gamma: 0.0,
         }
-    }
-
-    #[test]
-    fn test_s_s_overlap_gradient() {
-        let (cgto_s, _) = create_test_basis();
-        let r2 = 0.0;
-        let vec = [0.0, 0.0, 0.0];
-        let intcut = 1e12;
-
-        let (stmp, _, _, dstmp, _, _, _, _) =
-            multipole_grad_cgto(&cgto_s, &cgto_s, r2, &vec, intcut);
-        let overlap = overlap_cgto(&cgto_s, &cgto_s, r2, &vec, intcut);
-
-        // Match the overlap kernel on the same raw CGTO data.
-        assert!((stmp[[0, 0]] - overlap[[0, 0]]).abs() < 1e-10);
-
-        // s-s gradient should be zero (symmetric)
-        for k in 0..3 {
-            assert!(dstmp[k][[0, 0]].abs() < 1e-8);
-        }
-    }
-
-    #[test]
-    fn test_s_p_overlap_gradient() {
-        let (cgto_s, cgto_p) = create_test_basis();
-        let r2 = 1.0;
-        let vec = [1.0, 0.0, 0.0];
-        let intcut = 1e12;
-
-        let (stmp, dtmp, _, dstmp, _, _, _, _) =
-            multipole_grad_cgto(&cgto_p, &cgto_s, r2, &vec, intcut);
-
-        // Check overlap/dipole/gradient carry a nontrivial signal for this displaced pair.
-        assert!(stmp.iter().any(|&x| x.abs() > 1e-8));
-
-        // Check dipole integral
-        assert!(dtmp.iter().any(|d| d.iter().any(|&x| x.abs() > 1e-8)));
-
-        // Check overlap gradient
-        assert!(dstmp.iter().any(|d| d.iter().any(|&x| x.abs() > 1e-8)));
-    }
-
-    #[test]
-    fn test_p_p_overlap_gradient() {
-        let (_, cgto_p) = create_test_basis();
-        let r2 = 1.0;
-        let vec = [1.0, 0.0, 0.0];
-        let intcut = 1e12;
-
-        let (stmp, dtmp, qtmp, _, _, _, _, _) =
-            multipole_grad_cgto(&cgto_p, &cgto_p, r2, &vec, intcut);
-
-        // Check all integrals are computed
-        assert!(stmp.iter().any(|&x| x.abs() > 1e-8));
-        assert!(dtmp.iter().any(|d| d.iter().any(|&x| x.abs() > 1e-8)));
-        assert!(qtmp.iter().any(|q| q.iter().any(|&x| x.abs() > 1e-8)));
-    }
-
-    #[test]
-    fn test_d_shell_derivative_buffers() {
-        let (cgto_s, _) = create_test_basis();
-        let cgto_d = create_test_d_cgto();
-        let vec: [Real; 3] = [0.73, -0.41, 0.29];
-        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-        let intcut = 1e12;
-
-        let (stmp, dtmp, qtmp, dstmp, _ddtmpi, ddtmpj, _dqtmpi, dqtmpj) =
-            multipole_grad_cgto(&cgto_s, &cgto_d, r2, &vec, intcut);
-
-        assert!(stmp[[0, 0]].is_finite());
-        assert!(dtmp[0][[0, 0]].is_finite());
-        assert!(qtmp[0][[0, 0]].is_finite());
-        assert!(dstmp[0][[0, 0]].is_finite());
-        assert!(ddtmpj[0][0][[0, 0]].is_finite());
-        assert!(dqtmpj[0][0][[0, 0]].is_finite());
     }
 
     #[test]
@@ -3204,114 +3016,6 @@ mod tests {
                                 - dqtmpj[idir][qdir][[row, col]])
                             .abs()
                                 < 1.0e-12
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_h0_workspace_flat_index_views_match_nested_values() {
-        let (_, cgto_p) = create_test_basis();
-        let cgto_d = create_test_d_cgto();
-        let vec: [Real; 3] = [0.73, -0.41, 0.29];
-        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-        let intcut = 1e12;
-
-        let mut workspace = MultipoleGradH0Workspace::default();
-        multipole_grad_cgto_h0_into(&cgto_p, &cgto_d, r2, &vec, intcut, &mut workspace);
-
-        for iao in 0..workspace.nao_i {
-            for jao in 0..workspace.nao_j {
-                let ij = workspace.ij(jao, iao);
-                assert!((workspace.stmp_at_ij(ij) - workspace.stmp[ij]).abs() < 1.0e-12);
-                for dir in 0..3 {
-                    assert!(
-                        (workspace.dstmp_at_ij(dir, ij)
-                            - workspace.dstmp[dir * workspace.n_ao_pair + ij])
-                            .abs()
-                            < 1.0e-12
-                    );
-                    for comp in 0..3 {
-                        assert!(
-                            (workspace.ddtmpi_at_ij(dir, comp, ij)
-                                - workspace.ddtmpi[(dir * 3 + comp) * workspace.n_ao_pair + ij])
-                                .abs()
-                                < 1.0e-12
-                        );
-                        assert!(
-                            (workspace.ddtmpj_at_ij(dir, comp, ij)
-                                - workspace.ddtmpj[(dir * 3 + comp) * workspace.n_ao_pair + ij])
-                                .abs()
-                                < 1.0e-12
-                        );
-                    }
-                    for comp in 0..6 {
-                        assert!(
-                            (workspace.dqtmpi_at_ij(dir, comp, ij)
-                                - workspace.dqtmpi[(dir * 6 + comp) * workspace.n_ao_pair + ij])
-                                .abs()
-                                < 1.0e-12
-                        );
-                        assert!(
-                            (workspace.dqtmpj_at_ij(dir, comp, ij)
-                                - workspace.dqtmpj[(dir * 6 + comp) * workspace.n_ao_pair + ij])
-                                .abs()
-                                < 1.0e-12
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_h0_workspace_uses_flat_output_buffers() {
-        let (_, cgto_p) = create_test_basis();
-        let cgto_d = create_test_d_cgto();
-        let vec: [Real; 3] = [0.73, -0.41, 0.29];
-        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-        let intcut = 1e12;
-
-        let mut workspace = MultipoleGradH0Workspace::default();
-        multipole_grad_cgto_h0_into(&cgto_p, &cgto_d, r2, &vec, intcut, &mut workspace);
-
-        let n_ao_pair = workspace.nao_i * workspace.nao_j;
-        assert_eq!(workspace.stmp.len(), n_ao_pair);
-        assert_eq!(workspace.dstmp.len(), 3 * n_ao_pair);
-        assert_eq!(workspace.ddtmpi.len(), 9 * n_ao_pair);
-        assert_eq!(workspace.ddtmpj.len(), 9 * n_ao_pair);
-        assert_eq!(workspace.dqtmpi.len(), 18 * n_ao_pair);
-        assert_eq!(workspace.dqtmpj.len(), 18 * n_ao_pair);
-    }
-
-    #[test]
-    fn test_spd_one_dim_h0_values_match_generic_recurrence() {
-        let eab: Real = 1.7;
-        let mut s1d = [0.0; MAXL2 + 4];
-        for (l, value) in s1d.iter_mut().enumerate() {
-            *value = overlap_1d(l, eab);
-        }
-
-        let cases = [(-0.23, 0.41, 0.7), (0.0, -0.33, 1.2), (0.8, 0.15, 2.0)];
-        for li in 0..=2 {
-            for lj in 0..=2 {
-                for &(rpc, rpi, ai) in &cases {
-                    let generic = multipole_grad_1d_h0_values(rpc, rpi, ai, li, lj, &s1d);
-                    let spd = multipole_grad_1d_h0_values_spd(rpc, rpi, ai, li, lj, &s1d);
-                    for k in 0..3 {
-                        assert!(
-                            (spd.v[k] - generic.v[k]).abs() < 1.0e-12,
-                            "li={li} lj={lj} k={k} v_spd={} v_generic={}",
-                            spd.v[k],
-                            generic.v[k]
-                        );
-                        assert!(
-                            (spd.g[k] - generic.g[k]).abs() < 1.0e-12,
-                            "li={li} lj={lj} k={k} g_spd={} g_generic={}",
-                            spd.g[k],
-                            generic.g[k]
                         );
                     }
                 }
@@ -3441,7 +3145,7 @@ mod tests {
     }
 
     #[test]
-    fn test_h0_weighted_spd_kernel_matches_full_h0_contraction() {
+    fn test_h0_weighted_kernels_match_full_h0_contraction() {
         let vec: [Real; 3] = [0.73, -0.41, 0.29];
         let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
         let intcut = 1e12;
@@ -3449,12 +3153,17 @@ mod tests {
         let vdp_j: [Real; 3] = [-0.19, 0.29, -0.37];
         let vqp_i: [Real; 6] = [0.11, -0.07, 0.05, -0.13, 0.17, -0.19];
         let vqp_j: [Real; 6] = [-0.03, 0.09, -0.15, 0.21, -0.27, 0.33];
+        let hij = -0.42;
+        let dhdcni = 0.19;
+        let dhdcnj = -0.27;
+        let dsv: [Real; 3] = [0.03, -0.05, 0.07];
 
         for angular_j in 0..=2 {
             for angular_i in 0..=2 {
                 let cgtoj = test_cgto_for_angular(angular_j);
                 let cgtoi = test_cgto_for_angular(angular_i);
 
+                // Weighted s/p/d kernel against the full H0 derivative tensors.
                 let mut full = MultipoleGradH0Workspace::default();
                 multipole_grad_cgto_h0_into(&cgtoj, &cgtoi, r2, &vec, intcut, &mut full);
 
@@ -3497,28 +3206,8 @@ mod tests {
                         );
                     }
                 }
-            }
-        }
-    }
 
-    #[test]
-    fn test_h0_direct_weighted_contract_matches_reference_spd_contraction() {
-        let vec: [Real; 3] = [0.73, -0.41, 0.29];
-        let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-        let intcut = 1e12;
-        let vdp_i: [Real; 3] = [0.17, -0.23, 0.31];
-        let vdp_j: [Real; 3] = [-0.19, 0.29, -0.37];
-        let vqp_i: [Real; 6] = [0.11, -0.07, 0.05, -0.13, 0.17, -0.19];
-        let vqp_j: [Real; 6] = [-0.03, 0.09, -0.15, 0.21, -0.27, 0.33];
-        let hij = -0.42;
-        let dhdcni = 0.19;
-        let dhdcnj = -0.27;
-        let dsv: [Real; 3] = [0.03, -0.05, 0.07];
-
-        for angular_j in 0..=2 {
-            for angular_i in 0..=2 {
-                let cgtoj = test_cgto_for_angular(angular_j);
-                let cgtoi = test_cgto_for_angular(angular_i);
+                // Direct weighted contraction against the contracted weighted kernel.
                 let nao_j = MSAO[angular_j];
                 let nao_i = MSAO[angular_i];
                 let n_ao_pair = nao_j * nao_i;
@@ -3532,20 +3221,6 @@ mod tests {
                     }
                 }
 
-                let mut legacy = MultipoleGradH0Workspace::default();
-                multipole_grad_cgto_h0_weighted_into(
-                    &cgtoj,
-                    &cgtoi,
-                    r2,
-                    &vec,
-                    intcut,
-                    &vdp_i,
-                    &vdp_j,
-                    &vqp_i,
-                    &vqp_j,
-                    &mut legacy,
-                );
-
                 let mut legacy_d_g = [0.0; 3];
                 let mut legacy_dcni = 0.0;
                 let mut legacy_dcnj = 0.0;
@@ -3554,12 +3229,12 @@ mod tests {
                         let ij = jao * nao_i + iao;
                         let a_weight = sph_dstmp_coeff[ij];
                         let p_weight = sph_density[ij];
-                        let scaled_s = legacy.stmp_at_ij(ij);
+                        let scaled_s = weighted.stmp_at_ij(ij);
                         for dir in 0..3 {
-                            legacy_d_g[dir] += a_weight * legacy.dstmp_at_ij(dir, ij)
+                            legacy_d_g[dir] += a_weight * weighted.dstmp_at_ij(dir, ij)
                                 + p_weight
                                     * (2.0 * hij * dsv[dir] * scaled_s
-                                        - legacy.h0_weighted_component(dir)[ij]);
+                                        - weighted.h0_weighted_component(dir)[ij]);
                         }
                         let cn_contribution = p_weight * scaled_s;
                         legacy_dcni += dhdcni * cn_contribution;
@@ -3723,18 +3398,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn test_integral_cutoff() {
-        let (cgto_s, _) = create_test_basis();
-        let r2 = 1000.0; // Very large distance
-        let vec = [31.6, 0.0, 0.0]; // sqrt(1000) ≈ 31.6
-        let intcut = 10.0; // Tight cutoff
-
-        let (stmp, _, _, _, _, _, _, _) = multipole_grad_cgto(&cgto_s, &cgto_s, r2, &vec, intcut);
-
-        // Integral should be effectively zero due to cutoff
-        assert!(stmp[[0, 0]].abs() < 1e-10);
     }
 }

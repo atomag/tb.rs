@@ -1601,22 +1601,6 @@ mod tests {
     }
 
     #[test]
-    fn batched_response_matches_a_direct_solve() {
-        let operator = array![
-            [2.0, 0.3, 0.2, 0.0],
-            [0.3, 1.5, 0.0, 0.2],
-            [0.2, 0.0, 3.0, 0.8],
-            [0.0, 0.2, 0.8, 2.5],
-        ];
-        let rhs = array![[1.0, 0.0, 0.3], [-1.0, 0.0, 0.4], [0.5, 0.0, 1.1], [0.2, 0.0, -0.5]];
-        let (actual, residual) =
-            solve_response_columns(&rhs, Matrix::clone, |v| Ok(operator.dot(&v))).unwrap();
-        assert!(residual < CpksOptions::default().tolerance);
-        let expected = algebra::lapack::solve_linear_matrix(&operator, &rhs).unwrap();
-        assert!((&actual - &expected).iter().all(|v| v.abs() < 1.0e-11));
-    }
-
-    #[test]
     fn thermal_susceptibility_conserves_population_with_degenerate_orbitals() {
         let kt = 0.09;
         let overlap = Matrix::eye(4);

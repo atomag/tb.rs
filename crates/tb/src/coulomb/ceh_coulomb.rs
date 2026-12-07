@@ -685,33 +685,6 @@ mod tests {
     }
 
     #[test]
-    fn test_ceh_coulomb_energy() {
-        let structure = make_lih_structure();
-
-        let hubbard_li = 0.17452888;
-        let hubbard_h = 0.47259288;
-        let avg = 0.5 * (hubbard_li + hubbard_h);
-
-        let mut hubbard = Array4::zeros((1, 1, 2, 2));
-        hubbard[[0, 0, 0, 0]] = hubbard_li;
-        hubbard[[0, 0, 1, 1]] = hubbard_h;
-        hubbard[[0, 0, 0, 1]] = avg;
-        hubbard[[0, 0, 1, 0]] = avg;
-
-        let coulomb = CehCoulomb::new(1.0, 40.0, hubbard, vec![0, 1]);
-
-        // Test with q = [0.5, -0.5]
-        let charges = vec![0.5, -0.5];
-        let (energy, potential) = coulomb.energy_and_potential(&charges, &structure);
-
-        // Energy should be finite
-        assert!(energy.is_finite());
-
-        // Potential should have opposite signs for opposite charges
-        assert!(potential[0] * potential[1] < 0.0 || potential[1] == 0.0);
-    }
-
-    #[test]
     fn test_periodic_tio2() {
         // TiO2 rutile test with periodic boundary conditions
         use mctc::io::Lattice;

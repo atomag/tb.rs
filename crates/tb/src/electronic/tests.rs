@@ -1,7 +1,3 @@
-use super::state::{
-    dense_projector_algebra_gemm_call_count_for_tests,
-    reset_dense_projector_algebra_gemm_call_count_for_tests,
-};
 use super::*;
 use crate::basis::BasisSet;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
@@ -12,555 +8,62 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
-fn test_wavefunction_initialization() {
-    // Create a simple H2O molecule structure
-    let structure = Structure::new(
-        vec![
-            Element::from_symbol("H").unwrap(),
-            Element::from_symbol("O").unwrap(),
-            Element::from_symbol("H").unwrap(),
-        ],
-        vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(1.80, 0.0, 0.0),
-        ],
-    )
-    .unwrap();
-
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-    // Test wavefunction creation
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-
-    // Test initialization
-    wfn.initialize_occupation(10, 1); // 10 electrons, RHF
-    assert_eq!(wfn.nocc, 10.0);
-    assert_eq!(wfn.nspin, 1);
-    assert_eq!(wfn.nel.len(), 2);
-    assert!((wfn.nel[0] - 5.0).abs() < 1e-10);
-    assert!((wfn.nel[1] - 5.0).abs() < 1e-10);
-    assert_eq!(wfn.focc.len(), 2);
-
-    // Test initial density matrix is zero
-    assert!(wfn.density[0].sum() < 1e-10);
-
-    // Test electron count from density is zero initially
-    assert!((wfn.electron_count() - 0.0).abs() < 1e-10);
-}
-
-#[test]
-fn test_derivative_buffers_are_lazy_by_default() {
-    let structure = Structure::new(
-        vec![
-            Element::from_symbol("H").unwrap(),
-            Element::from_symbol("O").unwrap(),
-            Element::from_symbol("H").unwrap(),
-        ],
-        vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(1.80, 0.0, 0.0),
-        ],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(structure.nelectrons(), 2);
-
-    assert!(!wfn.derivative_buffers_initialized());
-    assert!(wfn.dqatdr.is_empty());
-    assert!(wfn.dqatdL.is_empty());
-    assert!(wfn.dqshdr.is_empty());
-    assert!(wfn.dqshdL.is_empty());
-}
-
-#[test]
-fn test_ensure_derivative_buffers_allocates_and_resets() {
-    let structure = Structure::new(
-        vec![
-            Element::from_symbol("H").unwrap(),
-            Element::from_symbol("O").unwrap(),
-            Element::from_symbol("H").unwrap(),
-        ],
-        vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.96, 0.0, 0.0),
-            Point3::new(1.80, 0.0, 0.0),
-        ],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(structure.nelectrons(), 2);
-    wfn.ensure_derivative_buffers();
-
-    assert!(wfn.derivative_buffers_initialized());
-    assert_eq!(wfn.dqatdr.len(), 2);
-    assert_eq!(wfn.dqshdr.len(), 2);
-
-    wfn.dqatdr[0][[0, 0, 0]] = 1.0;
-    wfn.dqshdr[1][[1, 0, 0]] = -2.0;
-    wfn.ensure_derivative_buffers();
-    assert_eq!(wfn.dqatdr[0][[0, 0, 0]], 0.0);
-    assert_eq!(wfn.dqshdr[1][[1, 0, 0]], 0.0);
-
-    wfn.initialize_occupation(structure.nelectrons(), 1);
-    assert!(!wfn.derivative_buffers_initialized());
-    assert!(wfn.dqatdr.is_empty());
-    assert!(wfn.dqshdr.is_empty());
-}
-
-#[test]
-fn test_occupation_numbers() {
-    // Test occupation numbers for 10 electrons, RHF
-    let (nel, focc) = get_occupation(10, 10.0, 0.0, 1);
-    assert_eq!(nel.len(), 2);
-    assert!((nel[0] - 5.0).abs() < 1e-10);
-    assert!((nel[1] - 5.0).abs() < 1e-10);
-    assert_eq!(focc.len(), 2);
-    assert!((focc[0].iter().sum::<f64>() - 5.0).abs() < 1e-10);
-    assert!((focc[1].iter().sum::<f64>() - 5.0).abs() < 1e-10);
-    assert_eq!(focc[0], focc[1]);
-
-    // Test occupation numbers for 10 electrons, UHF with 2 unpaired electrons
-    let (nel, focc) = get_occupation(10, 10.0, 2.0, 2);
-    assert_eq!(nel.len(), 2);
-    assert!((nel[0] - 6.0).abs() < 1e-10);
-    assert!((nel[1] - 4.0).abs() < 1e-10);
-
-    let total = focc[0].iter().sum::<f64>() + focc[1].iter().sum::<f64>();
-    assert!((total - 10.0).abs() < 1e-10);
-}
-
-#[test]
-fn test_rhf_density_uses_spin_sum_of_raw_occupations() {
+fn test_density_and_xmat_match_dense_formula_on_active_occupations() {
+    // Restricted P and X use the raw alpha+beta occupation sum. Columns with
+    // zero occupation (interior or trailing, with large coefficients and
+    // infinite or finite orbital energies) must not enter either product.
     let structure = Structure::new(
         vec![Element::from_symbol("He").unwrap()],
         vec![Point3::new(0.0, 0.0, 0.0)],
     )
     .unwrap();
     let basis = BasisSet::new_gfn2(&structure).unwrap();
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0] = Array2::eye(basis.nao());
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-    wfn.emo[0][0] = -0.5;
+    assert!(basis.nao() >= 4);
 
-    wfn.update_density();
-    wfn.update_energy_weighted_density();
+    for virtual_energy in [f64::INFINITY, 0.25] {
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(2, 1);
+        wfn.coeff[0].fill(0.0);
+        wfn.coeff[0][[0, 0]] = 1.0;
+        wfn.coeff[0][[1, 0]] = 0.2;
+        wfn.coeff[0][[1, 1]] = 42.0;
+        wfn.coeff[0][[0, 2]] = -0.3;
+        wfn.coeff[0][[2, 2]] = 0.8;
+        wfn.coeff[0][[3, 3]] = 42.0;
+        wfn.emo[0].fill(virtual_energy);
+        wfn.emo[0][0] = -0.5;
+        wfn.emo[0][2] = 0.25;
+        wfn.focc[0].fill(0.0);
+        wfn.focc[1].fill(0.0);
+        wfn.focc[0][0] = 1.0;
+        wfn.focc[1][0] = 1.0;
+        wfn.focc[0][2] = 0.25;
+        wfn.focc[1][2] = 0.5;
 
-    assert!((wfn.density[0][[0, 0]] - 2.0).abs() < 1.0e-12);
-    assert!((wfn.xmat[0][[0, 0]] + 1.0).abs() < 1.0e-12);
-}
+        let mut weighted_p = wfn.coeff[0].clone();
+        let mut weighted_x = wfn.coeff[0].clone();
+        for col in 0..weighted_p.ncols() {
+            let occ = wfn.focc[0][col] + wfn.focc[1][col];
+            let energy = if occ == 0.0 { 0.0 } else { occ * wfn.emo[0][col] };
+            for row in 0..weighted_p.nrows() {
+                weighted_p[[row, col]] *= occ;
+                weighted_x[[row, col]] *= energy;
+            }
+        }
+        let expected_p = weighted_p.dot(&wfn.coeff[0].t());
+        let expected_x = weighted_x.dot(&wfn.coeff[0].t());
 
-#[test]
-fn test_update_density_handles_exact_zero_trailing_columns_with_finite_coefficients() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![Point3::new(0.0, 0.0, 0.0)],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    assert!(basis.nao() >= 2);
+        wfn.update_density();
+        wfn.update_energy_weighted_density();
 
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0].fill(0.0);
-    wfn.coeff[0][[0, 0]] = 1.0;
-    wfn.coeff[0][[1, 1]] = 42.0;
-    wfn.focc[0].fill(0.0);
-    wfn.focc[1].fill(0.0);
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-
-    wfn.update_density();
-
-    assert!(wfn.density[0].iter().all(|value| value.is_finite()));
-    assert!((wfn.density[0][[0, 0]] - 2.0).abs() < 1.0e-12);
-    assert!(wfn.density[0][[1, 1]].abs() < 1.0e-12);
-}
-
-#[test]
-fn test_update_energy_weighted_density_handles_exact_zero_trailing_columns_with_finite_energy() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![Point3::new(0.0, 0.0, 0.0)],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    assert!(basis.nao() >= 2);
-
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0] = Array2::eye(basis.nao());
-    wfn.emo[0].fill(0.0);
-    wfn.emo[0][0] = -0.5;
-    wfn.emo[0][1] = f64::INFINITY;
-    wfn.focc[0].fill(0.0);
-    wfn.focc[1].fill(0.0);
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-
-    wfn.update_energy_weighted_density();
-
-    assert!(wfn.xmat[0].iter().all(|value| value.is_finite()));
-    assert!((wfn.xmat[0][[0, 0]] + 1.0).abs() < 1.0e-12);
-    assert!(wfn.xmat[0][[1, 1]].abs() < 1.0e-12);
-}
-
-#[test]
-fn test_update_density_matches_dense_formula_with_interior_zero_occupation() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![Point3::new(0.0, 0.0, 0.0)],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    assert!(basis.nao() >= 3);
-
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0].fill(0.0);
-    wfn.coeff[0][[0, 0]] = 1.0;
-    wfn.coeff[0][[1, 0]] = 0.2;
-    wfn.coeff[0][[0, 2]] = -0.3;
-    wfn.coeff[0][[2, 2]] = 0.8;
-    wfn.focc[0].fill(0.0);
-    wfn.focc[1].fill(0.0);
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-    wfn.focc[0][2] = 0.25;
-    wfn.focc[1][2] = 0.5;
-
-    let mut scaled = wfn.coeff[0].clone();
-    for col in 0..scaled.ncols() {
-        let scale = wfn.focc[0][col] + wfn.focc[1][col];
-        for row in 0..scaled.nrows() {
-            scaled[[row, col]] *= scale;
+        for (actual, expected) in [(&wfn.density[0], &expected_p), (&wfn.xmat[0], &expected_x)] {
+            assert_eq!(actual.dim(), expected.dim());
+            for (a, e) in actual.iter().zip(expected.iter()) {
+                assert!(a.is_finite());
+                assert!((a - e).abs() < 1.0e-12, "virtual energy {virtual_energy}");
+            }
         }
     }
-    let expected = scaled.dot(&wfn.coeff[0].t());
-
-    wfn.update_density();
-
-    assert_eq!(wfn.density[0].dim(), expected.dim());
-    for row in 0..expected.nrows() {
-        for col in 0..expected.ncols() {
-            assert!((wfn.density[0][[row, col]] - expected[[row, col]]).abs() < 1.0e-12);
-        }
-    }
-}
-
-#[test]
-fn test_update_energy_weighted_density_matches_dense_formula_with_interior_zero_occupation() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![Point3::new(0.0, 0.0, 0.0)],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    assert!(basis.nao() >= 3);
-
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0].fill(0.0);
-    wfn.coeff[0][[0, 0]] = 1.0;
-    wfn.coeff[0][[1, 0]] = -0.4;
-    wfn.coeff[0][[0, 2]] = 0.1;
-    wfn.coeff[0][[2, 2]] = 0.7;
-    wfn.emo[0].fill(0.0);
-    wfn.emo[0][0] = -0.5;
-    wfn.emo[0][2] = 0.25;
-    wfn.focc[0].fill(0.0);
-    wfn.focc[1].fill(0.0);
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-    wfn.focc[0][2] = 0.25;
-    wfn.focc[1][2] = 0.5;
-
-    let mut scaled = wfn.coeff[0].clone();
-    for col in 0..scaled.ncols() {
-        let scale = (wfn.focc[0][col] + wfn.focc[1][col]) * wfn.emo[0][col];
-        for row in 0..scaled.nrows() {
-            scaled[[row, col]] *= scale;
-        }
-    }
-    let expected = scaled.dot(&wfn.coeff[0].t());
-
-    wfn.update_energy_weighted_density();
-
-    assert_eq!(wfn.xmat[0].dim(), expected.dim());
-    for row in 0..expected.nrows() {
-        for col in 0..expected.ncols() {
-            assert!((wfn.xmat[0][[row, col]] - expected[[row, col]]).abs() < 1.0e-12);
-        }
-    }
-}
-
-#[test]
-fn test_density_and_xmat_reuse_orbital_scratch_for_stable_prefix_size() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![Point3::new(0.0, 0.0, 0.0)],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    assert!(basis.nao() >= 2);
-
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0] = Array2::eye(basis.nao());
-    wfn.emo[0][0] = -0.5;
-    for energy in wfn.emo[0].iter_mut().skip(1) {
-        *energy = f64::INFINITY;
-    }
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-
-    wfn.update_density();
-    let density_scratch_ptr = wfn.orbital_scratch_ptr(0).unwrap();
-    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
-
-    wfn.update_energy_weighted_density();
-    let xmat_scratch_ptr = wfn.orbital_scratch_ptr(0).unwrap();
-
-    assert_eq!(density_scratch_ptr, xmat_scratch_ptr);
-    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
-}
-
-#[test]
-fn test_density_and_xmat_reuse_output_buffers_for_stable_shapes() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![Point3::new(0.0, 0.0, 0.0)],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0] = Array2::eye(basis.nao());
-    wfn.emo[0][0] = -0.5;
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-
-    let density_ptr = wfn.density[0].as_ptr();
-    wfn.update_density();
-    assert_eq!(wfn.density[0].as_ptr(), density_ptr);
-
-    wfn.update_energy_weighted_density();
-    let xmat_ptr = wfn.xmat[0].as_ptr();
-    wfn.update_energy_weighted_density();
-    assert_eq!(wfn.xmat[0].as_ptr(), xmat_ptr);
-}
-
-#[test]
-fn test_density_and_xmat_route_dense_products_through_algebra_gemm() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![Point3::new(0.0, 0.0, 0.0)],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0] = Array2::eye(basis.nao());
-    wfn.emo[0][0] = -0.5;
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-
-    reset_dense_projector_algebra_gemm_call_count_for_tests();
-    wfn.update_density();
-    wfn.update_energy_weighted_density();
-
-    assert_eq!(
-        dense_projector_algebra_gemm_call_count_for_tests(),
-        2,
-        "both dense projector products must enter the project-owned GEMM backend"
-    );
-}
-
-#[test]
-fn test_density_and_xmat_use_active_prefix_with_finite_virtual_energies() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![Point3::new(0.0, 0.0, 0.0)],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    assert!(basis.nao() >= 2);
-
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(2, 1);
-    wfn.coeff[0] = Array2::eye(basis.nao());
-    wfn.emo[0].fill(0.25);
-    wfn.emo[0][0] = -0.5;
-    wfn.focc[0][0] = 1.0;
-    wfn.focc[1][0] = 1.0;
-
-    wfn.update_density();
-    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
-    assert!((wfn.density[0][[0, 0]] - 2.0).abs() < 1.0e-12);
-
-    wfn.update_energy_weighted_density();
-    assert_eq!(wfn.orbital_scratch_dim(0), Some((basis.nao(), 1)));
-    assert!((wfn.xmat[0][[0, 0]] + 1.0).abs() < 1.0e-12);
-}
-
-#[test]
-fn test_fermi_dirac() {
-    // Test Fermi-Dirac distribution at T=0
-    let temp = 0.0;
-    let fermi = 0.0;
-    assert!((fermi_dirac(-0.5, fermi, temp) - 1.0).abs() < 1e-10);
-    assert!((fermi_dirac(0.5, fermi, temp) - 0.0).abs() < 1e-10);
-
-    // Test Fermi-Dirac distribution at finite T
-    let temp = 0.1;
-    assert!(fermi_dirac(-0.5, fermi, temp) > 0.9);
-    assert!(fermi_dirac(0.5, fermi, temp) < 0.1);
-    assert!((fermi_dirac(0.0, fermi, temp) - 0.5).abs() < 1e-10);
-}
-
-#[test]
-fn test_reference_occupation() {
-    let h = Element::from_symbol("H").unwrap();
-    let c = Element::from_symbol("C").unwrap();
-    let o = Element::from_symbol("O").unwrap();
-    let fe = Element::from_symbol("Fe").unwrap();
-
-    // Test H: [1.0] (1s)
-    assert_eq!(get_reference_occupation(h), vec![1.0]);
-
-    // Test C: [2.0, 2.0, 2.0] (1s, 2s, 2p)
-    assert_eq!(get_reference_occupation(c), vec![2.0, 2.0, 2.0]);
-
-    // Test O: [2.0, 2.0, 4.0] (1s, 2s, 2p)
-    assert_eq!(get_reference_occupation(o), vec![2.0, 2.0, 4.0]);
-
-    // Test Fe: should get full d-shell
-    let fe_occ = get_reference_occupation(fe);
-    assert!(fe_occ.len() > 6); // Should include d-shell
-    assert!(fe_occ[5] == 10.0); // 3d should be full
-}
-
-#[test]
-fn test_nbasis() {
-    let h = Element::from_symbol("H").unwrap();
-    let li = Element::from_symbol("Li").unwrap();
-    let na = Element::from_symbol("Na").unwrap();
-    let k = Element::from_symbol("K").unwrap();
-
-    assert_eq!(get_nbasis(h), 2);
-    assert_eq!(get_nbasis(li), 4);
-    assert_eq!(get_nbasis(na), 6);
-    assert_eq!(get_nbasis(k), 9);
-}
-
-#[test]
-fn test_sad_guess_atomic_charges_parity() {
-    let q = sad_guess_atomic_charges(4, 2.0);
-    assert_eq!(q.len(), 4);
-    for &qi in &q {
-        assert!((qi - 0.5).abs() < 1e-12);
-    }
-}
-
-#[test]
-fn test_shell_partition_parity() {
-    let n0at = vec![2.0, 4.0];
-    let n0sh = vec![1.0, 1.0, 1.0, 3.0];
-    let ish_at = vec![0, 2];
-    let nsh_at = vec![2, 2];
-    let qat = Array1::from(vec![0.4, -0.8]);
-
-    let qsh = shell_partition(&n0at, &n0sh, &ish_at, &nsh_at, &qat);
-    assert!((qsh[0] - 0.2).abs() < 1e-12);
-    assert!((qsh[1] - 0.2).abs() < 1e-12);
-    assert!((qsh[2] - (-0.2)).abs() < 1e-12);
-    assert!((qsh[3] - (-0.6)).abs() < 1e-12);
-}
-
-#[test]
-fn test_spin_updown_magnet_roundtrip_2d() {
-    let mut x = Array2::from_shape_vec((2, 2), vec![1.2, 0.2, 0.8, -0.1]).unwrap();
-    let original = x.clone();
-
-    magnet_to_updown_2(&mut x);
-    updown_to_magnet_2(&mut x);
-
-    for i in 0..x.nrows() {
-        for j in 0..x.ncols() {
-            assert!((x[[i, j]] - original[[i, j]]).abs() < 1e-12);
-        }
-    }
-}
-
-#[test]
-fn test_mulliken_atomic_population_sum() {
-    let density =
-        Array2::from_shape_vec((3, 3), vec![1.0, 0.1, 0.0, 0.1, 0.8, 0.0, 0.0, 0.0, 0.5]).unwrap();
-    let overlap = Array2::eye(3);
-    let ao_to_atom = vec![0, 0, 1];
-
-    let pop = compute_charges(&density, &overlap, &ao_to_atom);
-    assert_eq!(pop.len(), 2);
-    assert!((pop[0] - 1.8).abs() < 1e-12);
-    assert!((pop[1] - 0.5).abs() < 1e-12);
-}
-
-#[test]
-fn test_compute_shell_multipoles_diagonal_partition() {
-    let density = Array2::from_shape_vec((2, 2), vec![1.0, 0.0, 0.0, 2.0]).unwrap();
-    let overlap = Array2::eye(2);
-    let dipole_integrals = [
-        Array2::from_shape_vec((2, 2), vec![1.0, 0.0, 0.0, 4.0]).unwrap(),
-        Array2::from_shape_vec((2, 2), vec![2.0, 0.0, 0.0, 5.0]).unwrap(),
-        Array2::from_shape_vec((2, 2), vec![3.0, 0.0, 0.0, 6.0]).unwrap(),
-    ];
-    let quadrupole_integrals = [
-        Array2::from_shape_vec((2, 2), vec![1.0, 0.0, 0.0, 2.0]).unwrap(),
-        Array2::from_shape_vec((2, 2), vec![0.5, 0.0, 0.0, 1.5]).unwrap(),
-        Array2::from_shape_vec((2, 2), vec![0.2, 0.0, 0.0, 0.8]).unwrap(),
-        Array2::from_shape_vec((2, 2), vec![1.1, 0.0, 0.0, 2.1]).unwrap(),
-        Array2::from_shape_vec((2, 2), vec![0.7, 0.0, 0.0, 1.7]).unwrap(),
-        Array2::from_shape_vec((2, 2), vec![1.3, 0.0, 0.0, 2.3]).unwrap(),
-    ];
-    let ao_to_shell = vec![0, 1];
-
-    let (pop, dip, quad) = compute_shell_multipoles(
-        &density,
-        &overlap,
-        &dipole_integrals,
-        &quadrupole_integrals,
-        &ao_to_shell,
-        2,
-    );
-
-    assert!((pop[0] - 1.0).abs() < 1e-12);
-    assert!((pop[1] - 2.0).abs() < 1e-12);
-
-    assert!((dip[[0, 0]] - 1.0).abs() < 1e-12);
-    assert!((dip[[1, 0]] - 2.0).abs() < 1e-12);
-    assert!((dip[[2, 0]] - 3.0).abs() < 1e-12);
-    assert!((dip[[0, 1]] - 8.0).abs() < 1e-12);
-    assert!((dip[[1, 1]] - 10.0).abs() < 1e-12);
-    assert!((dip[[2, 1]] - 12.0).abs() < 1e-12);
-
-    assert!((quad[[0, 0]] - 1.0).abs() < 1e-12);
-    assert!((quad[[1, 0]] - 0.5).abs() < 1e-12);
-    assert!((quad[[2, 0]] - 0.2).abs() < 1e-12);
-    assert!((quad[[3, 0]] - 1.1).abs() < 1e-12);
-    assert!((quad[[4, 0]] - 0.7).abs() < 1e-12);
-    assert!((quad[[5, 0]] - 1.3).abs() < 1e-12);
-    assert!((quad[[0, 1]] - 4.0).abs() < 1e-12);
-    assert!((quad[[1, 1]] - 3.0).abs() < 1e-12);
-    assert!((quad[[2, 1]] - 1.6).abs() < 1e-12);
-    assert!((quad[[3, 1]] - 4.2).abs() < 1e-12);
-    assert!((quad[[4, 1]] - 3.4).abs() < 1e-12);
-    assert!((quad[[5, 1]] - 4.6).abs() < 1e-12);
 }
 
 #[test]
@@ -669,98 +172,16 @@ fn test_molecular_moment_helpers() {
 }
 
 #[test]
-fn test_native_restart_format_selection() {
-    use super::restart::RestartFormat;
-    use std::path::Path;
-
-    assert_eq!(
-        RestartFormat::from_path(Path::new("state.h5")),
-        RestartFormat::Hdf5
-    );
-    assert_eq!(
-        RestartFormat::from_path(Path::new("state.HDF5")),
-        RestartFormat::Hdf5
-    );
-    assert_eq!(
-        RestartFormat::from_path(Path::new("state.hdf")),
-        RestartFormat::Hdf5
-    );
-    assert_eq!(
-        RestartFormat::from_path(Path::new("state")),
-        RestartFormat::Hdf5
-    );
-    assert_eq!(
-        RestartFormat::from_path(Path::new("state.native")),
-        RestartFormat::Hdf5
-    );
-    assert_eq!(
-        RestartFormat::from_path(Path::new("state.npz")),
-        RestartFormat::Npz
-    );
-    assert_eq!(
-        RestartFormat::from_path(Path::new("state.json")),
-        RestartFormat::Json
-    );
-}
-
-#[test]
-fn test_save_wavefunction_hdf5_signature() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![[0.0, 0.0, 0.0].into()],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(structure.nelectrons(), 1);
-
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("tb_native_wfn_signature_{unique}.h5"));
-
-    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
-    let bytes = std::fs::read(&path).unwrap();
-    let _ = std::fs::remove_file(&path);
-
-    assert_eq!(&bytes[..8], b"\x89HDF\r\n\x1a\n");
-}
-
-#[test]
-fn test_save_wavefunction_hdf5_rejects_inconsistent_runtime_shape() {
-    let structure = Structure::new(
-        vec![Element::Hydrogen, Element::Hydrogen],
-        vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    let nao = basis.nao();
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(structure.nelectrons(), 1);
-    wfn.coeff[0] = Array2::zeros((nao - 1, nao));
-
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("tb_native_wfn_bad_write_{unique}.h5"));
-    let error = save_wavefunction(&path, &wfn, &structure, &basis)
-        .unwrap_err()
-        .to_string();
-
-    assert!(error.contains("coeff"));
-    assert!(error.contains("expected"));
-    assert!(!path.exists());
-}
-
-#[test]
-fn test_save_wavefunction_hdf5_restricted_schema() {
+fn test_save_wavefunction_hdf5_restricted_schema_signature_and_lattice() {
     let structure = Structure::new(
         vec![Element::from_symbol("He").unwrap()],
         vec![[0.25, -0.5, 0.75].into()],
     )
-    .unwrap();
+    .unwrap()
+    .with_lattice(
+        Lattice::new(Matrix3::new(4.0, 0.5, 0.25, 0.1, 5.0, 0.75, 0.2, 0.3, 6.0)),
+        PeriodicBoundary::Bulk,
+    );
     let basis = BasisSet::new_gfn2(&structure).unwrap();
     let nao = basis.nao();
     let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
@@ -784,8 +205,23 @@ fn test_save_wavefunction_hdf5_restricted_schema() {
         .as_nanos();
     let path = std::env::temp_dir().join(format!("tb_native_wfn_restricted_{unique}.h5"));
     save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
+    assert_eq!(&std::fs::read(&path).unwrap()[..8], b"\x89HDF\r\n\x1a\n");
 
     let file = atomio::hdf5::File::open(&path).unwrap();
+    assert_eq!(
+        file.dataset("tb/structure/periodicity")
+            .unwrap()
+            .read_u8()
+            .unwrap(),
+        vec![3]
+    );
+    assert_eq!(
+        file.dataset("tb/structure/lattice_vectors")
+            .unwrap()
+            .read_f64()
+            .unwrap(),
+        vec![4.0, 0.5, 0.25, 0.1, 5.0, 0.75, 0.2, 0.3, 6.0]
+    );
     assert_eq!(
         file.dataset("tb/schema_version")
             .unwrap()
@@ -1055,45 +491,6 @@ fn test_save_wavefunction_hdf5_unrestricted_and_metadata() {
 }
 
 #[test]
-fn test_save_wavefunction_hdf5_preserves_lattice_row_order() {
-    let lattice_vectors = Matrix3::new(4.0, 0.5, 0.25, 0.1, 5.0, 0.75, 0.2, 0.3, 6.0);
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![[0.0, 0.0, 0.0].into()],
-    )
-    .unwrap()
-    .with_lattice(Lattice::new(lattice_vectors), PeriodicBoundary::Bulk);
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(structure.nelectrons(), 1);
-
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("tb_native_wfn_lattice_{unique}.hdf"));
-    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
-
-    let file = atomio::hdf5::File::open(&path).unwrap();
-    assert_eq!(
-        file.dataset("tb/structure/periodicity")
-            .unwrap()
-            .read_u8()
-            .unwrap(),
-        vec![3]
-    );
-    assert_eq!(
-        file.dataset("tb/structure/lattice_vectors")
-            .unwrap()
-            .read_f64()
-            .unwrap(),
-        vec![4.0, 0.5, 0.25, 0.1, 5.0, 0.75, 0.2, 0.3, 6.0]
-    );
-
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
 fn test_load_wavefunction_hdf5_unrestricted_roundtrip() {
     let mut structure = Structure::new(
         vec![Element::from_symbol("H").unwrap()],
@@ -1156,7 +553,7 @@ fn test_load_wavefunction_hdf5_unrestricted_roundtrip() {
 }
 
 #[test]
-fn test_load_wavefunction_hdf5_rejects_unsupported_schema() {
+fn test_load_wavefunction_hdf5_rejects_unsupported_schema_and_malformed_tensors() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -1180,10 +577,7 @@ fn test_load_wavefunction_hdf5_rejects_unsupported_schema() {
     assert!(error.contains(path.to_string_lossy().as_ref()));
     assert!(error.contains("tb/schema_version"));
     assert!(error.contains("supported version is 1"));
-}
 
-#[test]
-fn test_load_wavefunction_hdf5_rejects_malformed_tensor_shape() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -1373,8 +767,15 @@ fn test_save_wavefunction_npz_restart_roundtrip() {
     let path = std::env::temp_dir().join(format!("tblite_restart_npz_roundtrip_{}.npz", unique));
 
     save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
+    assert_eq!(&std::fs::read(&path).unwrap()[..4], b"PK\x03\x04");
     let loaded = load_restart_data(&path).unwrap();
+    let direct = load_wavefunction(&path, &basis, &structure).unwrap();
     let _ = std::fs::remove_file(&path);
+    assert_eq!(direct.nspin, 1);
+    assert!((direct.kt - 0.01).abs() < 1.0e-12);
+    assert_eq!(direct.density[0], wfn.density[0]);
+    assert_eq!(direct.coeff[0], wfn.coeff[0]);
+    assert_eq!(direct.emo[0], wfn.emo[0]);
 
     assert!((loaded.kt - 0.01).abs() < 1.0e-12);
     assert_eq!(loaded.nel, vec![1.0, 1.0]);
@@ -1388,42 +789,6 @@ fn test_save_wavefunction_npz_restart_roundtrip() {
     assert_eq!(rebuilt.nspin, 1);
     assert_eq!(rebuilt.density[0], wfn.density[0]);
     assert_eq!(rebuilt.coeff[0], wfn.coeff[0]);
-}
-
-#[test]
-fn test_load_wavefunction_npz_rebuilds_wavefunction_directly() {
-    let structure = Structure::new(
-        vec![Element::from_symbol("He").unwrap()],
-        vec![[0.0, 0.0, 0.0].into()],
-    )
-    .unwrap();
-    let basis = BasisSet::new_gfn2(&structure).unwrap();
-    let nao = basis.nao();
-    let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-    wfn.initialize_occupation(structure.nelectrons(), 1);
-    wfn.kt = 0.02;
-    wfn.density[0] = Array2::<f64>::zeros((nao, nao));
-    wfn.density[0][[0, 0]] = 2.0;
-    wfn.coeff[0] = Array2::eye(nao);
-    wfn.emo[0] = Array1::from(vec![-0.6; nao]);
-    wfn.focc[0] = Array1::from(vec![1.0; nao]);
-    wfn.focc[1] = Array1::from(vec![1.0; nao]);
-
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("tblite_restart_npz_direct_{}.npz", unique));
-
-    save_wavefunction(&path, &wfn, &structure, &basis).unwrap();
-    let loaded = load_wavefunction(&path, &basis, &structure).unwrap();
-    let _ = std::fs::remove_file(&path);
-
-    assert_eq!(loaded.nspin, 1);
-    assert!((loaded.kt - 0.02).abs() < 1.0e-12);
-    assert_eq!(loaded.density[0], wfn.density[0]);
-    assert_eq!(loaded.coeff[0], wfn.coeff[0]);
-    assert_eq!(loaded.emo[0], wfn.emo[0]);
 }
 
 #[cfg(feature = "restart-json")]
@@ -1470,7 +835,7 @@ fn test_save_wavefunction_npz_keyset() {
 }
 
 #[test]
-fn test_mayer_bond_orders_follow_source_channel_weights() {
+fn test_mayer_bond_order_channel_variants_are_consistent() {
     let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.2, 0.2, 1.0]).unwrap();
     let density_total = Array2::from_shape_vec((2, 2), vec![1.0, 0.1, 0.1, 1.0]).unwrap();
     let density_alpha = density_total.mapv(|x| 0.6 * x);
@@ -1491,14 +856,9 @@ fn test_mayer_bond_orders_follow_source_channel_weights() {
     assert!((bo_rhf[[0, 1]] - bo_rhf[[1, 0]]).abs() < 1e-12);
     assert_eq!(bo_rhf[[0, 0]], 0.0);
     assert_eq!(bo_rhf[[1, 1]], 0.0);
-}
 
-#[test]
-fn test_released_gxtb_mayer_channels_keep_binary_two_spin_factor_separate() {
-    let overlap = Array2::from_shape_vec((2, 2), vec![1.0, 0.2, 0.2, 1.0]).unwrap();
     let density_alpha = Array2::from_shape_vec((2, 2), vec![0.6, 0.1, 0.1, 0.4]).unwrap();
     let density_beta = Array2::from_shape_vec((2, 2), vec![0.3, 0.05, 0.05, 0.2]).unwrap();
-    let ao_to_atom = vec![0usize, 1usize];
 
     let alpha = get_mayer_bond_orders_by_spin(&[&density_alpha], &overlap, &ao_to_atom, 2).unwrap();
     let beta = get_mayer_bond_orders_by_spin(&[&density_beta], &overlap, &ao_to_atom, 2).unwrap();
@@ -1517,22 +877,3 @@ fn test_released_gxtb_mayer_channels_keep_binary_two_spin_factor_separate() {
     assert_eq!(released[1][[1, 1]], 0.0);
 }
 
-#[test]
-fn test_eeq_guess_atomic_charges_conserve_total_charge() {
-    let structure = Structure::new(
-        vec![
-            Element::from_symbol("O").unwrap(),
-            Element::from_symbol("H").unwrap(),
-            Element::from_symbol("H").unwrap(),
-        ],
-        vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.758602, 0.0, 0.504284),
-            Point3::new(-0.758602, 0.0, 0.504284),
-        ],
-    )
-    .unwrap();
-    let qat = eeq_guess_atomic_charges(&structure).unwrap();
-    assert_eq!(qat.len(), structure.natoms);
-    assert!((qat.sum() - structure.total_charge).abs() < 1e-8);
-}

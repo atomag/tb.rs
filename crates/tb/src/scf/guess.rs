@@ -626,141 +626,205 @@ mod tests {
     use nalgebra::{Matrix3, Point3};
 
     #[test]
-    fn all_gxtb_reference_shell_tables_obey_integer_valence() {
-        use crate::xtb::gxtb_xtb_param_data::{H0_REFERENCE_OCC, NSHELL};
-        for (z0, (shells, &count)) in H0_REFERENCE_OCC.iter().zip(&NSHELL).enumerate() {
-            let total: f64 = shells[..count].iter().copied().sum();
-            assert!(
-                total.is_finite() && (total - total.round()).abs() < 1e-9,
-                "Z={} reference occupancy sum={total:e}",
-                z0 + 1
-            );
+    fn gxtb_reference_shells_have_integer_valence_and_preserve_particle_number() {
+        {
+            use crate::xtb::gxtb_xtb_param_data::{H0_REFERENCE_OCC, NSHELL};
+            for (z0, (shells, &count)) in H0_REFERENCE_OCC.iter().zip(&NSHELL).enumerate() {
+                let total: f64 = shells[..count].iter().copied().sum();
+                assert!(
+                    total.is_finite() && (total - total.round()).abs() < 1e-9,
+                    "Z={} reference occupancy sum={total:e}",
+                    z0 + 1
+                );
+            }
+        }
+        {
+            let elements = vec![
+                Element::C,
+                Element::C,
+                Element::C,
+                Element::C,
+                Element::Lithium,
+            ];
+            let positions = (0..elements.len())
+                .map(|index| Point3::new(index as f64 * 5.0, 0.0, 0.0))
+                .collect();
+            let mut structure = Structure::new(elements, positions).unwrap();
+            let calc = crate::xtb::Gxtb::default()
+                .prepare(structure.clone())
+                .unwrap();
+            let electrons = reference_electron_occupation(calc.h0(), calc.basis(), &structure);
+            assert_eq!(electrons, 17.0);
+            structure.total_charge = 0.25;
+            let charged = crate::xtb::Gxtb::default()
+                .prepare(structure.clone())
+                .unwrap();
+            let charged_electrons =
+                reference_electron_occupation(charged.h0(), charged.basis(), &structure);
+            assert_eq!(charged_electrons, 16.75);
         }
     }
 
     #[test]
-    fn gxtb_reference_shell_roundoff_does_not_change_particle_number() {
-        let elements = vec![
-            Element::C,
-            Element::C,
-            Element::C,
-            Element::C,
-            Element::Lithium,
-        ];
-        let positions = (0..elements.len())
-            .map(|index| Point3::new(index as f64 * 5.0, 0.0, 0.0))
-            .collect();
-        let mut structure = Structure::new(elements, positions).unwrap();
-        let calc = crate::xtb::Gxtb::default()
-            .prepare(structure.clone())
+    fn gxtb_initial_seed_partitions_eeqbc_charge_and_starts_unmagnetized() {
+        // Closed-shell water: exact reference-shell partition, zero density.
+        {
+            let structure = Structure::new(
+                vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+                vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(0.758602, 0.0, 0.504284),
+                    Point3::new(-0.758602, 0.0, 0.504284),
+                ],
+            )
             .unwrap();
-        let electrons = reference_electron_occupation(calc.h0(), calc.basis(), &structure);
-        assert_eq!(electrons, 17.0);
-        structure.total_charge = 0.25;
-        let charged = crate::xtb::Gxtb::default()
-            .prepare(structure.clone())
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+            let target_electrons = reference_electron_count(&h0, &basis, &structure);
+            let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+            let eeqbc_atom_seed = ndarray::arr1(&[
+                -0.333_418_552_277_100_4,
+                0.166_709_276_138_550_2,
+                0.166_709_276_138_550_22,
+            ]);
+
+            let wfn = initial_guess_gxtb_eeqbc_seed(
+                &h0,
+                &basis,
+                &structure,
+                spin,
+                target_electrons,
+                eeqbc_atom_seed.as_slice().unwrap(),
+            )
             .unwrap();
-        let charged_electrons =
-            reference_electron_occupation(charged.h0(), charged.basis(), &structure);
-        assert_eq!(charged_electrons, 16.75);
-    }
 
-    #[test]
-    fn gxtb_initial_seed_partitions_binary_water_eeqbc_charge_to_reference_shells() {
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(0.758602, 0.0, 0.504284),
-                Point3::new(-0.758602, 0.0, 0.504284),
-            ],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-        let eeqbc_atom_seed = ndarray::arr1(&[
-            -0.333_418_552_277_100_4,
-            0.166_709_276_138_550_2,
-            0.166_709_276_138_550_22,
-        ]);
+            let expected_qsh = shell_partition(
+                &wfn.n0at,
+                &wfn.n0sh,
+                &basis.ish_at,
+                &basis.nsh_at,
+                &eeqbc_atom_seed,
+            );
+            let max_qat = wfn.qat[0]
+                .iter()
+                .zip(eeqbc_atom_seed.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            let max_qsh = wfn.qsh[0]
+                .iter()
+                .zip(expected_qsh.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(max_qat < 1e-14, "atom seed mismatch: {max_qat:e}");
+            assert!(max_qsh < 1e-14, "shell seed mismatch: {max_qsh:e}");
+            assert!(wfn.density[0].iter().all(|x| x.abs() < 1e-14));
+            assert!(wfn.dpat[0].iter().all(|x| x.abs() < 1e-14));
+            assert!(wfn.qpat[0].iter().all(|x| x.abs() < 1e-14));
+        }
+        // Open-shell periodic Fe3O4: charge conserved, magnetization starts at zero.
+        {
+            let a = 15.8;
+            let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
+            let mut structure = Structure::new(
+                vec![
+                    Element::Iron,
+                    Element::Iron,
+                    Element::Iron,
+                    Element::Oxygen,
+                    Element::Oxygen,
+                    Element::Oxygen,
+                    Element::Oxygen,
+                ],
+                vec![
+                    Point3::new(0.000 * a, 0.000 * a, 0.000 * a),
+                    Point3::new(0.500 * a, 0.500 * a, 0.500 * a),
+                    Point3::new(0.250 * a, 0.250 * a, 0.250 * a),
+                    Point3::new(0.125 * a, 0.125 * a, 0.375 * a),
+                    Point3::new(0.375 * a, 0.875 * a, 0.125 * a),
+                    Point3::new(0.875 * a, 0.375 * a, 0.875 * a),
+                    Point3::new(0.625 * a, 0.625 * a, 0.625 * a),
+                ],
+            )
+            .unwrap()
+            .with_lattice(lattice, PeriodicBoundary::Bulk);
+            structure.total_charge = 1.0;
+            structure.num_unpaired = 4;
 
-        let wfn = initial_guess_gxtb_eeqbc_seed(
-            &h0,
-            &basis,
-            &structure,
-            spin,
-            target_electrons,
-            eeqbc_atom_seed.as_slice().unwrap(),
-        )
-        .unwrap();
+            let atom_cgtos = structure
+                .elements
+                .iter()
+                .map(|element| {
+                    if *element == Element::Iron {
+                        vec![
+                            Cgto {
+                                angular: 0,
+                                nprim: 1,
+                                exponents: vec![1.6],
+                                coefficients: vec![1.0],
+                                gamma: 0.0,
+                            },
+                            Cgto {
+                                angular: 1,
+                                nprim: 1,
+                                exponents: vec![1.1],
+                                coefficients: vec![1.0],
+                                gamma: 0.0,
+                            },
+                            Cgto {
+                                angular: 2,
+                                nprim: 1,
+                                exponents: vec![0.8],
+                                coefficients: vec![1.0],
+                                gamma: 0.0,
+                            },
+                        ]
+                    } else {
+                        vec![
+                            Cgto {
+                                angular: 0,
+                                nprim: 1,
+                                exponents: vec![1.4],
+                                coefficients: vec![1.0],
+                                gamma: 0.0,
+                            },
+                            Cgto {
+                                angular: 1,
+                                nprim: 1,
+                                exponents: vec![0.9],
+                                coefficients: vec![1.0],
+                                gamma: 0.0,
+                            },
+                        ]
+                    }
+                })
+                .collect();
+            let basis = BasisSet::from_atom_cgtos(&structure, atom_cgtos).unwrap();
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+            let target_electrons = reference_electron_count(&h0, &basis, &structure);
+            let spin = validate_spin_occupation_model(&structure, target_electrons, true).unwrap();
+            assert_eq!(spin.nspin, 2);
+            assert_eq!(spin.nalpha - spin.nbeta, 4);
 
-        let expected_qsh = shell_partition(
-            &wfn.n0at,
-            &wfn.n0sh,
-            &basis.ish_at,
-            &basis.nsh_at,
-            &eeqbc_atom_seed,
-        );
-        let max_qat = wfn.qat[0]
-            .iter()
-            .zip(eeqbc_atom_seed.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0, f64::max);
-        let max_qsh = wfn.qsh[0]
-            .iter()
-            .zip(expected_qsh.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0, f64::max);
-        assert!(max_qat < 1e-14, "atom seed mismatch: {max_qat:e}");
-        assert!(max_qsh < 1e-14, "shell seed mismatch: {max_qsh:e}");
-        assert!(wfn.density[0].iter().all(|x| x.abs() < 1e-14));
-        assert!(wfn.dpat[0].iter().all(|x| x.abs() < 1e-14));
-        assert!(wfn.qpat[0].iter().all(|x| x.abs() < 1e-14));
-    }
+            let eeqbc_atom_seed = ndarray::arr1(&[0.31, -0.08, -0.05, -0.07, -0.03, -0.04, -0.04]);
+            let wfn = initial_guess_gxtb_eeqbc_seed(
+                &h0,
+                &basis,
+                &structure,
+                spin,
+                target_electrons,
+                eeqbc_atom_seed.as_slice().unwrap(),
+            )
+            .unwrap();
 
-    #[test]
-    fn gxtb_initial_seed_open_shell_keeps_magnetization_zero_and_aufbau_unrestricted() {
-        let mut structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(0.758602, 0.0, 0.504284),
-                Point3::new(-0.758602, 0.0, 0.504284),
-            ],
-        )
-        .unwrap();
-        structure.total_charge = 1.0;
-        structure.num_unpaired = 1;
-
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, true).unwrap();
-        assert_eq!(spin.nspin, 2);
-        assert_eq!(spin.nalpha, 4);
-        assert_eq!(spin.nbeta, 3);
-
-        let eeqbc_atom_seed =
-            ndarray::arr1(&[0.125_882_389_897, 0.437_058_805_052, 0.437_058_805_052]);
-        let wfn = initial_guess_gxtb_eeqbc_seed(
-            &h0,
-            &basis,
-            &structure,
-            spin,
-            target_electrons,
-            eeqbc_atom_seed.as_slice().unwrap(),
-        )
-        .unwrap();
-
-        assert_eq!(wfn.nspin, 2);
-        assert!((wfn.focc[0].sum() - 4.0).abs() < 1e-14);
-        assert!((wfn.focc[1].sum() - 3.0).abs() < 1e-14);
-        assert!(wfn.qat[1].iter().all(|x| x.abs() < 1e-14));
-        assert!(wfn.qsh[1].iter().all(|x| x.abs() < 1e-14));
-        assert!(wfn.density[0].iter().all(|x| x.abs() < 1e-14));
-        assert!(wfn.density[1].iter().all(|x| x.abs() < 1e-14));
+            assert_eq!(wfn.nspin, 2);
+            assert_eq!(wfn.qat[0].len(), structure.natoms);
+            assert_eq!(wfn.qsh[0].len(), basis.nsh());
+            assert!((wfn.qat[0].sum() - eeqbc_atom_seed.sum()).abs() < 1e-14);
+            assert!((wfn.qsh[0].sum() - eeqbc_atom_seed.sum()).abs() < 1e-14);
+            assert!(wfn.qat[1].iter().all(|x| x.abs() < 1e-14));
+            assert!(wfn.qsh[1].iter().all(|x| x.abs() < 1e-14));
+            assert!(matches!(structure.periodic, PeriodicBoundary::Bulk));
+        }
     }
 
     #[test]
@@ -808,287 +872,180 @@ mod tests {
     }
 
     #[test]
-    fn atom_initial_moments_reject_wrong_length() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
+    fn atom_initial_moment_validation_rejects_malformed_and_flags_antiferromagnetic() {
+        {
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
 
-        let result = validate_atom_resolved_initial_magnetic_moments(&structure, &[0.0]);
-        assert!(matches!(result, Err(Error::InvalidInput(_))));
+            let result = validate_atom_resolved_initial_magnetic_moments(&structure, &[0.0]);
+            assert!(matches!(result, Err(Error::InvalidInput(_))));
+        }
+        {
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+
+            let result = validate_atom_resolved_initial_magnetic_moments(&structure, &[f64::NAN, 0.0]);
+            assert!(matches!(result, Err(Error::InvalidInput(_))));
+        }
+        {
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+
+            let requires_unrestricted =
+                validate_atom_resolved_initial_magnetic_moments(&structure, &[1.0, -1.0]).unwrap();
+            assert!(requires_unrestricted);
+        }
     }
 
     #[test]
-    fn atom_initial_moments_reject_non_finite_value() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
+    fn initial_guesses_conserve_total_charge_and_partition_to_reference_shells() {
+        // SAD: neutral step-0 state is zero.
+        {
+            let structure = Structure::new(
+                vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+                vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(0.758602, 0.0, 0.504284),
+                    Point3::new(-0.758602, 0.0, 0.504284),
+                ],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
 
-        let result = validate_atom_resolved_initial_magnetic_moments(&structure, &[f64::NAN, 0.0]);
-        assert!(matches!(result, Err(Error::InvalidInput(_))));
-    }
+            let target_electrons = reference_electron_count(&h0, &basis, &structure);
+            let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+            let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
 
-    #[test]
-    fn zero_total_antiferromagnetic_moments_require_unrestricted_channels() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
+            assert!(wfn.density[0].iter().all(|x| x.abs() < 1e-12));
+            assert!(wfn.qat[0].iter().all(|x| x.abs() < 1e-12));
+            assert!(wfn.qsh[0].iter().all(|x| x.abs() < 1e-12));
+            assert!(wfn.dpat[0].iter().all(|x| x.abs() < 1e-12));
+            assert!(wfn.qpat[0].iter().all(|x| x.abs() < 1e-12));
 
-        let requires_unrestricted =
-            validate_atom_resolved_initial_magnetic_moments(&structure, &[1.0, -1.0]).unwrap();
-        assert!(requires_unrestricted);
-    }
+            let info = PotentialInfo::shell_resolved()
+                .with_dipole(Resolution::AtomResolved)
+                .with_quadrupole(Resolution::AtomResolved);
+            let mixed = pack_mixed_state(&wfn, &basis, structure.natoms, info);
+            assert!(mixed.iter().all(|x| x.abs() < 1e-12));
+        }
+        // SAD: cation charge is split over reference shells.
+        {
+            let mut structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+            structure.total_charge = 1.0;
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
 
-    #[test]
-    fn gxtb_initial_seed_fe3o4_pbc_spin_is_shape_safe_and_unmagnetized() {
-        let a = 15.8;
-        let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
-        let mut structure = Structure::new(
-            vec![
-                Element::Iron,
-                Element::Iron,
-                Element::Iron,
-                Element::Oxygen,
-                Element::Oxygen,
-                Element::Oxygen,
-                Element::Oxygen,
-            ],
-            vec![
-                Point3::new(0.000 * a, 0.000 * a, 0.000 * a),
-                Point3::new(0.500 * a, 0.500 * a, 0.500 * a),
-                Point3::new(0.250 * a, 0.250 * a, 0.250 * a),
-                Point3::new(0.125 * a, 0.125 * a, 0.375 * a),
-                Point3::new(0.375 * a, 0.875 * a, 0.125 * a),
-                Point3::new(0.875 * a, 0.375 * a, 0.875 * a),
-                Point3::new(0.625 * a, 0.625 * a, 0.625 * a),
-            ],
-        )
-        .unwrap()
-        .with_lattice(lattice, PeriodicBoundary::Bulk);
-        structure.total_charge = 1.0;
-        structure.num_unpaired = 4;
+            let target_electrons = reference_electron_count(&h0, &basis, &structure);
+            let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+            let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
 
-        let atom_cgtos = structure
-            .elements
-            .iter()
-            .map(|element| {
-                if *element == Element::Iron {
-                    vec![
-                        Cgto {
-                            angular: 0,
-                            nprim: 1,
-                            exponents: vec![1.6],
-                            coefficients: vec![1.0],
-                            gamma: 0.0,
-                        },
-                        Cgto {
-                            angular: 1,
-                            nprim: 1,
-                            exponents: vec![1.1],
-                            coefficients: vec![1.0],
-                            gamma: 0.0,
-                        },
-                        Cgto {
-                            angular: 2,
-                            nprim: 1,
-                            exponents: vec![0.8],
-                            coefficients: vec![1.0],
-                            gamma: 0.0,
-                        },
-                    ]
-                } else {
-                    vec![
-                        Cgto {
-                            angular: 0,
-                            nprim: 1,
-                            exponents: vec![1.4],
-                            coefficients: vec![1.0],
-                            gamma: 0.0,
-                        },
-                        Cgto {
-                            angular: 1,
-                            nprim: 1,
-                            exponents: vec![0.9],
-                            coefficients: vec![1.0],
-                            gamma: 0.0,
-                        },
-                    ]
-                }
-            })
-            .collect();
-        let basis = BasisSet::from_atom_cgtos(&structure, atom_cgtos).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, true).unwrap();
-        assert_eq!(spin.nspin, 2);
-        assert_eq!(spin.nalpha - spin.nbeta, 4);
+            let total_q: f64 = wfn.qat[0].iter().sum();
+            assert!((total_q - structure.total_charge).abs() < 1e-12);
+            assert!((wfn.qat[0][0] - 0.5).abs() < 1e-12);
+            assert!((wfn.qat[0][1] - 0.5).abs() < 1e-12);
+            assert_eq!(wfn.qsh[0].len(), basis.nsh());
+            assert!((wfn.qsh[0][basis.ish_at[0]] - 0.5).abs() < 1e-12);
+            assert!((wfn.qsh[0][basis.ish_at[1]] - 0.5).abs() < 1e-12);
+        }
+        // EEQ conserves the total charge.
+        {
+            let structure = Structure::new(
+                vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+                vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(0.758602, 0.0, 0.504284),
+                    Point3::new(-0.758602, 0.0, 0.504284),
+                ],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+            let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
 
-        let eeqbc_atom_seed = ndarray::arr1(&[0.31, -0.08, -0.05, -0.07, -0.03, -0.04, -0.04]);
-        let wfn = initial_guess_gxtb_eeqbc_seed(
-            &h0,
-            &basis,
-            &structure,
-            spin,
-            target_electrons,
-            eeqbc_atom_seed.as_slice().unwrap(),
-        )
-        .unwrap();
+            let target_electrons = reference_electron_count(&h0, &basis, &structure);
+            let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+            let wfn = initial_guess_eeq(
+                &h0,
+                &basis,
+                &structure,
+                geometry.as_problem(),
+                spin,
+                target_electrons,
+            )
+            .unwrap();
+            let total_q: f64 = wfn.qat[0].iter().sum();
+            assert!((total_q - structure.total_charge).abs() < 1e-8);
+            assert_eq!(wfn.qsh[0].len(), basis.nsh());
+            assert!(wfn.density[0].iter().all(|x| x.is_finite()));
+        }
+        // CEH charges are partitioned to xTB reference shells.
+        {
+            let structure = Structure::new(
+                vec![
+                    Element::Boron,
+                    Element::Fluorine,
+                    Element::Fluorine,
+                    Element::Fluorine,
+                ],
+                vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.30, 0.0, 0.0),
+                    Point3::new(-0.65, 1.125833, 0.0),
+                    Point3::new(-0.65, -1.125833, 0.0),
+                ],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+            let target_electrons = reference_electron_count(&h0, &basis, &structure);
+            let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
 
-        assert_eq!(wfn.nspin, 2);
-        assert_eq!(wfn.qat[0].len(), structure.natoms);
-        assert_eq!(wfn.qsh[0].len(), basis.nsh());
-        assert!((wfn.qat[0].sum() - eeqbc_atom_seed.sum()).abs() < 1e-14);
-        assert!((wfn.qsh[0].sum() - eeqbc_atom_seed.sum()).abs() < 1e-14);
-        assert!(wfn.qat[1].iter().all(|x| x.abs() < 1e-14));
-        assert!(wfn.qsh[1].iter().all(|x| x.abs() < 1e-14));
-        assert!(matches!(structure.periodic, PeriodicBoundary::Bulk));
-    }
+            let wfn = initial_guess_ceh(
+                &h0,
+                &basis,
+                &structure,
+                spin,
+                target_electrons,
+                ScfEigensolver::Sygvd,
+            )
+            .unwrap();
 
-    #[test]
-    fn test_sad_initial_guess_keeps_neutral_step0_state_zero() {
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(0.758602, 0.0, 0.504284),
-                Point3::new(-0.758602, 0.0, 0.504284),
-            ],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
-
-        assert!(wfn.density[0].iter().all(|x| x.abs() < 1e-12));
-        assert!(wfn.qat[0].iter().all(|x| x.abs() < 1e-12));
-        assert!(wfn.qsh[0].iter().all(|x| x.abs() < 1e-12));
-        assert!(wfn.dpat[0].iter().all(|x| x.abs() < 1e-12));
-        assert!(wfn.qpat[0].iter().all(|x| x.abs() < 1e-12));
-
-        let info = PotentialInfo::shell_resolved()
-            .with_dipole(Resolution::AtomResolved)
-            .with_quadrupole(Resolution::AtomResolved);
-        let mixed = pack_mixed_state(&wfn, &basis, structure.natoms, info);
-        assert!(mixed.iter().all(|x| x.abs() < 1e-12));
-    }
-
-    #[test]
-    fn test_sad_initial_guess_conserves_total_charge_and_shell_partition() {
-        let mut structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        structure.total_charge = 1.0;
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
-
-        let total_q: f64 = wfn.qat[0].iter().sum();
-        assert!((total_q - structure.total_charge).abs() < 1e-12);
-        assert!((wfn.qat[0][0] - 0.5).abs() < 1e-12);
-        assert!((wfn.qat[0][1] - 0.5).abs() < 1e-12);
-        assert_eq!(wfn.qsh[0].len(), basis.nsh());
-        assert!((wfn.qsh[0][basis.ish_at[0]] - 0.5).abs() < 1e-12);
-        assert!((wfn.qsh[0][basis.ish_at[1]] - 0.5).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_eeq_initial_guess_conserves_total_charge() {
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(0.758602, 0.0, 0.504284),
-                Point3::new(-0.758602, 0.0, 0.504284),
-            ],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
-
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-        let wfn = initial_guess_eeq(
-            &h0,
-            &basis,
-            &structure,
-            geometry.as_problem(),
-            spin,
-            target_electrons,
-        )
-        .unwrap();
-        let total_q: f64 = wfn.qat[0].iter().sum();
-        assert!((total_q - structure.total_charge).abs() < 1e-8);
-        assert_eq!(wfn.qsh[0].len(), basis.nsh());
-        assert!(wfn.density[0].iter().all(|x| x.is_finite()));
-    }
-
-    #[test]
-    fn test_ceh_initial_guess_partitions_ceh_atomic_charges_to_xtb_shells() {
-        let structure = Structure::new(
-            vec![
-                Element::Boron,
-                Element::Fluorine,
-                Element::Fluorine,
-                Element::Fluorine,
-            ],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(1.30, 0.0, 0.0),
-                Point3::new(-0.65, 1.125833, 0.0),
-                Point3::new(-0.65, -1.125833, 0.0),
-            ],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-
-        let wfn = initial_guess_ceh(
-            &h0,
-            &basis,
-            &structure,
-            spin,
-            target_electrons,
-            ScfEigensolver::Sygvd,
-        )
-        .unwrap();
-
-        let total_q: f64 = wfn.qat[0].iter().sum();
-        assert!((total_q - structure.total_charge).abs() < 1e-8);
-        assert!(
-            wfn.qat[0].iter().any(|q| q.abs() > 1e-8),
-            "CEH should produce a non-SAD charge distribution for BF3"
-        );
-        let expected_qsh = shell_partition(
-            &wfn.n0at,
-            &wfn.n0sh,
-            &basis.ish_at,
-            &basis.nsh_at,
-            &wfn.qat[0],
-        );
-        let max_diff = expected_qsh
-            .iter()
-            .zip(wfn.qsh[0].iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0, f64::max);
-        assert!(
-            max_diff < 1e-12,
-            "CEH shell partition differs from xTB reference partition: {max_diff:e}"
-        );
+            let total_q: f64 = wfn.qat[0].iter().sum();
+            assert!((total_q - structure.total_charge).abs() < 1e-8);
+            assert!(
+                wfn.qat[0].iter().any(|q| q.abs() > 1e-8),
+                "CEH should produce a non-SAD charge distribution for BF3"
+            );
+            let expected_qsh = shell_partition(
+                &wfn.n0at,
+                &wfn.n0sh,
+                &basis.ish_at,
+                &basis.nsh_at,
+                &wfn.qat[0],
+            );
+            let max_diff = expected_qsh
+                .iter()
+                .zip(wfn.qsh[0].iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                max_diff < 1e-12,
+                "CEH shell partition differs from xTB reference partition: {max_diff:e}"
+            );
+        }
     }
 }

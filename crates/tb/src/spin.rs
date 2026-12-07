@@ -914,14 +914,11 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_get_spin_constant_matches_upstream_samples() {
+    fn test_spin_polarization_constants_energy_and_potential_match_upstream() {
         assert!((get_spin_constant(0, 0, 8) + 0.035075).abs() < 1.0e-12);
         assert!((get_spin_constant(1, 1, 8) + 0.027850).abs() < 1.0e-12);
         assert!((get_spin_constant(2, 2, 26) + 0.017125).abs() < 1.0e-12);
-    }
 
-    #[test]
-    fn test_spin_polarization_energy_and_potential_h_atom() {
         let structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();

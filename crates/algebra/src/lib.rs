@@ -44,7 +44,6 @@ macro_rules! diagnostic_env_var_os {
 }
 
 pub mod blas;
-mod autodiff;
 pub(crate) mod blas_backend;
 pub mod float_float;
 pub mod isa;

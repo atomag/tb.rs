@@ -304,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn full_archive_contains_density_geometry_and_basis_arrays() {
+    fn density_archive_modes_write_expected_arrays() {
         let (structure, calculator, wavefunction) = water_state();
         let path = temp_path("full.npz");
         write_density_archive(
@@ -341,13 +341,8 @@ mod tests {
         );
         let (_, atoms, axes) = load_npz_rdp_2d(&path, "positions").unwrap();
         assert_eq!((atoms, axes), (3, 3));
-
         let _ = std::fs::remove_file(path);
-    }
 
-    #[test]
-    fn metadata_archive_omits_density_payloads() {
-        let (structure, calculator, wavefunction) = water_state();
         let path = temp_path("metadata.npz");
         write_density_archive(
             &path,
@@ -357,12 +352,10 @@ mod tests {
             DensityArchiveMode::MetadataOnly,
         )
         .unwrap();
-
         assert!(load_npz_rdp_3d(&path, "density").is_err());
         assert!(load_npz_rdp_2d(&path, "total_density").is_err());
         assert_eq!(load_npz_i4(&path, "nspin").unwrap(), vec![1]);
         assert_eq!(load_npz_i4(&path, "atomic_numbers").unwrap(), vec![8, 1, 1]);
-
         let _ = std::fs::remove_file(path);
     }
 }

@@ -416,90 +416,77 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_charge_charge_energy() {
-        let coulomb = ChargeCoulomb::from_gfn2();
-        let charges = vec![1.0, -1.0];
-        let coords = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
+    fn test_charge_charge_energy_and_rcut() {
+        {
+            let coulomb = ChargeCoulomb::from_gfn2();
+            let charges = vec![1.0, -1.0];
+            let coords = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
 
-        let energy = coulomb.energy(&charges, &coords);
+            let energy = coulomb.energy(&charges, &coords);
 
-        let expected = coulomb.gamma_erf(0.0) - coulomb.gamma_erf(1.0);
-        assert!((energy - expected).abs() < 1e-12);
+            let expected = coulomb.gamma_erf(0.0) - coulomb.gamma_erf(1.0);
+            assert!((energy - expected).abs() < 1e-12);
+        }
+        {
+            let mut coulomb = ChargeCoulomb::from_gfn2();
+            coulomb.rcut = 5.0; // Set short cutoff for test
+            let charges = vec![1.0, -1.0];
+
+            // Distance within cutoff
+            let coords_close = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0)];
+            let energy_close = coulomb.energy(&charges, &coords_close);
+            assert!(energy_close.abs() > 1e-10);
+
+            // Distance beyond cutoff
+            let coords_far = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)];
+            let energy_far = coulomb.energy(&charges, &coords_far);
+            let gamma_self = coulomb.gamma_erf(0.0);
+            assert!((energy_far - gamma_self).abs() < 1e-12);
+
+            // Check potential also respects cutoff
+            let pot_close = coulomb.potential(&charges, &coords_close);
+            assert!(pot_close[0].abs() > 1e-10);
+
+            let pot_far = coulomb.potential(&charges, &coords_far);
+            assert!((pot_far[0] - gamma_self).abs() < 1e-12);
+            assert!((pot_far[1] + gamma_self).abs() < 1e-12);
+        }
     }
 
     #[test]
-    fn test_rcut_truncates_long_range_interactions() {
-        let mut coulomb = ChargeCoulomb::from_gfn2();
-        coulomb.rcut = 5.0; // Set short cutoff for test
-        let charges = vec![1.0, -1.0];
+    fn test_gradient_and_sigma_charge_charge() {
+        {
+            let coulomb = ChargeCoulomb::from_gfn2();
+            let charges = vec![1.0, -1.0];
+            let coords = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
 
-        // Distance within cutoff
-        let coords_close = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0)];
-        let energy_close = coulomb.energy(&charges, &coords_close);
-        assert!(energy_close.abs() > 1e-10);
+            let gradient = coulomb.gradient(&charges, &coords);
 
-        // Distance beyond cutoff
-        let coords_far = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)];
-        let energy_far = coulomb.energy(&charges, &coords_far);
-        let gamma_self = coulomb.gamma_erf(0.0);
-        assert!((energy_far - gamma_self).abs() < 1e-12);
+            // This routine returns dE/dx (not force = -dE/dx):
+            // for opposite charges, moving atom 1 toward atom 2 lowers energy -> dE/dx < 0.
+            assert!(gradient[0][0] < 0.0);
+            assert!((gradient[0][1]).abs() < 1e-8);
+            assert!((gradient[0][2]).abs() < 1e-8);
 
-        // Check potential also respects cutoff
-        let pot_close = coulomb.potential(&charges, &coords_close);
-        assert!(pot_close[0].abs() > 1e-10);
+            assert!(gradient[1][0] > 0.0);
+        }
+        {
+            let coulomb = ChargeCoulomb::from_gfn2();
+            let charges = vec![1.0, -1.0];
+            let coords = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
 
-        let pot_far = coulomb.potential(&charges, &coords_far);
-        assert!((pot_far[0] - gamma_self).abs() < 1e-12);
-        assert!((pot_far[1] + gamma_self).abs() < 1e-12);
-    }
+            let sigma = coulomb.calculate_sigma(&charges, &coords).unwrap();
 
-    #[test]
-    fn test_gradient() {
-        let coulomb = ChargeCoulomb::from_gfn2();
-        let charges = vec![1.0, -1.0];
-        let coords = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-
-        let gradient = coulomb.gradient(&charges, &coords);
-
-        // This routine returns dE/dx (not force = -dE/dx):
-        // for opposite charges, moving atom 1 toward atom 2 lowers energy -> dE/dx < 0.
-        assert!(gradient[0][0] < 0.0);
-        assert!((gradient[0][1]).abs() < 1e-8);
-        assert!((gradient[0][2]).abs() < 1e-8);
-
-        assert!(gradient[1][0] > 0.0);
-    }
-
-    #[test]
-    fn test_sigma_charge_charge() {
-        let coulomb = ChargeCoulomb::from_gfn2();
-        let charges = vec![1.0, -1.0];
-        let coords = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-
-        let sigma = coulomb.calculate_sigma(&charges, &coords).unwrap();
-
-        // Expected stress tensor (only xx component should be significant)
-        assert!((sigma[(0, 0)] - (-1.0)).abs() < 1e-2); // Main diagonal
-        assert!(sigma[(0, 1)].abs() < 1e-8); // Off-diagonal
-        assert!(sigma[(0, 2)].abs() < 1e-8); // Off-diagonal
-        assert!(sigma[(1, 0)].abs() < 1e-8); // Off-diagonal
-        assert!(sigma[(1, 1)].abs() < 1e-8); // Off-diagonal
-        assert!(sigma[(1, 2)].abs() < 1e-8); // Off-diagonal
-        assert!(sigma[(2, 0)].abs() < 1e-8); // Off-diagonal
-        assert!(sigma[(2, 1)].abs() < 1e-8); // Off-diagonal
-        assert!(sigma[(2, 2)].abs() < 1e-8); // Off-diagonal
-    }
-
-    #[test]
-    fn test_sigma_pair_charge() {
-        let qi = 1.0;
-        let qj = -1.0;
-        let vec = [1.0, 0.0, 0.0];
-        let r2 = 1.0;
-
-        let sigma = ChargeCoulomb::sigma_pair_charge(qi, qj, vec, r2);
-
-        // Expected value for xx component
-        assert!((sigma[0][0] - (-1.0)).abs() < 1e-12);
+            // Expected stress tensor (only xx component should be significant)
+            assert!((sigma[(0, 0)] - (-1.0)).abs() < 1e-2); // Main diagonal
+            assert!(sigma[(0, 1)].abs() < 1e-8); // Off-diagonal
+            assert!(sigma[(0, 2)].abs() < 1e-8); // Off-diagonal
+            assert!(sigma[(1, 0)].abs() < 1e-8); // Off-diagonal
+            assert!(sigma[(1, 1)].abs() < 1e-8); // Off-diagonal
+            assert!(sigma[(1, 2)].abs() < 1e-8); // Off-diagonal
+            assert!(sigma[(2, 0)].abs() < 1e-8); // Off-diagonal
+            assert!(sigma[(2, 1)].abs() < 1e-8); // Off-diagonal
+            assert!(sigma[(2, 2)].abs() < 1e-8); // Off-diagonal
+        }
     }
 }

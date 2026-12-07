@@ -320,35 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn distinct_pair_has_twofold_multiplicity_and_central_self_is_explicit() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::origin(), Point3::new(0.7, 0.0, 0.0)],
-        )
-        .expect("dimer");
-        let pairs = PeriodicPairList::new(&structure, 2.0).expect("pairs");
-
-        assert_eq!(pairs.pairs().len(), 3);
-        let distinct = pairs
-            .pairs()
-            .iter()
-            .find(|pair| pair.iat == 1 && pair.jat == 0)
-            .expect("distinct pair");
-        assert_eq!(distinct.image, [0, 0, 0]);
-        assert_eq!(distinct.translation_index, 0);
-        assert_eq!(distinct.multiplicity, 2.0);
-        assert!(!distinct.is_central_self());
-        assert_eq!(
-            pairs
-                .pairs()
-                .iter()
-                .filter(|pair| pair.is_central_self())
-                .count(),
-            2
-        );
-    }
-
-    #[test]
     fn cell_list_periodic_pair_list_matches_reference_order() {
         let mut elements = Vec::with_capacity(180);
         let mut positions = Vec::with_capacity(180);

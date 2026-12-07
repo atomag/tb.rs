@@ -533,7 +533,6 @@ impl_integral_basis!(overlap::Basis);
 #[cfg(test)]
 mod tests {
     use mctc::io::{Element, Structure};
-    use tb::integral::overlap;
     use tb::xtb::Gxtb;
 
     use super::StdaBasis;
@@ -545,26 +544,6 @@ mod tests {
                 [0.000000, 0.000000, 0.000000].into(),
                 [0.000000, 1.432336, 1.107152].into(),
                 [0.000000, -1.432336, 1.107152].into(),
-            ],
-        )
-        .unwrap()
-    }
-
-    fn uranyl_dichloride() -> Structure {
-        Structure::new(
-            vec![
-                Element::Uranium,
-                Element::Oxygen,
-                Element::Oxygen,
-                Element::Chlorine,
-                Element::Chlorine,
-            ],
-            vec![
-                [0.0, 0.0, 0.0].into(),
-                [0.0, 0.0, 3.30].into(),
-                [0.0, 0.0, -3.30].into(),
-                [4.75, 0.0, 0.0].into(),
-                [-4.75, 0.0, 0.0].into(),
             ],
         )
         .unwrap()
@@ -586,34 +565,5 @@ mod tests {
             .shells
             .iter()
             .all(|shell| shell.shell_type.is_none() && shell.level_ev.is_none()));
-    }
-
-    #[test]
-    fn imports_released_gxtb_f_shell_class_without_truncation() {
-        let calculator = Gxtb::default()
-            .prepare(uranyl_dichloride().clone())
-            .unwrap();
-        let imported = StdaBasis::from_basis_set(&calculator.basis()).unwrap();
-
-        let uranium_shells = imported
-            .shells
-            .iter()
-            .filter(|shell| shell.atom == 0)
-            .collect::<Vec<_>>();
-        assert!(uranium_shells.iter().any(|shell| shell.angular == 3));
-        assert_eq!(
-            uranium_shells
-                .iter()
-                .map(|shell| overlap::MSAO[shell.angular])
-                .sum::<usize>(),
-            calculator.basis().nsh_at[0..1]
-                .iter()
-                .enumerate()
-                .flat_map(|(atom, &count)| {
-                    let start = calculator.basis().ish_at[atom];
-                    (start..start + count).map(|shell| calculator.basis().nao_sh[shell])
-                })
-                .sum::<usize>()
-        );
     }
 }

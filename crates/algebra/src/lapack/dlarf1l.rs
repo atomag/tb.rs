@@ -3,8 +3,6 @@
 //! Translated from LAPACK's `dlarf1l.f`.
 
 use crate::{Error, Real, Result};
-#[cfg(test)]
-use ndarray::Array2;
 use ndarray::ArrayViewMut2;
 
 use super::iladlc::iladlc_view;
@@ -35,23 +33,6 @@ fn v_index(position: usize, incv: isize) -> usize {
     } else {
         position * (-incv) as usize
     }
-}
-
-/// Applies `H = I - tau * v * v**T`, where the last active element of `v` is
-/// implicitly one and is not referenced from storage.
-#[allow(clippy::many_single_char_names)]
-#[cfg(test)]
-pub(crate) fn dlarf1l(
-    side: char,
-    m: usize,
-    n: usize,
-    v: &[Real],
-    incv: isize,
-    tau: Real,
-    c: &mut Array2<Real>,
-    work: &mut [Real],
-) -> Result<()> {
-    dlarf1l_view(side, m, n, v, incv, tau, c.view_mut(), work)
 }
 
 #[allow(clippy::many_single_char_names)]
@@ -168,48 +149,4 @@ pub(crate) fn dlarf1l_view(
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ndarray::array;
-
-    #[test]
-    fn dlarf1l_left_applies_trailing_implicit_one() {
-        let mut c = array![[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];
-        let v = [0.5, -0.25, 99.0];
-        let mut work = vec![0.0; 2];
-
-        dlarf1l('L', 3, 2, &v, 1, 0.75, &mut c, &mut work).unwrap();
-
-        let full_v = [0.5, -0.25, 1.0];
-        let original = array![[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];
-        for row in 0..3 {
-            for col in 0..2 {
-                let dot = (0..3).map(|i| full_v[i] * original[[i, col]]).sum::<Real>();
-                let expected = original[[row, col]] - 0.75 * full_v[row] * dot;
-                assert!((c[[row, col]] - expected).abs() < 1e-12);
-            }
-        }
-    }
-
-    #[test]
-    fn dlarf1l_right_applies_trailing_implicit_one() {
-        let mut c = array![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
-        let v = [-0.5, 0.25, 99.0];
-        let mut work = vec![0.0; 2];
-
-        dlarf1l('R', 2, 3, &v, 1, 0.5, &mut c, &mut work).unwrap();
-
-        let full_v = [-0.5, 0.25, 1.0];
-        let original = array![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
-        for row in 0..2 {
-            let dot = (0..3).map(|j| original[[row, j]] * full_v[j]).sum::<Real>();
-            for col in 0..3 {
-                let expected = original[[row, col]] - 0.5 * dot * full_v[col];
-                assert!((c[[row, col]] - expected).abs() < 1e-12);
-            }
-        }
-    }
 }

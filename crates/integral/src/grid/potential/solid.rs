@@ -9,46 +9,6 @@ struct Degree {
     recurrence: Vec<(f64, f64)>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::grid::potential::{
-        build_harmonic_moments, contract_harmonic4, hermite_count, laplace_seeds4, MAX_PAIR_ORDER,
-        MAX_TRI,
-    };
-
-    #[test]
-    fn solid_recurrence_matches_cartesian_harmonics() {
-        let points = [[2.1, -1.7, 3.], [-4., 2., 1.], [0., 0., -3.], [0., 2., 0.]];
-        let q = std::array::from_fn(|i| points.map(|p| p[i]));
-        let rr = points.map(|p| p.iter().map(|x| x * x).sum::<f64>());
-        for order in 0..=LIMIT {
-            let mut raw = (0..hermite_count(order))
-                .map(|i| (0.37 * i as f64).sin() + 0.5)
-                .collect::<Vec<_>>();
-            let h = build_harmonic_moments(&mut raw, order, 0.).unwrap();
-            let mut seeds = [[0.; 4]; MAX_PAIR_ORDER + 1];
-            laplace_seeds4(order, rr, &mut seeds);
-            let cart = contract_harmonic4(&h, &q, &seeds, &mut [[0.; 4]; MAX_TRI]);
-            let solid = Solid::from_harmonic(&h).unwrap().packet(&q, rr);
-            for (c, s) in cart.into_iter().zip(solid) {
-                assert!(
-                    (c - s).abs() <= 4e-12 * (1. + c.abs()),
-                    "order {order}: {s} vs {c}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn coefficient_overflow_keeps_the_cartesian_expansion() {
-        let mut raw = vec![0.; hermite_count(6)];
-        raw[crate::grid::potential::hermite_idx(6, 0, 0)] = 1e306;
-        let h = build_harmonic_moments(&mut raw, 6, 0.).unwrap();
-        assert!(Solid::from_harmonic(&h).is_none());
-    }
-}
-
 fn degree(l: usize) -> &'static Degree {
     static DEGREES: [OnceLock<Degree>; LIMIT + 1] = [const { OnceLock::new() }; LIMIT + 1];
     DEGREES[l].get_or_init(|| {

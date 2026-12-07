@@ -97,87 +97,56 @@ mod tests {
     use super::*;
     use ndarray::array;
 
-    #[test]
-    fn test_asum() {
-        let x = array![-1.0, 2.0, -3.0, 4.0];
-        assert_eq!(asum(&x), 10.0);
+    fn assert_close(actual: Real, expected: Real) {
+        assert!(
+            (actual - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+            "got {actual}, expected {expected}"
+        );
+    }
+
+    fn assert_vector_close(actual: &Array1<Real>, expected: &Array1<Real>) {
+        assert_eq!(actual.len(), expected.len());
+        for (&a, &e) in actual.iter().zip(expected) {
+            assert_close(a, e);
+        }
     }
 
     #[test]
-    fn test_axpy() {
-        let mut y = array![1.0, 2.0, 3.0];
-        axpy(2.0, &array![1.0, 1.0, 1.0], &mut y);
-        assert_eq!(y[0], 3.0);
-        assert_eq!(y[1], 4.0);
-        assert_eq!(y[2], 5.0);
-    }
-
-    #[test]
-    fn test_copy() {
-        let x = array![1.0, 2.0, 3.0];
-        let y = copy(&x);
-        assert_eq!(y, x);
-    }
-
-    #[test]
-    fn test_dot() {
+    fn level1_vector_operations_match_reference() {
         let x = array![1.0, 2.0, 3.0];
         let y = array![4.0, 5.0, 6.0];
-        assert_eq!(dot(&x, &y), 32.0);
-    }
+        assert_close(asum(&array![-1.0, 2.0, -3.0, 4.0]), 10.0);
+        assert_close(dot(&x, &y), 32.0);
+        assert_close(dotu(&x, &y), 32.0);
+        assert_close(dotc(&x, &y), 32.0);
+        assert_close(nrm2(&array![3.0, 4.0]), 5.0);
+        assert_eq!(iamax(&array![-1.0, 3.0, -5.0, 2.0]), 2);
+        assert_vector_close(&copy(&x), &x);
 
-    #[test]
-    fn test_iamax() {
-        let x = array![-1.0, 3.0, -5.0, 2.0];
-        assert_eq!(iamax(&x), 2); // index of |-5.0|
-    }
+        let mut updated = x.clone();
+        axpy(2.0, &array![1.0, 1.0, 1.0], &mut updated);
+        assert_vector_close(&updated, &array![3.0, 4.0, 5.0]);
 
-    #[test]
-    fn test_nrm2() {
-        let x = array![3.0, 4.0];
-        assert_eq!(nrm2(&x), 5.0);
-    }
+        let mut scaled = x.clone();
+        scal(2.0, &mut scaled);
+        assert_vector_close(&scaled, &array![2.0, 4.0, 6.0]);
 
-    #[test]
-    fn test_rot() {
-        let mut x = array![1.0, 2.0];
-        let mut y = array![3.0, 4.0];
-        rot(&mut x, &mut y, 1.0, 0.0); // c=1, s=0 should leave x unchanged, y zeroed
-        assert!((x[0] - 1.0).abs() < 1e-10);
-        assert!((x[1] - 2.0).abs() < 1e-10);
-    }
+        let (mut swapped_x, mut swapped_y) = (x.clone(), y.clone());
+        swap(&mut swapped_x, &mut swapped_y);
+        assert_vector_close(&swapped_x, &y);
+        assert_vector_close(&swapped_y, &x);
 
-    #[test]
-    fn test_rotg() {
+        // For a=3, b=4: r=5, c=3/5, s=4/5.
         let (c, s, r, z) = rotg(3.0, 4.0);
-        // For a=3, b=4: r=5, c=3/5, s=4/5
         assert!((c - 0.6).abs() < 1e-10);
         assert!((s - 0.8).abs() < 1e-10);
         assert!((r - 5.0).abs() < 1e-10);
         assert!((z - 1.0 / c).abs() < 1e-10);
-    }
 
-    #[test]
-    fn test_scal() {
-        let mut x = array![1.0, 2.0, 3.0];
-        scal(2.0, &mut x);
-        assert_eq!(x, array![2.0, 4.0, 6.0]);
-    }
-
-    #[test]
-    fn test_swap() {
-        let mut x = array![1.0, 2.0, 3.0];
-        let mut y = array![4.0, 5.0, 6.0];
-        swap(&mut x, &mut y);
-        assert_eq!(x, array![4.0, 5.0, 6.0]);
-        assert_eq!(y, array![1.0, 2.0, 3.0]);
-    }
-
-    #[test]
-    fn test_dotu_dotc() {
-        let x = array![1.0, 2.0, 3.0];
-        let y = array![4.0, 5.0, 6.0];
-        assert_eq!(dotu(&x, &y), 32.0);
-        assert_eq!(dotc(&x, &y), 32.0);
+        let mut rx = array![1.0, 2.0];
+        let mut ry = array![3.0, 4.0];
+        rot(&mut rx, &mut ry, 1.0, 0.0); // c=1, s=0 leaves both vectors unchanged
+        assert!((rx[0] - 1.0).abs() < 1e-10);
+        assert!((rx[1] - 2.0).abs() < 1e-10);
     }
 }

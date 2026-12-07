@@ -11,6 +11,7 @@
 //! It is intentionally **dependency-free**.
 
 pub mod am;
+pub(crate) mod f64_table;
 pub mod boys;
 pub mod norm;
 pub mod rys;

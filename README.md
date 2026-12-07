@@ -31,15 +31,11 @@ target/release/tb energy -m gxtb water.xyz
 Validate with [cargo-nextest](https://nexte.st), which stops any test that runs past 300 s. The second command runs the GPU tests and needs a WebGPU adapter.
 
 ```sh
-cargo nextest run --locked --offline --workspace --exclude tb-cli
+cargo nextest run --locked --offline --workspace
 cargo nextest run --locked --offline -p tb --features webgpu --lib
 ```
 
-`tb-cli` is excluded because it turns on Enzyme for the whole build, which test binaries cannot link.
-
 Calculations use all available cores unless `TB_THREADS=<n>` is set; `TB_THREADS=1` runs serially.
-
-The Raman and Hessian kernels need Enzyme, behind the `enzyme` feature that `tb-cli` enables. Without it they panic when called.
 
 ## Rust API
 

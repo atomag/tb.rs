@@ -594,112 +594,6 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_adjacency_list_basic() {
-        let adjlist = AdjacencyList::new(3);
-        assert_eq!(adjlist.natoms(), 3);
-        assert_eq!(adjlist.num_neighbors(0), 0);
-        assert_eq!(adjlist.num_neighbors(1), 0);
-        assert_eq!(adjlist.num_neighbors(2), 0);
-    }
-
-    #[test]
-    fn test_adjacency_list_from_coordinates() {
-        // Create coordinates for 4 atoms in a square
-        let coordinates = arr2(&[
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [2.0, 2.0, 0.0],
-        ]);
-
-        let adjlist = AdjacencyList::from_coordinates(&coordinates.view(), 1.5);
-
-        assert_eq!(adjlist.natoms(), 4);
-
-        assert_eq!(adjlist.num_neighbors(0), 2);
-        assert!(adjlist.are_neighbors(0, 1));
-        assert!(adjlist.are_neighbors(0, 2));
-        assert!(!adjlist.are_neighbors(0, 3));
-
-        assert_eq!(adjlist.num_neighbors(1), 2);
-        assert!(adjlist.are_neighbors(1, 0));
-        assert!(adjlist.are_neighbors(1, 2));
-        assert!(!adjlist.are_neighbors(1, 3));
-
-        assert_eq!(adjlist.num_neighbors(2), 2);
-        assert!(adjlist.are_neighbors(2, 0));
-        assert!(adjlist.are_neighbors(2, 1));
-        assert!(!adjlist.are_neighbors(2, 3));
-
-        assert_eq!(adjlist.num_neighbors(3), 0);
-    }
-
-    #[test]
-    fn test_adjacency_list_distances() {
-        let coordinates = arr2(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-
-        let adjlist = AdjacencyList::from_coordinates(&coordinates.view(), 2.0);
-
-        let distances0 = adjlist.distances(0).unwrap();
-        assert_eq!(distances0.len(), 2);
-        assert!((distances0[0] - 1.0).abs() < 1e-12);
-        assert!((distances0[1] - 1.0).abs() < 1e-12);
-
-        let distances1 = adjlist.distances(1).unwrap();
-        assert_eq!(distances1.len(), 2);
-        assert!((distances1[0] - 1.0).abs() < 1e-12);
-        assert!((distances1[1] - (2.0f64).sqrt()).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_adjacency_list_index_arrays() {
-        let coordinates = arr2(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-
-        let adjlist = AdjacencyList::from_coordinates(&coordinates.view(), 1.5);
-
-        // Check inl array
-        assert_eq!(adjlist.inl().len(), 4); // natoms + 1
-        assert_eq!(adjlist.inl()[0], 0);
-        assert_eq!(adjlist.inl()[1], 2); // atom 0 has 2 neighbors
-        assert_eq!(adjlist.inl()[2], 4); // atom 1 has 2 neighbors
-        assert_eq!(adjlist.inl()[3], 6); // atom 2 has 2 neighbors
-
-        // Check nlat array
-        assert_eq!(adjlist.nlat().len(), 6);
-        // Atom 0's neighbors should be 1 and 2
-        assert_eq!(adjlist.nlat()[0], 1);
-        assert_eq!(adjlist.nlat()[1], 2);
-    }
-
-    #[test]
-    fn test_adjacency_list_from_structure_non_periodic() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen, Element::Oxygen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(1.0, 0.0, 0.0),
-                Point3::new(0.0, 1.0, 0.0),
-            ],
-        )
-        .unwrap();
-
-        let adjlist = AdjacencyList::from_structure(&structure, 1.5);
-
-        assert_eq!(adjlist.natoms(), 3);
-        assert_eq!(adjlist.num_neighbors(0), 2); // H at 0 is neighbors with both H and O
-        assert_eq!(adjlist.num_neighbors(1), 2); // H at 1 is neighbors with H and O (distance sqrt(2) ≈ 1.414 < 1.5)
-        assert_eq!(adjlist.num_neighbors(2), 2); // O is neighbors with both H atoms
-    }
-
-    #[test]
-    fn test_adjacency_list_empty_translations() {
-        let adjlist = AdjacencyList::new(3);
-        assert_eq!(adjlist.translations().len(), 0);
-        assert_eq!(adjlist.nltr().len(), 0);
-        assert_eq!(adjlist.inl().len(), 4);
-    }
-
-    #[test]
     fn test_adjacency_list_from_cartesian_translations_matches_reduced_map() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
@@ -722,37 +616,55 @@ mod tests {
     }
 
     #[test]
-    fn test_adjacency_list_cell_list_parity_for_large_system() {
-        // 6x6x5 = 180 atoms (>= 128 threshold) spaced by 2.0 Bohr so cutoff 2.5
-        // spans > 3 cells along each axis and exercises SpatialCellList.
-        let mut coords = Vec::with_capacity(180);
+    fn test_adjacency_list_matches_brute_force_for_direct_and_cell_list_paths() {
+        // Four atoms use the direct scan. 6x6x5 = 180 atoms (>= 128 threshold)
+        // spaced by 2.0 Bohr with cutoff 2.5 span > 3 cells along each axis and
+        // exercise SpatialCellList.
+        let small = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 2.0, 0.0],
+        ];
+        let mut large = Vec::with_capacity(180);
         for ix in 0..6 {
             for iy in 0..6 {
                 for iz in 0..5 {
-                    coords.push([ix as f64 * 2.0, iy as f64 * 2.0, iz as f64 * 2.0]);
+                    large.push([ix as f64 * 2.0, iy as f64 * 2.0, iz as f64 * 2.0]);
                 }
             }
         }
-        let natoms = coords.len();
-        let arr = Array2::from_shape_fn((natoms, 3), |(i, c)| coords[i][c]);
-        let cutoff = 2.5;
-        let adj = AdjacencyList::from_coordinates(&arr.view(), cutoff);
-        let cutoff2 = cutoff * cutoff;
-        for i in 0..natoms {
-            let mut expected = Vec::new();
-            for j in 0..natoms {
-                if i == j {
-                    continue;
+        for (coords, cutoff) in [(small, 1.5), (large, 2.5)] {
+            let natoms = coords.len();
+            let arr = Array2::from_shape_fn((natoms, 3), |(i, c)| coords[i][c]);
+            let adj = AdjacencyList::from_coordinates(&arr.view(), cutoff);
+            assert_eq!(adj.natoms(), natoms);
+            assert_eq!(adj.inl().len(), natoms + 1);
+            let cutoff2 = cutoff * cutoff;
+            for i in 0..natoms {
+                let mut expected = Vec::new();
+                let mut expected_distances = Vec::new();
+                for j in 0..natoms {
+                    if i == j {
+                        continue;
+                    }
+                    let dx = coords[i][0] - coords[j][0];
+                    let dy = coords[i][1] - coords[j][1];
+                    let dz = coords[i][2] - coords[j][2];
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 <= cutoff2 {
+                        expected.push(j);
+                        expected_distances.push(r2.sqrt());
+                    }
                 }
-                let dx = coords[i][0] - coords[j][0];
-                let dy = coords[i][1] - coords[j][1];
-                let dz = coords[i][2] - coords[j][2];
-                let r2 = dx * dx + dy * dy + dz * dz;
-                if r2 <= cutoff2 {
-                    expected.push(j);
+                assert_eq!(adj.neighbors(i).unwrap(), expected.as_slice());
+                assert_eq!(&adj.nlat()[adj.inl()[i]..adj.inl()[i + 1]], expected.as_slice());
+                let distances = adj.distances(i).unwrap();
+                assert_eq!(distances.len(), expected_distances.len());
+                for (actual, reference) in distances.iter().zip(&expected_distances) {
+                    assert!((actual - reference).abs() < 1e-12);
                 }
             }
-            assert_eq!(adj.neighbors(i).unwrap(), expected.as_slice());
         }
     }
 }

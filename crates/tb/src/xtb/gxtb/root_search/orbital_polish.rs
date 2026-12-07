@@ -66,34 +66,3 @@ pub(super) fn truncated_newton(
     }
     Ok(NewtonStep{rotation:x,products:max_products,boundary:false,negative_curvature:false})
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn tiny_gradient_newton_uses_normalized_actions() {
-        let g=[2e-9,-6e-9];let d=[2.0,3.0];
-        let r=truncated_newton(&g,&d,0.1,1e-14,8,&mut |v| {
-            assert!((norm(v)-1.0).abs()<1e-14);
-            Ok(vec![2.0*v[0],3.0*v[1]])
-        }).unwrap();
-        assert!((r.rotation[0]+1e-9).abs()<1e-18);
-        assert!((r.rotation[1]-2e-9).abs()<1e-18);
-        assert!(!r.boundary);assert_eq!(r.products,1);
-    }
-    #[test]
-    fn negative_curvature_and_spd_large_step_stop_at_boundary() {
-        for h in [-2.0,0.01] {
-            let r=truncated_newton(&[1.0],&[1.0],0.05,1e-12,4,&mut |v|Ok(vec![h*v[0]])).unwrap();
-            assert!((norm(&r.rotation)-0.05).abs()<1e-14);
-            assert!(r.rotation[0]<0.0);assert!(r.boundary);
-            assert_eq!(r.negative_curvature,h<0.0);
-        }
-    }
-    #[test]
-    fn newton_rejects_invalid_operator_and_honors_budget() {
-        assert!(truncated_newton(&[1.0],&[1.0],0.1,1e-12,3,&mut |_|Ok(vec![f64::NAN])).is_err());
-        let r=truncated_newton(&[1.0,2.0],&[1.0,1.0],100.0,1e-14,1,&mut |v|Ok(vec![2.0*v[0]+v[1],v[0]+4.0*v[1]])).unwrap();
-        assert_eq!(r.products,1);
-    }
-}

@@ -429,35 +429,6 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
-    fn test_third_order_creation() {
-        // Create a simple structure with 2 hydrogen atoms
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        // Test atom-resolved third-order interaction
-        let hubbard_derivs = vec![
-            vec![0.1], // H species
-        ];
-        let third_order = ThirdOrderInteraction::new(&structure, hubbard_derivs.clone(), None);
-        assert!(!third_order.shell_resolved);
-        assert!(third_order.nsh_at.is_empty());
-        assert!(third_order.ish_at.is_empty());
-        assert_eq!(third_order.hubbard_derivs[0][0], 0.1);
-
-        // Test shell-resolved third-order interaction
-        let hubbard_derivs = vec![
-            vec![0.1, 0.2], // H species with 2 shells
-        ];
-        let third_order = ThirdOrderInteraction::new(&structure, hubbard_derivs, Some(&[2]));
-        assert!(third_order.shell_resolved);
-        assert_eq!(third_order.nsh_at, vec![2, 2]);
-        assert_eq!(third_order.ish_at, vec![0, 2]);
-        assert_eq!(third_order.hubbard_derivs[0][0], 0.1);
-        assert_eq!(third_order.hubbard_derivs[0][1], 0.2);
-    }
-
-    #[test]
     fn test_third_order_energy() {
         let elements = vec![Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0)];

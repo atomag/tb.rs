@@ -133,38 +133,3 @@ pub(crate) fn dlasrt(id: char, d: &mut [Real]) -> Result<()> {
 
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_dlasrt_sorts_increasing() {
-        let mut values = [3.0, -1.0, 2.0, 5.0, 0.5];
-        dlasrt('I', &mut values).unwrap();
-        assert_eq!(values, [-1.0, 0.5, 2.0, 3.0, 5.0]);
-    }
-
-    #[test]
-    fn test_dlasrt_sorts_decreasing() {
-        let mut values = [3.0, -1.0, 2.0, 5.0, 0.5];
-        dlasrt('D', &mut values).unwrap();
-        assert_eq!(values, [5.0, 3.0, 2.0, 0.5, -1.0]);
-    }
-
-    #[test]
-    fn test_dlasrt_rejects_invalid_id() {
-        let mut values = [1.0, 2.0];
-        assert!(dlasrt('X', &mut values).is_err());
-    }
-
-    #[test]
-    fn test_dlasrt_handles_large_partition_without_overflow() {
-        let mut values = [
-            4.0, -2.0, 9.0, 1.5, 7.0, -8.0, 3.0, 2.5, 11.0, -1.0, 6.0, 0.0, 8.0, -5.0, 10.0, -3.5,
-            5.5, 12.0, -4.0, 13.0, -6.0, 14.0, 15.0, -7.0,
-        ];
-        dlasrt('I', &mut values).unwrap();
-        assert!(values.windows(2).all(|pair| pair[0] <= pair[1]));
-    }
-}

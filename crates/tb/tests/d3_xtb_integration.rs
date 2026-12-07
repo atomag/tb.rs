@@ -1,7 +1,8 @@
-use dftd3::D3Parameters;
+use dftd3::{D3Dispersion, D3Parameters};
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
-use tb::disp::DispersionKind;
+use tb::container::ContainerCache;
+use tb::disp::{DispersionCorrection, DispersionKind};
 use tb::xtb::ScfOptions;
 use tb::xtb::XtbCalculation;
 use tb::xtb::{Gfn2, Gxtb, StateReuse};
@@ -80,47 +81,51 @@ fn gxtb_none_and_d3_remove_native_scf_dispersion_after_replacement() {
 }
 
 #[test]
-fn public_builders_select_independent_d3_for_gfn2_and_gxtb() {
+fn independent_d3_owner_and_full_gfn2_and_gxtb_single_points() {
+    // The closed dispersion owner reproduces the direct D3 library as a
+    // non-SCF correction.
+    let molecule = Structure::new(
+        vec![Element::Carbon, Element::Oxygen, Element::Hydrogen],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.3, 0.2, 0.0),
+            Point3::new(-0.4, 1.8, 0.5),
+        ],
+    )
+    .unwrap();
+    let direct = D3Dispersion::pbe_bj(&molecule).unwrap();
+    let direct_energy = direct.energy(&molecule).unwrap();
+    let owner = DispersionCorrection::from(direct);
+    let mut cache = ContainerCache::new();
+    assert_eq!(owner.kind(), DispersionKind::D3);
+    assert!(owner.scf_d4().is_none());
+    owner.update(&molecule, &mut cache).unwrap();
+    let (energy, energies, gradient, sigma) =
+        owner.non_scf_full_atomwise(&molecule, &mut cache).unwrap();
+    let scale = direct_energy.abs().max(f64::MIN_POSITIVE);
+    assert!((energy - direct_energy).abs() <= 1.0e-14 * scale);
+    assert_eq!(energies.len(), molecule.natoms);
+    assert!((energies.sum() - energy).abs() <= 1.0e-14 * scale);
+    assert_eq!(gradient.dim(), (molecule.natoms, 3));
+    assert!(gradient.iter().all(|value| value.is_finite()));
+    assert_eq!(sigma.dim(), (3, 3));
+    assert!(sigma.iter().all(|value| value.is_finite()));
+
+    // Public builders select the independent D3 owner and run full gradients.
     let structure = water();
     let gfn2 = Gfn2::default()
         .with_d3(D3Parameters::PBE_BJ)
         .prepare(structure.clone())
         .unwrap();
-    assert_eq!(gfn2.method_name(), "GFN2-xTB");
     assert_eq!(gfn2.dispersion_kind(), DispersionKind::D3);
-    assert_eq!(gfn2.dispersion_model_name(), "DFT-D3(BJ)");
-
     let gxtb = Gxtb::default()
         .with_d3(D3Parameters::PBE_BJ)
         .prepare(structure.clone())
         .unwrap();
-    assert_eq!(gxtb.method_name(), "g-xTB");
     assert_eq!(gxtb.dispersion_kind(), DispersionKind::D3);
-    assert_eq!(gxtb.dispersion_model_name(), "DFT-D3(BJ)");
-}
-
-#[test]
-fn independent_d3_runs_full_gfn2_and_gxtb_single_points() {
-    let structure = water();
     let calculations = [
-        (
-            "GFN2-xTB",
-            XtbCalculation::Gfn2(
-                Gfn2::default()
-                    .with_d3(D3Parameters::PBE_BJ)
-                    .prepare(structure.clone())
-                    .unwrap(),
-            ),
-        ),
-        (
-            "g-xTB",
-            XtbCalculation::Gxtb(
-                Gxtb::default()
-                    .with_d3(D3Parameters::PBE_BJ)
-                    .prepare(structure.clone())
-                    .unwrap(),
-            ),
-        ),
+        ("GFN2-xTB", XtbCalculation::Gfn2(gfn2)),
+        ("g-xTB", XtbCalculation::Gxtb(gxtb)),
     ];
 
     for (label, mut calculation) in calculations {

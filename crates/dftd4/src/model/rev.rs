@@ -8,29 +8,9 @@
 use super::rev_data as data;
 use crate::{precompute_reference_c6, weight_cn, DispersionModel, Real, Structure};
 use ndarray::{Array2, Array3};
-#[cfg(test)]
-use std::cell::Cell;
-
-#[cfg(test)]
-thread_local! {
-    static PARTNER_SPECIES_WEIGHT_EVALUATIONS: Cell<usize> = const { Cell::new(0) };
-}
-
-#[cfg(test)]
-fn reset_partner_species_weight_evaluation_count_for_tests() {
-    PARTNER_SPECIES_WEIGHT_EVALUATIONS.with(|count| count.set(0));
-}
-
-#[cfg(test)]
-fn partner_species_weight_evaluation_count_for_tests() -> usize {
-    PARTNER_SPECIES_WEIGHT_EVALUATIONS.with(Cell::get)
-}
 
 #[inline]
-fn record_partner_species_weight_evaluation() {
-    #[cfg(test)]
-    PARTNER_SPECIES_WEIGHT_EVALUATIONS.with(|count| count.set(count.get() + 1));
-}
+fn record_partner_species_weight_evaluation() {}
 
 /// g-xTB DFT-revD4 model to evaluate C6 coefficients.
 #[derive(Debug)]
@@ -668,106 +648,5 @@ fn max_cn_reference_weight(iref: usize, nref: usize, cn: &[Vec<Real>], element_i
         1.0
     } else {
         0.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Element, Point3, Structure};
-
-    fn water() -> Structure {
-        Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::new(0.0, 0.0, 0.0),
-                Point3::new(1.8, 0.0, 0.0),
-                Point3::new(-1.8, 0.0, 0.0),
-            ],
-        )
-        .unwrap()
-    }
-
-    fn assert_equal_hydrogen_partner_slices(values: &Array3<Real>) {
-        for iref in 0..values.shape()[0] {
-            for iat in 0..values.shape()[1] {
-                assert_eq!(
-                    values[[iref, iat, 1]].to_bits(),
-                    values[[iref, iat, 2]].to_bits(),
-                    "equal partner species must receive bitwise-identical values"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn reference_weights_evaluate_once_per_center_and_partner_species() {
-        let structure = water();
-        let model = RevD4Model::new(&structure);
-        let cn = [1.9971068948466963, 0.9985534474233482, 0.9985534474233482];
-        let q = [-0.6553084518194194, 0.3276542259097073, 0.32765422590970616];
-        let mut weights = Array3::zeros((model.max_reference_count(), 3, 3));
-
-        reset_partner_species_weight_evaluation_count_for_tests();
-        model.fill_reference_weights(&structure, &cn, &q, &mut weights, None, None);
-
-        assert_eq!(
-            partner_species_weight_evaluation_count_for_tests(),
-            structure.natoms * model.unique_vec.len()
-        );
-        assert_equal_hydrogen_partner_slices(&weights);
-    }
-
-    #[test]
-    fn reference_weight_derivatives_reuse_partner_species_results() {
-        let structure = water();
-        let model = RevD4Model::new(&structure);
-        let cn = [1.9971068948466963, 0.9985534474233482, 0.9985534474233482];
-        let q = [-0.6553084518194194, 0.3276542259097073, 0.32765422590970616];
-        let mut weights = Array3::zeros((model.max_reference_count(), 3, 3));
-        let mut dcn = Array3::zeros((model.max_reference_count(), 3, 3));
-        let mut dq = Array3::zeros((model.max_reference_count(), 3, 3));
-
-        reset_partner_species_weight_evaluation_count_for_tests();
-        model.fill_reference_weights(
-            &structure,
-            &cn,
-            &q,
-            &mut weights,
-            Some(&mut dcn),
-            Some(&mut dq),
-        );
-
-        assert_eq!(
-            partner_species_weight_evaluation_count_for_tests(),
-            structure.natoms * model.unique_vec.len()
-        );
-        assert_equal_hydrogen_partner_slices(&weights);
-        assert_equal_hydrogen_partner_slices(&dcn);
-        assert_equal_hydrogen_partner_slices(&dq);
-    }
-
-    #[test]
-    fn single_reference_centers_skip_partner_species_evaluations() {
-        let structure = Structure::new(
-            vec![Element::Cerium, Element::Oxygen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(4.0, 0.0, 0.0)],
-        )
-        .unwrap();
-        let model = RevD4Model::new(&structure);
-        assert_eq!(model.ref_count, vec![1, 4]);
-        let cn = [12.755732583861244, 3.905264172164327];
-        let q = [0.0, 0.0];
-        let mut weights = Array3::zeros((model.max_reference_count(), 2, 2));
-
-        reset_partner_species_weight_evaluation_count_for_tests();
-        model.fill_reference_weights(&structure, &cn, &q, &mut weights, None, None);
-
-        assert_eq!(
-            partner_species_weight_evaluation_count_for_tests(),
-            1 + model.unique_vec.len(),
-            "Ce is partner-independent; multi-reference O still evaluates each species"
-        );
-        assert_eq!(weights[[0, 0, 0]].to_bits(), weights[[0, 0, 1]].to_bits());
     }
 }

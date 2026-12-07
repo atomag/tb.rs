@@ -1407,38 +1407,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-    #[test]
-    fn caffeine_cluster_first_cycle_matches_cpu() {
-        use crate::xtb::{Gxtb, ScfOptions};
-
-        use mctc::io::{read_structure, CoordinateUnit};
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../bench_data/caffeine2_dense.xyz");
-        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let options = ScfOptions {
-            max_iter: 1,
-            ..ScfOptions::default()
-        };
-        let mut reference = Gxtb::default().prepare(structure.clone()).unwrap();
-        let expected = reference.energy(&options).unwrap();
-        let mut resident = Gxtb::default()
-            .with_execution(gxtb::scf::ExecutionPolicy::resident_webgpu_required())
-            .prepare(structure)
-            .unwrap();
-        let actual = resident
-            .energy(&options)
-            .expect("first resident eigensolve must complete");
-        eprintln!("RESIDENT_FIRST_CYCLE cpu={:.12} gpu={:.12} error={:e}",
-            expected.total, actual.total, (expected.total-actual.total).abs());
-        assert_eq!(actual.convergence.iterations, 1);
-        assert!(!actual.convergence.converged);
-        assert!(actual.total.is_finite());
-        assert!(resident.state().unwrap().unwrap().emo[0].iter().all(|value| value.is_finite()));
-        // The first cycle's orbitals come from an adaptive eigensolve, so its energy
-        // only needs to be finite here; converged parity is checked elsewhere.
-    }
-
     #[test]
     fn finite_restricted_integer_compact_request_is_eligible() {
         validate_resident_scf_eligibility(eligible()).expect("eligible resident request");

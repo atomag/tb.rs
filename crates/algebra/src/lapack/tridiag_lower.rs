@@ -680,36 +680,3 @@ mod tests {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod timing_tests {
-    use super::*;
-    use crate::timing::Timer;
-
-    #[test]
-    #[ignore = "timing harness"]
-    fn symv_rate() {
-        for n in [792usize, 1600, 2772] {
-            let a: Vec<Real> = (0..n * n).map(|i| ((i * 7919) % 1000) as Real * 1e-3).collect();
-            let x: Vec<Real> = (0..n).map(|i| (i % 17) as Real * 0.1).collect();
-            let mut y = vec![0.0; n];
-            let mut acc = Vec::new();
-            let mut dots = Vec::new();
-            let mut best = f64::INFINITY;
-            for _ in 0..5 {
-                let started = Timer::start();
-                for _ in 0..10 {
-                    let panel = PanelColumns { w: &[], w_start: 0, ldw: 0, v: &[], v_start: 0, ldv: 0, count: 0 };
-                    symv_lower(&a, n, 0, &x, &mut y, &panel, &mut [], &mut acc, &mut dots);
-                }
-                best = best.min(started.elapsed_ms() / 10.0);
-            }
-            let elements = (n * n / 2) as f64;
-            eprintln!(
-                "SYMV n={n} {best:.3} ms {:.1} Gelem/s {:.1} GB/s",
-                elements / best / 1e6,
-                elements * 8.0 / best / 1e6
-            );
-        }
-    }
-}

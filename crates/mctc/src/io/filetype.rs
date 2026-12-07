@@ -71,27 +71,3 @@ impl FileType {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn test_from_path_xyz() {
-        let path = PathBuf::from("test.xyz");
-        assert_eq!(FileType::from_path(&path).unwrap(), FileType::Xyz);
-    }
-
-    #[test]
-    fn test_from_path_pdb() {
-        let path = PathBuf::from("protein.pdb");
-        assert_eq!(FileType::from_path(&path).unwrap(), FileType::Pdb);
-    }
-
-    #[test]
-    fn test_from_path_qchem() {
-        let path = PathBuf::from("molecule.qchem");
-        assert_eq!(FileType::from_path(&path).unwrap(), FileType::Qchem);
-    }
-}

@@ -701,7 +701,6 @@ fn pulay_coefficients(
     Some(coefficients)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -776,123 +775,6 @@ mod tests {
             .fold(0.0 as Real, |m, v| m.max(v.abs()));
         assert!(orth < 1e-12, "orthonormality {orth:e}");
         assert!(updated.slice(s![.., nocc..]).iter().all(|v| *v == 0.0));
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod timing_tests {
-    use super::*;
-    use crate::lapack::GeneralizedEigenSolver;
-
-    fn random(rows: usize, cols: usize, seed: u64) -> Array2<Real> {
-        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
-        Array2::from_shape_fn((rows, cols), |_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 11) as Real / (1u64 << 53) as Real - 0.5
-        })
-    }
-
-    fn best_ms(reps: usize, mut run: impl FnMut()) -> f64 {
-        (0..reps)
-            .map(|_| {
-                let started = Timer::start();
-                run();
-                started.elapsed_ms()
-            })
-            .fold(f64::INFINITY, f64::min)
-    }
-
-    /// `OCC_TIMING_N=2772 cargo test --release -p algebra --lib occupied_update_timing -- --ignored --nocapture`
-    #[test]
-    #[ignore = "timing harness"]
-    fn occupied_update_timing() -> Result<()> {
-        let n: usize = std::env::var("OCC_TIMING_N")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2772);
-        let no = n * 37 / 66;
-        let nv = n - no;
-        let basis = random(n, n, 1);
-        let fock = random(n, n, 2);
-        let x = random(nv, no, 3);
-        let y = random(no, no, 4);
-        let mut out = Array2::zeros((n, n));
-        let c_o = basis.slice(s![.., ..no]);
-        let c_v = basis.slice(s![.., no..]);
-        let shapes: Vec<(&str, ArrayView2<'_, Real>, ArrayView2<'_, Real>)> = vec![
-            ("F C", fock.view(), basis.view()),
-            ("C_o' G_o", c_o.t(), c_o),
-            ("C_v' G_o", c_v.t(), c_o),
-            ("C_v' G_v", c_v.t(), c_v),
-            ("B X", x.t(), x.view()),
-            ("V X", y.slice(s![..nv, ..nv]), x.view()),
-            ("X Y", x.view(), y.view()),
-            ("C_v X", c_v, x.view()),
-            ("C_o X'", c_o, x.t()),
-            ("X' X", x.t(), x.view()),
-            ("X X'", x.view(), x.t()),
-        ];
-        for (label, a, b) in shapes {
-            let (m, k, cols) = (a.nrows(), a.ncols(), b.ncols());
-            let mut c = out.slice_mut(s![..m, ..cols]);
-            let ms = best_ms(2, || dgemm(1.0, a, b, 0.0, c.view_mut()).unwrap());
-            let gflop = 2.0 * (m * k * cols) as f64 / 1e9;
-            eprintln!(
-                "OCC_GEMM {label:9} {m}x{cols}x{k} {ms:8.1} ms {:6.1} GFLOP/s",
-                gflop / ms * 1e3
-            );
-        }
-        let mut lower = Array2::zeros((no, no));
-        let ms = best_ms(2, || gemm_lower(c_o.t(), c_o, &mut lower).unwrap());
-        eprintln!("OCC_LOWER C_o' G_o {no}x{no}x{n} {ms:8.1} ms (full-product rate {:.1} GFLOP/s)", 2.0 * (no * no * n) as f64 / ms / 1e6);
-        let mut w = Array2::zeros((nv, nv));
-        let ms = best_ms(2, || dgemm(-1.0, x.view(), x.t(), 1.0, w.view_mut()).unwrap());
-        eprintln!("OCC_GEMM X B {nv}x{nv}x{no} {ms:8.1} ms {:.1} GFLOP/s", 2.0 * (nv * nv * no) as f64 / ms / 1e6);
-        let mut gram = random(no, no, 5);
-        gram = gram.t().dot(&gram) / no as Real;
-        gram.diag_mut().map_inplace(|v| *v += 1.0);
-        let mut scratch = Array2::zeros((0, 0));
-        let ms = best_ms(2, || {
-            let mut g = gram.clone();
-            let mut b = basis.slice(s![.., ..no]).to_owned();
-            orthonormalize_right(&mut g, b.view_mut(), &mut scratch).unwrap();
-        });
-        eprintln!("OCC_ORTHONORMALIZE {n}x{no} {ms:.1} ms (factor + triangular product)");
-
-        // A full update on a pencil whose Fock matrix moves by 1e-3.
-        let mut fock = random(n, n, 6);
-        fock = &fock + &fock.t();
-        for i in 0..n {
-            fock[[i, i]] += 8.0 * i as Real / n as Real;
-        }
-        let overlap = Array2::from_shape_fn((n, n), |(i, j)| 0.6_f64.powi(i.abs_diff(j) as i32));
-        let mut solver =
-            GeneralizedEigenSolver::new(n, crate::lapack::GeneralizedEigenAlgorithm::Sygvd)?;
-        solver.prepare_overlap(&overlap)?;
-        let mut c = fock.clone();
-        let mut w = ndarray::Array1::zeros(n);
-        solver.solve_values_into_prepared_in_place(&mut c, &mut w)?;
-        let mut subspace = OccupiedSubspace::new();
-        let options = OccupiedUpdateOptions {
-            relative_tolerance: 1.0e-5,
-            absolute_tolerance: 1.0e-12,
-            max_sweeps: 24,
-            max_rotation: 0.3,
-            min_gap: 1.0e-3,
-        };
-        let delta = random(n, n, 7);
-        let perturbed = &fock + &(1e-4 * (&delta + &delta.t()));
-        for _ in 0..2 {
-            subspace.capture(&c, no)?;
-            let mut updated = perturbed.clone();
-            let mut estimates = vec![0.0; n];
-            let started = Timer::start();
-            let stats = subspace.update(&mut updated, &mut estimates, &options)?;
-            eprintln!("OCC_UPDATE total_ms={:.1} {stats:?}", started.elapsed_ms());
-        }
         Ok(())
     }
 }

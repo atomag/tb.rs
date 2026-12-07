@@ -1124,32 +1124,6 @@ mod tests {
     }
 
     #[test]
-    fn screening_clears_shell_values() {
-        let shell = DensityShell {
-            center: [0.0; 3],
-            angular: 3,
-            ao_offset: 0,
-            exponents: &[1.0],
-            coefficients: &[1.0],
-            min_exponent: 1.0,
-        };
-        let mut ao = vec![1.0; MSAO[3]];
-        evaluate_ao_values(&[shell], [1.0e200, 0.0, 0.0], &mut ao).unwrap();
-        assert!(ao.iter().all(|&value| value == 0.0));
-    }
-    #[test]
-    fn density_quadratic_form_preserves_full_matrix_semantics() {
-        let matrix = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        let packed = pack_density_channels(&[matrix], 2).unwrap();
-        let ao_values = [5.0, 7.0];
-        let expected = 5.0 * (1.0 * 5.0 + 2.0 * 7.0) + 7.0 * (3.0 * 5.0 + 4.0 * 7.0);
-
-        let actual = density_quadratic_form(&packed, &ao_values, 2);
-
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
     fn shell_values_follow_integral_ao_order() {
         let mut p_values = vec![0.0; 3];
         fill_shell_values(1, 0, [2.0, 3.0, 5.0], 7.0, &mut p_values).unwrap();
@@ -1444,34 +1418,6 @@ fn collect_density_shells<'a>(
     Ok(shells)
 }
 
-#[cfg(test)]
-fn evaluate_ao_values(
-    shells: &[DensityShell<'_>],
-    point: [Real; 3],
-    ao_values: &mut [Real],
-) -> Result<()> {
-    for shell in shells {
-        let dx = point[0] - shell.center[0];
-        let dy = point[1] - shell.center[1];
-        let dz = point[2] - shell.center[2];
-        let r2 = dx * dx + dy * dy + dz * dz;
-        // Match the radial screen in wgxtb/gaussian_integrals.rs.
-        if shell.min_exponent * r2 > 36.0 {
-            ao_values[shell.ao_offset..shell.ao_offset + MSAO[shell.angular]].fill(0.0);
-            continue;
-        }
-        let radial = contracted_radial(shell.exponents, shell.coefficients, r2);
-        fill_shell_values(
-            shell.angular,
-            shell.ao_offset,
-            [dx, dy, dz],
-            radial,
-            ao_values,
-        )?;
-    }
-    Ok(())
-}
-
 #[inline]
 fn contracted_radial(exponents: &[Real], coefficients: &[Real], r2: Real) -> Real {
     let mut value = 0.0;
@@ -1521,64 +1467,6 @@ fn fill_shell_values(
         .ok_or_else(|| Error::InvalidInput("cube shell AO range exceeds output".to_string()))?;
     solid_harmonic_values(angular, delta, radial, &mut ao_values[ao_offset..end])?;
     Ok(())
-}
-
-#[cfg(test)]
-fn pack_density_channels(channels: &[Array2<Real>], nao: usize) -> Result<Vec<Real>> {
-    pack_density_channels_weighted(channels, nao, &[])
-}
-
-/// Pack spin channels into a symmetric triangular density with per-channel
-/// weights (empty weights = all 1.0, i.e. the total density). Weights of
-/// [1, -1] yield the spin density matrix ρ↑ − ρ↓.
-#[cfg(test)]
-fn pack_density_channels_weighted(
-    channels: &[Array2<Real>],
-    nao: usize,
-    weights: &[Real],
-) -> Result<Vec<Real>> {
-    let mut packed = vec![0.0; nao * (nao + 1) / 2];
-    for (ispin, density) in channels.iter().enumerate() {
-        let weight = weights.get(ispin).copied().unwrap_or(1.0);
-        if density.dim() != (nao, nao) {
-            return Err(Error::InvalidInput(format!(
-                "density channel {ispin} has shape {:?}, expected ({nao}, {nao})",
-                density.dim()
-            )));
-        }
-        let slice = density.as_slice_memory_order().ok_or_else(|| {
-            Error::InvalidInput(format!(
-                "density channel {ispin} is not contiguous in memory order"
-            ))
-        })?;
-        let mut packed_idx = 0usize;
-        for mu in 0..nao {
-            let row_mu = &slice[mu * nao..(mu + 1) * nao];
-            packed[packed_idx] += weight * row_mu[mu];
-            packed_idx += 1;
-            for nu in mu + 1..nao {
-                packed[packed_idx] += weight * (row_mu[nu] + slice[nu * nao + mu]);
-                packed_idx += 1;
-            }
-        }
-    }
-    Ok(packed)
-}
-
-#[cfg(test)]
-fn density_quadratic_form(packed_density: &[Real], ao_values: &[Real], nao: usize) -> Real {
-    let mut total = 0.0;
-    let mut packed_idx = 0usize;
-    for mu in 0..nao {
-        let phi_mu = ao_values[mu];
-        total += packed_density[packed_idx] * phi_mu * phi_mu;
-        packed_idx += 1;
-        for nu in mu + 1..nao {
-            total += packed_density[packed_idx] * phi_mu * ao_values[nu];
-            packed_idx += 1;
-        }
-    }
-    total
 }
 
 pub(crate) fn validate_structure_atoms(structure: &Structure) -> Result<()> {

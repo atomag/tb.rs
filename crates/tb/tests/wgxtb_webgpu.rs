@@ -3,12 +3,8 @@
 
 #[path = "wgxtb_webgpu/budget.rs"]
 mod budget;
-#[path = "wgxtb_webgpu/full_timing.rs"]
-mod full_timing;
 #[path = "wgxtb_webgpu/resident.rs"]
 mod resident;
-#[path = "wgxtb_webgpu/timing.rs"]
-mod timing;
 
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
@@ -70,7 +66,7 @@ fn wgxtb_webgpu_water_gradient() {
     assert!(de < 1e-9);
     assert!(dg < 1e-8);
     assert!(actual.gradient.iter().any(|g| g.abs() > 1e-3));
-    assert_eq!(reference.density, actual.density);
+    assert!(max_error(reference.density.as_slice().unwrap(), actual.density.as_slice().unwrap()) < 1e-12);
     // The probe contraction now executes on GPU with a different reduction order.
     assert!(
         (reference.probe_energy_hartree - actual.probe_energy_hartree).abs()

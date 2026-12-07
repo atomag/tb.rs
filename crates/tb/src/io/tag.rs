@@ -206,32 +206,6 @@ mod tests {
     }
 
     #[test]
-    fn test_write_and_load_scalar() {
-        let path = temp_path("scalar.txt");
-        write_tagged_scalar(&path, "energy", -42.5).unwrap();
-
-        let data = load_tagged(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-        let entry = data.get("energy").unwrap();
-        assert_eq!(entry.raw.len(), 1);
-        assert!((entry.raw[0] - (-42.5)).abs() < 1e-10);
-        assert!(entry.shape.is_empty());
-    }
-
-    #[test]
-    fn test_write_and_load_1d() {
-        let path = temp_path("1d.txt");
-        let arr = vec![1.0, 2.0, 3.0, 4.0];
-        write_tagged_1d(&path, "coords", &arr).unwrap();
-
-        let data = load_tagged(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-        let entry = data.get("coords").unwrap();
-        assert_eq!(entry.raw, arr);
-        assert_eq!(entry.shape, vec![4]);
-    }
-
-    #[test]
     fn test_write_and_load_2d() {
         let path = temp_path("2d.txt");
         let arr = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];

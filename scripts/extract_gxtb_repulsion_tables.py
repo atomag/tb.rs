@@ -6,6 +6,10 @@ pair vdW radii live in ``src_mctc_data_vdwrad.f90.o``.  Both symbols cover the
 closed g-xTB supported range ``Z=1..103``.  The ARM64 dylib offsets are kept in
 tests as a parity fixture, but production extraction uses x64 ELF symbols so we
 do not have to revisit hard-coded Mach-O addresses for every table.
+
+The element tables are written as packed Rust text.  The pair table is written
+to ``gxtb_param_data/vdw_rad_pair.bin`` next to the Rust module as raw
+little-endian f64 values and decoded at compile time.
 """
 
 from __future__ import annotations
@@ -68,6 +72,13 @@ parse_elf_sections = _xtb_tables.parse_elf_sections
 parse_elf_symbols = _xtb_tables.parse_elf_symbols
 read_f64_array = _xtb_tables.read_f64_array
 rustfmt_module = _xtb_tables.rustfmt_module
+rust_float = _xtb_tables.rust_float
+packed_lines = _xtb_tables.packed_lines
+rust_packed_const = _xtb_tables.rust_packed_const
+
+# VDW_RAD_PAIR is stored as raw little-endian f64 values in this file, relative
+# to the generated module's directory, and decoded at compile time.
+VDW_RAD_PAIR_BIN = "gxtb_param_data/vdw_rad_pair.bin"
 
 
 def read_table(binary: pathlib.Path, offset: int, length: int) -> tuple[float, ...]:
@@ -79,15 +90,6 @@ def read_table(binary: pathlib.Path, offset: int, length: int) -> tuple[float, .
     return struct.unpack(f"<{length}d", raw)
 
 
-def format_real(value: float) -> str:
-    text = format(value, ".17g")
-    if text == "-0":
-        return "0.0"
-    if "e" not in text and "." not in text:
-        text += ".0"
-    return text
-
-
 def table_length_name(name: str, values: tuple[float, ...]) -> str:
     expected = MAX_ELEM_PAIR if name == "VDW_RAD_PAIR" else MAX_ELEM
     if len(values) != expected:
@@ -97,16 +99,23 @@ def table_length_name(name: str, values: tuple[float, ...]) -> str:
 
 def render_table(name: str, source: str, values: tuple[float, ...]) -> list[str]:
     len_name = table_length_name(name, values)
-    lines = [
-        f"/// x86_64 archive symbol `{source}`.",
-        f"pub const {name}: [Real; {len_name}] = [",
-    ]
-    for start in range(0, len(values), 4):
-        chunk = values[start : start + 4]
-        formatted = ", ".join(format_real(value) for value in chunk)
-        lines.append(f"    {formatted},")
-    lines.append("];")
-    return lines
+    if name == "VDW_RAD_PAIR":
+        return [
+            f"/// x86_64 archive symbol `{source}`, stored as raw little-endian f64 values",
+            f"/// in `{VDW_RAD_PAIR_BIN}`.",
+            f"pub const {name}: [Real; {len_name}] =",
+            f'    mctc::table::vector(include_bytes!("{VDW_RAD_PAIR_BIN}"));',
+        ]
+    item = rust_packed_const(
+        f"pub const {name}: [Real; {len_name}]",
+        packed_lines([rust_float(value) for value in values]),
+    )
+    return [f"/// x86_64 archive symbol `{source}`.", *item.rstrip().splitlines()]
+
+
+def table_bytes(values: tuple[float, ...]) -> bytes:
+    """Little-endian f64 values; adding 0.0 writes negative zero as 0.0, like `rust_float`."""
+    return struct.pack(f"<{len(values)}d", *(value + 0.0 for value in values))
 
 
 def validate_x64_symbol_sizes(
@@ -228,10 +237,17 @@ def main() -> None:
 
     output = args.output
     output.parent.mkdir(parents=True, exist_ok=True)
+    archive = args.archive.resolve()
     output.write_text(
-        render(args.archive.resolve(), args.xtb_member, args.vdw_member),
+        render(archive, args.xtb_member, args.vdw_member),
         encoding="utf-8",
     )
+    _source, vdw_rad_pair = extract_x64_tables(archive, args.xtb_member, args.vdw_member)[
+        "VDW_RAD_PAIR"
+    ]
+    binary = output.parent / VDW_RAD_PAIR_BIN
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(table_bytes(vdw_rad_pair))
 
 
 if __name__ == "__main__":

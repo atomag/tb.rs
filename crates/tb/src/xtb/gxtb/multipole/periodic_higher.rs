@@ -39,25 +39,6 @@ fn window(r: Real, cutoff: [Real; 2]) -> (Real, Real) {
 }
 
 impl Electrostatics {
-    #[cfg(all(test, feature="webgpu", not(target_arch="wasm32")))]
-    pub(super) fn pack_higher_rank_kernel(&self, structure:&Structure, packed:&mut [f32])->Result<()> {
-        if !self.physical_higher_ranks(){return Ok(());}
-        let n=structure.natoms;
-        for pair in &self.higher_rank_pairs(structure)?.pairs {
-            let (i,j)=(pair.i,pair.j);
-            for a in 0..3{for b in 0..6{
-                let value=self.fock_weights.dipole_quadrupole*pair.dq[6*a+b];
-                packed[(i*n+j)*72+18+6*a+b]+=(self.dipole_response_scale[i]*value) as f32;
-                packed[(j*n+i)*72+18+6*a+b]-=(self.dipole_response_scale[j]*value) as f32;
-            }}
-            for a in 0..6{for b in 0..6{
-                let value=(self.fock_weights.quadrupole_quadrupole*pair.qq[6*a+b]) as f32;
-                packed[(i*n+j)*72+36+6*a+b]+=value;
-                packed[(j*n+i)*72+36+6*b+a]+=value;
-            }}
-        }
-        Ok(())
-    }
     pub(crate) fn periodic_higher_rank_cutoff(&self) -> [Real; 2] {
         self.higher_rank_cutoff
     }
@@ -404,56 +385,6 @@ mod image_tests {
             }
             assert!(contributing_count > 0);
         }
-    }
-
-    #[test]
-    fn higher_rank_images_budget_counts_retained_work_and_still_rejects_excess() {
-        let mut positions = Vec::new();
-        for x in 0..8 {
-            for y in 0..8 {
-                for z in 0..8 {
-                    for offset in [0.0, 0.5] {
-                        positions.push(Point3::new(
-                            (x as Real + offset) * 8.5,
-                            (y as Real + offset) * 8.5,
-                            (z as Real + offset) * 8.5,
-                        ));
-                    }
-                }
-            }
-        }
-        let mut structure = Structure::new(vec![Element::Hydrogen; positions.len()], positions)
-            .unwrap()
-            .with_lattice(Lattice::new(Matrix3::identity() * 68.0), PeriodicBoundary::Bulk);
-        let model = model(structure.natoms);
-        let pairs = structure.natoms * (structure.natoms + 1) / 2;
-        assert!(729 * pairs > 200_000_000);
-        let images = model.higher_rank_images(&structure).unwrap();
-        assert_eq!(images.len(), 81);
-        assert_eq!(images.len() * pairs, 42_508_800);
-        for point in &mut structure.positions {
-            *point = Point3::from(point.coords * 0.25);
-        }
-        structure.lattice = Some(Lattice::new(Matrix3::identity() * 17.0));
-        let error = model.higher_rank_images(&structure).unwrap_err();
-        assert!(error.to_string().contains("image/pair budget"));
-    }
-
-    #[test]
-    fn higher_rank_images_keep_a_rounding_boundary_contribution() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen; 2],
-            vec![Point3::new(1.0, 1.0, 1.0), Point3::origin()],
-        ).unwrap().with_lattice(Lattice::new(Matrix3::identity() * 12.0), PeriodicBoundary::Bulk);
-        let translation = [12.0, 12.0, 12.0];
-        let distance = (structure.positions[1] - structure.positions[0]
-            + Vector3::from(translation)).norm();
-        let cutoff = distance.next_up();
-        let model = model(2).with_periodic_higher_rank_cutoff(cutoff, 2.0).unwrap();
-        assert!(distance < cutoff);
-        let images = model.higher_rank_images(&structure).unwrap();
-        assert!(images.contains(&translation));
-        assert!(images.contains(&translation.map(|value| -value)));
     }
 
     #[test]

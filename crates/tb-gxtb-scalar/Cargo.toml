@@ -4,14 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Scalar g-xTB energies and molecular field derivatives"
-
-[features]
-default = []
-enzyme = []
+description = "Scalar g-xTB energies and their Raman field-pair derivatives"
 
 [dependencies]
-algebra.workspace = true
-dftd4.workspace = true
 mctc.workspace = true
+
+[dev-dependencies]
+dftd4.workspace = true
 tb-gxtb.workspace = true

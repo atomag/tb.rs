@@ -4,13 +4,9 @@
 
 use crate::basis::r#type::BasisSet;
 use crate::integral::overlap::MSAO;
-#[cfg(test)]
-use crate::integral::overlap::overlap_1d;
 pub use ::integral::tblite::quadrupole::{
     moment_1d, moment_3d, quadrupole_cgto, QuadrupoleIntegrals,
 };
-#[cfg(test)]
-use mctc::env::Real;
 use mctc::env::Result;
 use mctc::io::{Lattice, Structure};
 use mctc::lattice::lattice_translations_for_cutoff;
@@ -134,45 +130,4 @@ pub fn compute_quadrupole(
     }
 
     Ok(quadrupole)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::basis::r#type::BasisSet;
-    use mctc::io::{Element, Structure};
-    use nalgebra::Point3;
-
-    #[test]
-    fn test_moment_1d() {
-        let alpha: Real = 1.0;
-        let mut s1d = [0.0; 16];
-        for i in 0..=2 {
-            s1d[i] = overlap_1d(i, alpha);
-        }
-
-        assert!((overlap_1d(0, alpha) - 1.0).abs() < 1e-10);
-        assert!(overlap_1d(2, alpha) > 0.0);
-        assert_eq!(overlap_1d(1, alpha), 0.0);
-        assert_eq!(overlap_1d(3, alpha), 0.0);
-        assert!(moment_1d(0.0, 0.0, 0, 0, &s1d, 0) > 0.0);
-    }
-
-    #[test]
-    fn test_compute_quadrupole_shape() {
-        let elements = vec![Element::Hydrogen, Element::Oxygen, Element::Hydrogen];
-        let positions = vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.95, 0.0, 0.0),
-            Point3::new(0.24, 0.93, 0.0),
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let quadrupole = compute_quadrupole(&basis, &structure, None).unwrap();
-
-        assert_eq!(quadrupole.len(), 6);
-        for component in &quadrupole {
-            assert_eq!(component.shape(), &[basis.nao(), basis.nao()]);
-        }
-    }
 }

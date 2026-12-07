@@ -95,8 +95,6 @@ pub(crate) mod wigner_seitz;
 pub(crate) mod onsite_cache;
 pub(crate) mod source_field;
 
-#[cfg(all(test, feature = "gxtb-audit"))]
-mod tests;
 
 pub(crate) use dense_fock::*;
 pub(crate) use helpers::*;

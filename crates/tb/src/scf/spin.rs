@@ -74,85 +74,35 @@ pub(crate) fn apply_spin_occupation_to_wavefunction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::basis::BasisSet;
-    use crate::electronic::ElectronicState;
-    use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::Element;
     use nalgebra::Point3;
 
     #[test]
-    fn test_validate_spin_occupation_model_spin_polarized_even_electron_forces_two_spin_channels() {
-        let structure = Structure::new(
+    fn test_validate_spin_occupation_model_channels_and_fortran_unpaired_cap() {
+        let h2 = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
         )
         .unwrap();
-
-        let spin = validate_spin_occupation_model(&structure, structure.nelectrons(), true)
-            .expect("spin-polarized even-electron model setup should succeed");
-
-        assert_eq!(spin.nspin, 2);
-        assert_eq!(spin.nuhf, 0);
-        assert_eq!(spin.nalpha, 1);
-        assert_eq!(spin.nbeta, 1);
-    }
-
-    #[test]
-    fn test_validate_spin_occupation_model_odd_electron_without_spin_polarization_is_restricted() {
-        let mut structure =
-            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
-        structure.num_unpaired = 1;
-
-        let spin = validate_spin_occupation_model(&structure, structure.nelectrons(), false)
-            .expect("valid odd-electron restricted model setup should succeed");
-
-        assert_eq!(spin.nspin, 1);
-        assert_eq!(spin.nuhf, 1);
-        assert_eq!(spin.nalpha, 1);
-        assert_eq!(spin.nbeta, 0);
-    }
-
-    #[test]
-    fn test_validate_spin_occupation_model_caps_unpaired_like_fortran() {
-        let mut structure =
-            Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
-        structure.num_unpaired = 3;
-
-        let spin = validate_spin_occupation_model(&structure, structure.nelectrons(), false)
-            .expect("Fortran get_alpha_beta_occupation caps oversized compatible nuhf");
-
-        assert_eq!(spin.nspin, 1);
-        assert_eq!(spin.nuhf, 3);
-        assert_eq!(spin.nalpha, 1);
-        assert_eq!(spin.nbeta, 0);
-    }
-
-    #[test]
-    fn test_scf_apply_spin_occupation_rhf_writes_raw_channels() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let _h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        let spin = SpinOccupation {
-            nspin: 1,
-            nuhf: 0,
-            nalpha: 1,
-            nbeta: 1,
-        };
-
-        apply_spin_occupation_to_wavefunction(&mut wfn, spin, structure.nelectrons());
-
-        assert_eq!(wfn.nspin, 1);
-        assert_eq!(wfn.nel, vec![1.0, 1.0]);
-        assert_eq!(wfn.focc.len(), 2);
-        assert!((wfn.focc[0].sum() - 1.0).abs() < 1.0e-12);
-        assert!((wfn.focc[1].sum() - 1.0).abs() < 1.0e-12);
-        assert_eq!(wfn.focc[0][0], 1.0);
-        assert_eq!(wfn.focc[1][0], 1.0);
-        assert_eq!(wfn.focc[0], wfn.focc[1]);
+        let h = Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
+        // (structure, unpaired, spin polarized) -> (nspin, nuhf, nalpha, nbeta).
+        // Spin polarization forces two channels for an even-electron system;
+        // an odd-electron restricted model keeps one channel; oversized
+        // compatible nuhf is capped like Fortran get_alpha_beta_occupation.
+        for (base, unpaired, polarized, expected) in [
+            (&h2, 0, true, (2, 0, 1, 1)),
+            (&h, 1, false, (1, 1, 1, 0)),
+            (&h, 3, false, (1, 3, 1, 0)),
+        ] {
+            let mut structure = base.clone();
+            structure.num_unpaired = unpaired;
+            let spin = validate_spin_occupation_model(&structure, structure.nelectrons(), polarized)
+                .expect("valid spin occupation model");
+            assert_eq!(
+                (spin.nspin, spin.nuhf, spin.nalpha, spin.nbeta),
+                expected,
+                "unpaired={unpaired}, polarized={polarized}"
+            );
+        }
     }
 }

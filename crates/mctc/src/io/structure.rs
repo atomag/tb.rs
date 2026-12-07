@@ -254,77 +254,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_structure_creation() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
-
-        let structure = Structure::new(elements, positions).unwrap();
-        assert_eq!(structure.natoms, 2);
-    }
-
-    #[test]
-    fn test_nelectrons() {
-        let elements = vec![Element::Hydrogen, Element::Oxygen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.96, 0.0, 0.0)];
-
-        let structure = Structure::new(elements, positions).unwrap();
-        assert_eq!(structure.nelectrons(), 1 + 8); // H + O = 9 electrons
-    }
-
-    #[test]
-    fn test_nelectrons_with_charge() {
-        let elements = vec![Element::Hydrogen, Element::Oxygen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.96, 0.0, 0.0)];
-
-        let mut structure = Structure::new(elements, positions).unwrap();
-        structure.total_charge = 1.0; // Positive charge, subtract 1 electron
-        assert_eq!(structure.nelectrons(), (1 + 8) - 1); // 8 electrons
-    }
-
-    #[test]
-    fn test_center_of_mass() {
-        let elements = vec![Element::Hydrogen, Element::Oxygen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-
-        let structure = Structure::new(elements, positions).unwrap();
-        let com = structure.center_of_mass();
-
-        // H mass: ~1.008, O mass: ~15.999
-        let expected_x = (1.008 * 0.0 + 15.999 * 1.0) / (1.008 + 15.999);
-        assert!((com.x - expected_x).abs() < 1e-10);
-        assert!((com.y - 0.0).abs() < 1e-10);
-        assert!((com.z - 0.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_distance_matrix() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-
-        let structure = Structure::new(elements, positions).unwrap();
-        let dist = structure.distance_matrix();
-
-        assert!((dist[[0, 1]] - 1.0).abs() < 1e-10);
-        assert!((dist[[1, 0]] - 1.0).abs() < 1e-10);
-        assert!((dist[[0, 0]] - 0.0).abs() < 1e-10);
-        assert!((dist[[1, 1]] - 0.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_distance_matrix_3d() {
+    fn structure_derived_quantities() {
         let elements = vec![Element::Hydrogen, Element::Oxygen, Element::Carbon];
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
             Point3::new(1.0, 0.0, 0.0),
             Point3::new(0.0, 1.0, 1.0),
         ];
+        let mut structure = Structure::new(elements, positions).unwrap();
+        structure.total_charge = 1.0; // Positive charge, subtract 1 electron
+        assert_eq!(structure.nelectrons(), (1 + 8 + 6) - 1);
 
-        let structure = Structure::new(elements, positions).unwrap();
         let dist = structure.distance_matrix();
-
         assert!((dist[[0, 1]] - 1.0).abs() < 1e-10);
+        assert!((dist[[1, 0]] - 1.0).abs() < 1e-10);
+        assert!((dist[[0, 0]] - 0.0).abs() < 1e-10);
         assert!((dist[[1, 2]] - (3.0_f64).sqrt()).abs() < 1e-10);
         assert!((dist[[0, 2]] - (2.0_f64).sqrt()).abs() < 1e-10);
+
+        let diatomic = Structure::new(
+            vec![Element::Hydrogen, Element::Oxygen],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+        )
+        .unwrap();
+        let com = diatomic.center_of_mass();
+        // H mass: ~1.008, O mass: ~15.999
+        let expected_x = (1.008 * 0.0 + 15.999 * 1.0) / (1.008 + 15.999);
+        assert!((com.x - expected_x).abs() < 1e-10);
+        assert!((com.y - 0.0).abs() < 1e-10);
+        assert!((com.z - 0.0).abs() < 1e-10);
     }
 
     #[test]
@@ -392,34 +350,9 @@ mod tests {
                 (structure.positions[0].coords - lattice.vectors * fractional).norm() < 1.0e-13
             );
         }
-    }
 
-    #[test]
-    fn chain_canonicalization_keeps_a_transverse_molecule_intact() {
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-            vec![
-                Point3::origin(),
-                Point3::new(0.0, 1.432336, 1.107152),
-                Point3::new(0.0, -1.432336, 1.107152),
-            ],
-        )
-        .unwrap()
-        .with_lattice(
-            Lattice::new(Matrix3::identity() * 120.0),
-            PeriodicBoundary::Chain,
-        );
-        let canonical = structure.central_cell_canonicalized().unwrap();
-        assert!((canonical.distance_matrix() - structure.distance_matrix())
-            .iter()
-            .all(|d| d.abs() < 1e-13));
-        assert!(canonical.positions[2].y < 0.0);
-    }
-
-    #[test]
-    fn central_cell_canonicalization_is_a_noop_without_periodicity() {
-        let structure =
+        let molecule =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(-12.0, 5.0, 9.0)]).unwrap();
-        assert_eq!(structure.central_cell_canonicalized().unwrap(), structure);
+        assert_eq!(molecule.central_cell_canonicalized().unwrap(), molecule);
     }
 }

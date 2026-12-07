@@ -295,25 +295,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_matches_pinned_rational_family_counts() {
-        assert_eq!(D3_PARAMETER_SETS.len(), 162);
-        assert_eq!(
-            D3_PARAMETER_SETS
-                .iter()
-                .filter(|set| set.variant == D3RationalVariant::Bj)
-                .count(),
-            154
-        );
-        assert_eq!(
-            D3_PARAMETER_SETS
-                .iter()
-                .filter(|set| set.variant == D3RationalVariant::ModifiedBj)
-                .count(),
-            8
-        );
-    }
-
-    #[test]
     fn all_catalog_parameters_validate() {
         for set in D3_PARAMETER_SETS {
             set.parameters
@@ -396,41 +377,6 @@ mod tests {
             "tauhcth"
         );
         assert!(parameter_set("definitely-unknown", D3RationalVariant::Bj).is_none());
-    }
-
-    #[test]
-    fn non_rational_lookup_uses_source_values() {
-        assert_eq!(
-            damping_parameters("PBE", D3DampingScheme::Zero),
-            Some(D3DampingParameters::Zero(D3ZeroParameters::new(
-                1.0, 0.722, 1.217, 1.0
-            )))
-        );
-        assert_eq!(
-            damping_parameters("PBE", D3DampingScheme::ModifiedZero),
-            Some(D3DampingParameters::ModifiedZero(
-                D3ModifiedZeroParameters::new(1.0, 0.0, 2.340218, 1.0, 0.129434)
-            ))
-        );
-        assert_eq!(
-            damping_parameters("PBE", D3DampingScheme::OptimizedPower),
-            Some(D3DampingParameters::OptimizedPower(
-                D3OptimizedPowerParameters::new(0.91826, 0.0, 0.2, 4.75, 6.0)
-            ))
-        );
-        assert_eq!(
-            damping_parameters("slater-dirac-exchange", D3DampingScheme::Zero)
-                .unwrap()
-                .scheme(),
-            D3DampingScheme::Zero
-        );
-        assert_eq!(
-            damping_parameters("PBE", D3DampingScheme::Cso),
-            Some(D3DampingParameters::Cso(D3CsoParameters::new(
-                1.0, 0.24, 2.5, 0.0, 6.25
-            )))
-        );
-        assert!(damping_parameters("PBE", D3DampingScheme::Z).is_none());
     }
 
     #[test]

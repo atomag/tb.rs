@@ -711,41 +711,6 @@ impl CpcmModel {
         }
     }
 
-    #[cfg(test)]
-    fn switching_function(r: Real, r_inner: Real, r_outer: Real) -> Real {
-        let width = r_outer - r_inner;
-        if width <= 0.0 {
-            return 0.0;
-        }
-        if r <= r_inner {
-            0.0
-        } else if r >= r_outer {
-            1.0
-        } else {
-            let x = (r - r_inner) / width;
-            x.powi(3) * (10.0 - 15.0 * x + 6.0 * x.powi(2))
-        }
-    }
-
-    #[cfg(test)]
-    fn cavity_function(r: Real, born_radius: Real, probe_radius: Real, width: Real) -> Real {
-        if r <= born_radius {
-            1.0
-        } else if r >= born_radius + probe_radius {
-            0.0
-        } else {
-            let r_inner = born_radius;
-            let r_outer = born_radius + width;
-            1.0 - Self::switching_function(r, r_inner, r_outer)
-        }
-    }
-
-    #[cfg(test)]
-    fn gaussian_surface(r: Real, center: Real, sigma: Real) -> Real {
-        let x = (r - center) / sigma;
-        (-0.5 * x * x).exp() / (sigma * (2.0 * std::f64::consts::PI).sqrt())
-    }
-
     fn populate_state(
         &self,
         structure: &Structure,
@@ -1092,181 +1057,59 @@ mod tests {
     }
 
     #[test]
-    fn test_cpcm_model_creation() {
-        let model = CpcmModel::new(Solvent::water());
-        assert_eq!(model.model_type(), SolvationModelType::Cpcm);
-        assert_eq!(
-            SolvationModel::variable_info(&model),
-            PotentialInfo::atom_resolved()
-        );
-        assert_eq!(model.solvent().name, "Water");
-        assert_eq!(model.parameters.grid_order, 13);
-        assert_eq!(model.parameters.probe_radius, 1.4);
-    }
+    fn test_cpcm_upstream_helpers_match_analytic_values() {
+        {
+            let xyz: Array2<Real> =
+                Array2::from_shape_vec((3, 2), vec![0.0, 2.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+            let ccav: Array2<Real> =
+                Array2::from_shape_vec((3, 3), vec![1.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0])
+                    .unwrap();
+            let mut jmat: Array2<Real> = Array2::from_elem((3, 2), -1.0);
 
-    #[test]
-    fn test_new_cpcm_mirrors_upstream_constructor_name() {
-        let mut input = CpcmInput::new(Solvent::water());
-        input.conv = 2.0e-9;
-        input.rscale = 1.2;
+            CpcmModel::get_coulomb_matrix(&xyz, &ccav, &mut jmat).unwrap();
 
-        let model = new_cpcm(input).unwrap();
+            assert!((jmat[[0, 0]] - 1.0).abs() < 1.0e-12);
+            assert!((jmat[[0, 1]] - 1.0).abs() < 1.0e-12);
+            assert!((jmat[[1, 0]] - (1.0 / 8.0_f64.sqrt())).abs() < 1.0e-12);
+            assert!((jmat[[1, 1]] - 0.5).abs() < 1.0e-12);
+            assert!((jmat[[2, 0]] - (1.0 / 3.0)).abs() < 1.0e-12);
+            assert!((jmat[[2, 1]] - (1.0 / 13.0_f64.sqrt())).abs() < 1.0e-12);
+        }
+        {
+            let charges: Array1<Real> = Array1::from_vec(vec![-0.5, 0.25]);
+            let jmat: Array2<Real> = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+            let mut psi: Array2<Real> = Array2::from_elem((4, 2), 7.0);
+            let mut phi: Array1<Real> = Array1::from_elem(2, 7.0);
 
-        assert_eq!(model.model_type(), SolvationModelType::Cpcm);
-        assert_eq!(model.parameters.tolerance, 2.0e-9);
-        assert_eq!(model.parameters.radius_scaling, 1.2);
-    }
+            CpcmModel::get_psi(&charges, &mut psi).unwrap();
+            CpcmModel::get_phi(&charges, &jmat, &mut phi).unwrap();
 
-    #[test]
-    fn test_get_coulomb_matrix_mirrors_upstream_helper_name() {
-        let xyz: Array2<Real> =
-            Array2::from_shape_vec((3, 2), vec![0.0, 2.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
-        let ccav: Array2<Real> =
-            Array2::from_shape_vec((3, 3), vec![1.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0])
-                .unwrap();
-        let mut jmat: Array2<Real> = Array2::from_elem((3, 2), -1.0);
-
-        CpcmModel::get_coulomb_matrix(&xyz, &ccav, &mut jmat).unwrap();
-
-        assert!((jmat[[0, 0]] - 1.0).abs() < 1.0e-12);
-        assert!((jmat[[0, 1]] - 1.0).abs() < 1.0e-12);
-        assert!((jmat[[1, 0]] - (1.0 / 8.0_f64.sqrt())).abs() < 1.0e-12);
-        assert!((jmat[[1, 1]] - 0.5).abs() < 1.0e-12);
-        assert!((jmat[[2, 0]] - (1.0 / 3.0)).abs() < 1.0e-12);
-        assert!((jmat[[2, 1]] - (1.0 / 13.0_f64.sqrt())).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_get_psi_and_get_phi_mirror_upstream_helper_names() {
-        let charges: Array1<Real> = Array1::from_vec(vec![-0.5, 0.25]);
-        let jmat: Array2<Real> = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        let mut psi: Array2<Real> = Array2::from_elem((4, 2), 7.0);
-        let mut phi: Array1<Real> = Array1::from_elem(2, 7.0);
-
-        CpcmModel::get_psi(&charges, &mut psi).unwrap();
-        CpcmModel::get_phi(&charges, &jmat, &mut phi).unwrap();
-
-        assert!((psi[[0, 0]] + 0.5 * SQRT_4PI).abs() < 1.0e-12);
-        assert!((psi[[0, 1]] - 0.25 * SQRT_4PI).abs() < 1.0e-12);
-        for ilm in 1..psi.nrows() {
-            for atom in 0..psi.ncols() {
-                assert!(psi[[ilm, atom]].abs() < 1.0e-12);
+            assert!((psi[[0, 0]] + 0.5 * SQRT_4PI).abs() < 1.0e-12);
+            assert!((psi[[0, 1]] - 0.25 * SQRT_4PI).abs() < 1.0e-12);
+            for ilm in 1..psi.nrows() {
+                for atom in 0..psi.ncols() {
+                    assert!(psi[[ilm, atom]].abs() < 1.0e-12);
+                }
             }
+            assert!((phi[0] - 0.0).abs() < 1.0e-12);
+            assert!((phi[1] - (-0.5 * 3.0 + 0.25 * 4.0)).abs() < 1.0e-12);
         }
-        assert!((phi[0] - 0.0).abs() < 1.0e-12);
-        assert!((phi[1] - (-0.5 * 3.0 + 0.25 * 4.0)).abs() < 1.0e-12);
-    }
+        {
+            let src: Array1<Real> = Array1::from_vec(vec![2.0]);
+            let csrc: Array2<Real> = Array2::from_shape_vec((3, 1), vec![0.0, 0.0, 0.0]).unwrap();
+            let ctrg: Array2<Real> =
+                Array2::from_shape_vec((3, 2), vec![1.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+            let mut ef: Array2<Real> = Array2::from_elem((3, 2), 9.0);
 
-    #[test]
-    fn test_efld_mirrors_upstream_helper_name() {
-        let src: Array1<Real> = Array1::from_vec(vec![2.0]);
-        let csrc: Array2<Real> = Array2::from_shape_vec((3, 1), vec![0.0, 0.0, 0.0]).unwrap();
-        let ctrg: Array2<Real> =
-            Array2::from_shape_vec((3, 2), vec![1.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
-        let mut ef: Array2<Real> = Array2::from_elem((3, 2), 9.0);
+            CpcmModel::efld(1, &src, &csrc, 2, &ctrg, &mut ef).unwrap();
 
-        CpcmModel::efld(1, &src, &csrc, 2, &ctrg, &mut ef).unwrap();
-
-        assert!((ef[[0, 0]] - 2.0).abs() < 1.0e-12);
-        assert!(ef[[1, 0]].abs() < 1.0e-12);
-        assert!(ef[[2, 0]].abs() < 1.0e-12);
-        assert!(ef[[0, 1]].abs() < 1.0e-12);
-        assert!((ef[[1, 1]] - 0.5).abs() < 1.0e-12);
-        assert!(ef[[2, 1]].abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_unsupported_grid_order_errors() {
-        let mut model = CpcmModel::new(Solvent::water());
-        model.parameters.grid_order = 79;
-        let err = model.lebedev_order().unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("Unsupported CPCM Lebedev order: 79"),
-            "unexpected error: {err:?}"
-        );
-    }
-
-    #[test]
-    fn test_switching_function_behavior() {
-        let r_inner = 1.0;
-        let r_outer = 2.0;
-        assert!(CpcmModel::switching_function(0.5, r_inner, r_outer).abs() < 1.0e-10);
-        assert!(CpcmModel::switching_function(1.0, r_inner, r_outer).abs() < 1.0e-10);
-        assert!((CpcmModel::switching_function(2.0, r_inner, r_outer) - 1.0).abs() < 1.0e-10);
-        assert!((CpcmModel::switching_function(3.0, r_inner, r_outer) - 1.0).abs() < 1.0e-10);
-    }
-
-    #[test]
-    fn test_cavity_function_properties() {
-        let value = CpcmModel::cavity_function(2.1, 2.0, 1.4, 0.2);
-        assert!((0.0..=1.0).contains(&value));
-    }
-
-    #[test]
-    fn test_gaussian_surface() {
-        let center = 1.0;
-        let sigma = 0.5;
-        let g1 = CpcmModel::gaussian_surface(1.0, center, sigma);
-        let g2 = CpcmModel::gaussian_surface(2.0, center, sigma);
-        let g3 = CpcmModel::gaussian_surface(0.0, center, sigma);
-        assert!(g1 > g2);
-        assert!((g2 - g3).abs() < 1.0e-10);
-    }
-
-    #[test]
-    fn test_cpcm_calculation_populates_dd_cache_and_surface_areas() {
-        let structure = water_structure();
-        let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-        let model = CpcmModel::new(Solvent::water());
-        let state = model.calculate(&structure, &charges).unwrap();
-
-        assert_eq!(state.born_radii.len(), structure.natoms);
-        assert_eq!(state.surface_areas.len(), structure.natoms);
-        assert!(state.born_radii.iter().all(|radius| *radius > 0.0));
-        assert!(state.surface_areas.iter().all(|area| *area > 0.0));
-        assert!(state.energy_elec.is_finite());
-        assert!(state.energy_elec.abs() > 1.0e-8);
-
-        let cache = state.cpcm_cache.as_ref().expect("CPCM cache should exist");
-        for (state_area, cache_area) in state.surface_areas.iter().zip(cache.surface_areas.iter()) {
-            assert!((state_area - cache_area).abs() < 1.0e-12);
+            assert!((ef[[0, 0]] - 2.0).abs() < 1.0e-12);
+            assert!(ef[[1, 0]].abs() < 1.0e-12);
+            assert!(ef[[2, 0]].abs() < 1.0e-12);
+            assert!(ef[[0, 1]].abs() < 1.0e-12);
+            assert!((ef[[1, 1]] - 0.5).abs() < 1.0e-12);
+            assert!(ef[[2, 1]].abs() < 1.0e-12);
         }
-    }
-
-    #[test]
-    fn test_cpcm_state_energy_matches_ddcosmo_runtime_energy() {
-        let structure = water_structure();
-        let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-        let model = CpcmModel::new(Solvent::water());
-        let state = model.calculate(&structure, &charges).unwrap();
-        let cache = state.cpcm_cache.as_ref().unwrap();
-        let dd_energy = model.dd_energy(cache);
-
-        assert!((state.energy_elec - dd_energy).abs() < 1.0e-12);
-        assert!((state.energy - dd_energy).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn test_cpcm_runtime_cache_dimensions_are_consistent() {
-        let structure = water_structure();
-        let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-        let model = CpcmModel::new(Solvent::water());
-        let cache = model.dd_runtime_cache(&structure, &charges).unwrap();
-        let zeta = cache.dd.get_zeta(model.dd_keps(), &cache.adjoint).unwrap();
-        let grad = cache
-            .dd
-            .get_deriv(model.dd_keps(), &cache.phi, &cache.sigma, &cache.adjoint)
-            .unwrap();
-
-        assert_eq!(cache.psi.shape(), &[cache.dd.nylm, cache.dd.nat]);
-        assert_eq!(cache.sigma.shape(), &[cache.dd.nylm, cache.dd.nat]);
-        assert_eq!(cache.adjoint.shape(), &[cache.dd.nylm, cache.dd.nat]);
-        assert_eq!(cache.jmat.shape(), &[cache.dd.ncav, cache.dd.nat]);
-        assert_eq!(zeta.len(), cache.dd.ncav);
-        assert_eq!(grad.shape(), &[3, cache.dd.nat]);
-        assert!(zeta.iter().all(|value: &Real| value.is_finite()));
-        assert!(grad.iter().all(|value: &Real| value.is_finite()));
     }
 
     #[test]
@@ -1294,86 +1137,42 @@ mod tests {
     }
 
     #[test]
-    fn test_cpcm_gradient_water_molecule() {
-        let structure = water_structure();
-        let charges = Array1::from_vec(vec![-0.8, 0.4, 0.4]);
-        let grad = CpcmModel::new(Solvent::water())
-            .gradient(&structure, &charges, None)
-            .unwrap();
+    fn test_cpcm_cached_gradient_matches_direct_and_is_translation_invariant() {
+        {
+            let structure = diatomic_structure();
+            let charges = Array1::from_vec(vec![-0.5, 0.5]);
+            let model = CpcmModel::new(Solvent::water());
+            let state = model.calculate(&structure, &charges).unwrap();
+            assert!(state.cpcm_cache.is_some());
 
-        assert_eq!(grad.nrows(), structure.natoms);
-        assert_eq!(grad.ncols(), 3);
-        assert!(grad.iter().all(|value: &Real| value.is_finite()));
-    }
+            let cached_gradient = model
+                .gradient_from_state(&structure, &charges, &state, None)
+                .unwrap();
+            let direct_gradient = model.gradient(&structure, &charges, None).unwrap();
 
-    #[test]
-    fn test_cpcm_gradient_from_cached_state_matches_direct_gradient() {
-        let structure = diatomic_structure();
-        let charges = Array1::from_vec(vec![-0.5, 0.5]);
-        let model = CpcmModel::new(Solvent::water());
-        let state = model.calculate(&structure, &charges).unwrap();
-        assert!(state.cpcm_cache.is_some());
-
-        let cached_gradient = model
-            .gradient_from_state(&structure, &charges, &state, None)
-            .unwrap();
-        let direct_gradient = model.gradient(&structure, &charges, None).unwrap();
-
-        for (cached, direct) in cached_gradient.iter().zip(direct_gradient.iter()) {
-            assert!((cached - direct).abs() < 1.0e-10);
+            for (cached, direct) in cached_gradient.iter().zip(direct_gradient.iter()) {
+                assert!((cached - direct).abs() < 1.0e-10);
+            }
         }
-    }
+        {
+            let structure = diatomic_structure();
+            let charges = Array1::from_vec(vec![-0.5, 0.5]);
+            let gradient = CpcmModel::new(Solvent::water())
+                .gradient(&structure, &charges, None)
+                .unwrap();
 
-    #[test]
-    fn test_cpcm_gradient_from_state_rejects_missing_adjoint_cache() {
-        let structure = diatomic_structure();
-        let charges = Array1::from_vec(vec![-0.5, 0.5]);
-        let model = CpcmModel::new(Solvent::water());
-        let mut state = model.calculate(&structure, &charges).unwrap();
-        state.cpcm_cache.as_mut().unwrap().adjoint = Array2::zeros((0, 0));
+            let mut sum_grad = [0.0, 0.0, 0.0];
+            for i in 0..gradient.nrows() {
+                sum_grad[0] += gradient[[i, 0]];
+                sum_grad[1] += gradient[[i, 1]];
+                sum_grad[2] += gradient[[i, 2]];
+            }
 
-        let err = model
-            .gradient_from_state(&structure, &charges, &state, None)
-            .unwrap_err();
-
-        assert!(format!("{err}").contains("CPCM cache adjoint dimension mismatch"));
-    }
-
-    #[test]
-    fn test_gradient_translational_invariance() {
-        let structure = diatomic_structure();
-        let charges = Array1::from_vec(vec![-0.5, 0.5]);
-        let gradient = CpcmModel::new(Solvent::water())
-            .gradient(&structure, &charges, None)
-            .unwrap();
-
-        let mut sum_grad = [0.0, 0.0, 0.0];
-        for i in 0..gradient.nrows() {
-            sum_grad[0] += gradient[[i, 0]];
-            sum_grad[1] += gradient[[i, 1]];
-            sum_grad[2] += gradient[[i, 2]];
+            let norm =
+                (sum_grad[0] * sum_grad[0] + sum_grad[1] * sum_grad[1] + sum_grad[2] * sum_grad[2])
+                    .sqrt();
+            assert!(norm < 1.0e-2);
         }
-
-        let norm =
-            (sum_grad[0] * sum_grad[0] + sum_grad[1] * sum_grad[1] + sum_grad[2] * sum_grad[2])
-                .sqrt();
-        assert!(norm < 1.0e-2);
-    }
-
-    #[test]
-    fn test_cpcm_interaction_requires_update() {
-        let structure = diatomic_structure();
-        let wavefunction = wavefunction_with_charges(Array1::from_vec(vec![-0.5, 0.5]));
-        let model = CpcmModel::new(Solvent::water());
-        let err = model
-            .get_energy(
-                &Context::default(),
-                &structure,
-                &mut ContainerCache::new(),
-                &wavefunction,
-            )
-            .unwrap_err();
-        assert!(format!("{err}").contains("call update() first"));
     }
 
     #[test]

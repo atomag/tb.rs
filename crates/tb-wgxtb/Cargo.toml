@@ -17,8 +17,6 @@ workspace = true
 
 [features]
 default = []
-# Activated by integration-test dependencies, absent from production builds.
-test-instrumentation = []
 
 [dependencies]
 tb-core.workspace = true

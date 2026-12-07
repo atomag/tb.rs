@@ -466,31 +466,6 @@ impl CoreHamiltonian {
             + self.get_shpoly4(element_type, shell) * d_quadratic_arg_dr
     }
 
-    /// Rendered SI Sec. 1.7 Eq. 67 paper-only projection.
-    ///
-    /// The released generic-H0 worker consumes additional square-root and
-    /// quadratic slots, so keep the printed paper equation separately named
-    /// and test-only rather than exposing it as a runtime selector.
-    #[cfg(test)]
-    fn paper_linear_shell_polynomial_value(
-        &self,
-        element_type: usize,
-        shell: usize,
-        linear_arg: Real,
-    ) -> Real {
-        1.0 + self.get_shpoly2(element_type, shell) * linear_arg
-    }
-
-    #[cfg(test)]
-    fn paper_linear_shell_polynomial_radial_derivative(
-        &self,
-        element_type: usize,
-        shell: usize,
-        d_linear_arg_dr: Real,
-    ) -> Real {
-        self.get_shpoly2(element_type, shell) * d_linear_arg_dr
-    }
-
     /// Build Hamiltonian matrix from overlap and parameters
     pub fn build_hamiltonian(
         &self,
@@ -1444,10 +1419,6 @@ impl CoreHamiltonian {
 
         Ok(DenseH0Assembly {
             overlap,
-            #[cfg(test)]
-            dipole,
-            #[cfg(test)]
-            quadrupole,
             hamiltonian,
         })
     }
@@ -1466,25 +1437,6 @@ impl CoreHamiltonian {
             None,
             None,
             true,
-            None,
-            None,
-        )
-    }
-
-    #[cfg(test)]
-    fn build_h0_dense_reference_without_symmetrize(
-        &self,
-        structure: &Structure,
-        basis: &BasisSet,
-        shell_selfenergy: Option<&[Real]>,
-    ) -> Result<DenseH0Assembly> {
-        self.build_h0_dense_reference_impl(
-            structure,
-            basis,
-            shell_selfenergy,
-            None,
-            None,
-            false,
             None,
             None,
         )

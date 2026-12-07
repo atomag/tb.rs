@@ -310,41 +310,75 @@ def rows(values: list[float] | list[int], width: int) -> list[list[float] | list
     return [values[idx : idx + width] for idx in range(0, len(values), width)]
 
 
+PACKED_WIDTH = 100
+
+
 def rust_float(value: float) -> str:
+    """Shortest round-trip Rust literal; negative zero is written as ``0.0``."""
     if value == 0.0:
         return "0.0"
-    formatted = format(value, ".17g")
-    if "." not in formatted and "e" not in formatted and "E" not in formatted:
-        formatted += ".0"
-    return formatted
+    text = repr(float(value))
+    if text in ("inf", "-inf", "nan"):
+        raise ValueError(f"{text} has no Rust float literal")
+    mantissa, _, exponent = text.partition("e")
+    if "." not in mantissa:
+        mantissa += ".0"
+    return f"{mantissa}e{int(exponent)}" if exponent else mantissa
+
+
+def rust_item(value: float | int) -> str:
+    return rust_float(value) if isinstance(value, float) else str(value)
+
+
+def packed_lines(items: list[str], indent: str = "    ") -> list[str]:
+    """Comma-separated items, 10, 5, 4, 2 or 1 per line: the most that fit PACKED_WIDTH."""
+    for per_line in (10, 5, 4, 2, 1):
+        lines = [
+            indent + ", ".join(items[start : start + per_line]) + ","
+            for start in range(0, len(items), per_line)
+        ]
+        if all(len(line) <= PACKED_WIDTH for line in lines):
+            break
+    return lines
+
+
+def packed_rows(table: list[list[str]], indent: str = "    ") -> list[str]:
+    """One `[..],` row per line; a row too wide for one line is split with `packed_lines`."""
+    lines = []
+    for row in table:
+        inline = indent + "[" + ", ".join(row) + "],"
+        if len(inline) <= PACKED_WIDTH:
+            lines.append(inline)
+        else:
+            lines += [indent + "[", *packed_lines(row, indent + "    "), indent + "],"]
+    return lines
+
+
+def rust_packed_const(declaration: str, lines: list[str]) -> str:
+    """`#[rustfmt::skip]` const item, so rustfmt keeps the packed layout."""
+    body = "\n".join(lines)
+    return f"#[rustfmt::skip]\n{declaration} = [\n{body}\n];\n"
 
 
 def rust_scalar_array(name: str, values: list[float] | list[int], ty: str) -> str:
-    body = "\n".join(
-        "    "
-        + ", ".join(rust_float(v) if isinstance(v, float) else str(v) for v in values[idx : idx + 8])
-        + ","
-        for idx in range(0, len(values), 8)
+    return rust_packed_const(
+        f"pub const {name}: [{ty}; MAX_ELEM]",
+        packed_lines([rust_item(v) for v in values]),
     )
-    return f"pub const {name}: [{ty}; MAX_ELEM] = [\n{body}\n];\n"
 
 
 def rust_shell_array(name: str, values: list[float] | list[int], ty: str) -> str:
-    formatted_rows = []
-    for row in rows(values, MAX_SHELL):
-        formatted = ", ".join(rust_float(v) if isinstance(v, float) else str(v) for v in row)
-        formatted_rows.append(f"    [{formatted}],")
-    body = "\n".join(formatted_rows)
-    return f"pub const {name}: [[{ty}; MAX_SHELL]; MAX_ELEM] = [\n{body}\n];\n"
+    return rust_packed_const(
+        f"pub const {name}: [[{ty}; MAX_SHELL]; MAX_ELEM]",
+        packed_rows([[rust_item(v) for v in row] for row in rows(values, MAX_SHELL)]),
+    )
 
 
 def rust_three_array(name: str, values: list[float], ty: str = "Real") -> str:
-    formatted_rows = []
-    for row in rows(values, 3):
-        formatted = ", ".join(rust_float(v) for v in row)
-        formatted_rows.append(f"    [{formatted}],")
-    body = "\n".join(formatted_rows)
-    return f"pub const {name}: [[{ty}; 3]; MAX_ELEM] = [\n{body}\n];\n"
+    return rust_packed_const(
+        f"pub const {name}: [[{ty}; 3]; MAX_ELEM]",
+        packed_rows([[rust_float(v) for v in row] for row in rows(values, 3)]),
+    )
 
 
 def rust_global_array(name: str, values: list[float], ty: str = "Real") -> str:

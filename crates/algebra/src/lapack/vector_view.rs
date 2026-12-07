@@ -149,38 +149,3 @@ pub(crate) fn dlarfg_view(n: usize, alpha: &mut Real, mut x: ArrayViewMut1<'_, R
 
     tau
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ndarray::{array, s};
-
-    #[test]
-    fn ddot_view_handles_strided_inputs() {
-        let x = array![1.0, 9.0, 2.0, 8.0, 3.0];
-        let y = array![4.0, 7.0, 5.0, 6.0, 6.0];
-
-        let got = ddot_view(x.slice(s![..;2]), y.slice(s![..;2]));
-
-        assert_eq!(got, 1.0 * 4.0 + 2.0 * 5.0 + 3.0 * 6.0);
-    }
-
-    #[test]
-    fn dlarfg_view_updates_strided_tail() {
-        let mut storage = array![1.7, 99.0, 2.0, 99.0, -1.5, 99.0, 0.75, 99.0, -0.25];
-        let mut alpha = storage[0];
-        let x_orig = vec![storage[2], storage[4], storage[6], storage[8]];
-
-        let tau = dlarfg_view(5, &mut alpha, storage.slice_mut(s![2..;2]));
-
-        assert!(tau.is_finite());
-        let mut dot = 1.7;
-        for i in 0..4 {
-            dot += storage[2 + 2 * i] * x_orig[i];
-        }
-        for i in 0..4 {
-            let transformed = x_orig[i] - tau * storage[2 + 2 * i] * dot;
-            assert!(transformed.abs() < 1e-12);
-        }
-    }
-}

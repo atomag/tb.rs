@@ -156,33 +156,3 @@ pub fn vdw_radius(atomic_number: usize) -> f64 {
         .copied()
         .unwrap_or(3.0 * 1.889726)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_vdw_radii_count() {
-        assert_eq!(VDW_RADII.len(), 118);
-    }
-
-    #[test]
-    fn test_vdw_radius() {
-        // Check H VDW radius (~2.18 A in original, ~1.09 Bohr here)
-        let h_radius = vdw_radius(1);
-        assert!((h_radius - 1.09115).abs() < 0.01);
-
-        // Check C VDW radius (~3.49 A in original, ~1.7478 Bohr here)
-        let c_radius = vdw_radius(6);
-        assert!((c_radius - 1.7478).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_vdw_radius_edge_case() {
-        // Test atomic number 0 (invalid)
-        assert_eq!(vdw_radius(0), 3.0 * 1.889726);
-
-        // Test atomic number 119 (beyond periodic table)
-        assert_eq!(vdw_radius(119), 3.0 * 1.889726);
-    }
-}

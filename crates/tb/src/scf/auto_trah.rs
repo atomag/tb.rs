@@ -115,49 +115,45 @@ mod tests {
     }
 
     #[test]
-    fn autotrah_waits_for_minimum_iteration_count() {
-        let mut monitor = AutoTrahMonitor::new(test_settings());
+    fn autotrah_recommends_only_slow_finite_decrease_after_min_iterations() {
+        {
+            let mut monitor = AutoTrahMonitor::new(test_settings());
 
-        assert!(monitor.record_gradient(1, 1.0).is_none());
-        assert!(monitor.record_gradient(2, 0.95).is_none());
-        assert!(monitor.record_gradient(3, 0.90).is_none());
-    }
+            assert!(monitor.record_gradient(1, 1.0).is_none());
+            assert!(monitor.record_gradient(2, 0.95).is_none());
+            assert!(monitor.record_gradient(3, 0.90).is_none());
+        }
+        {
+            let mut monitor = AutoTrahMonitor::new(test_settings());
 
-    #[test]
-    fn autotrah_recommends_switch_for_slow_log_gradient_decrease() {
-        let mut monitor = AutoTrahMonitor::new(test_settings());
+            monitor.record_gradient(1, 1.0);
+            monitor.record_gradient(2, 0.95);
+            monitor.record_gradient(3, 0.90);
+            let recommendation = monitor.record_gradient(4, 0.85).unwrap();
 
-        monitor.record_gradient(1, 1.0);
-        monitor.record_gradient(2, 0.95);
-        monitor.record_gradient(3, 0.90);
-        let recommendation = monitor.record_gradient(4, 0.85).unwrap();
+            assert_eq!(recommendation.iteration, 4);
+            assert!(recommendation.decades_decrease < 1.0);
+            assert!(recommendation.slope_per_iteration < 0.0);
+        }
+        {
+            let mut monitor = AutoTrahMonitor::new(test_settings());
 
-        assert_eq!(recommendation.iteration, 4);
-        assert!(recommendation.decades_decrease < 1.0);
-        assert!(recommendation.slope_per_iteration < 0.0);
-    }
+            monitor.record_gradient(1, 1.0);
+            monitor.record_gradient(2, 0.1);
+            monitor.record_gradient(3, 0.01);
+            let recommendation = monitor.record_gradient(4, 0.001);
 
-    #[test]
-    fn autotrah_does_not_recommend_switch_for_fast_log_gradient_decrease() {
-        let mut monitor = AutoTrahMonitor::new(test_settings());
+            assert!(recommendation.is_none());
+        }
+        {
+            let mut monitor = AutoTrahMonitor::new(test_settings());
 
-        monitor.record_gradient(1, 1.0);
-        monitor.record_gradient(2, 0.1);
-        monitor.record_gradient(3, 0.01);
-        let recommendation = monitor.record_gradient(4, 0.001);
+            monitor.record_gradient(1, 1.0);
+            monitor.record_gradient(2, 0.0);
+            monitor.record_gradient(3, f64::NAN);
+            let recommendation = monitor.record_gradient(4, 0.9);
 
-        assert!(recommendation.is_none());
-    }
-
-    #[test]
-    fn autotrah_ignores_nonpositive_or_nonfinite_gradients() {
-        let mut monitor = AutoTrahMonitor::new(test_settings());
-
-        monitor.record_gradient(1, 1.0);
-        monitor.record_gradient(2, 0.0);
-        monitor.record_gradient(3, f64::NAN);
-        let recommendation = monitor.record_gradient(4, 0.9);
-
-        assert!(recommendation.is_none());
+            assert!(recommendation.is_none());
+        }
     }
 }

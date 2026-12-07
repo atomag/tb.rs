@@ -387,8 +387,10 @@ pub fn try_pack_f64_words_into(values: &[f64], out: &mut Vec<Ds>) -> Result<()> 
 mod tests {
     use super::*;
 
+    /// Every f64 to double-single packing layout round-trips to double-single
+    /// precision, and the fallible packers reject values f32 cannot hold.
     #[test]
-    fn split_and_recombine_roundtrip_preserves_double_single_precision() {
+    fn packing_layouts_roundtrip_and_reject_non_finite_values() {
         let inputs = [
             std::f64::consts::PI,
             -std::f64::consts::E,
@@ -408,6 +410,16 @@ mod tests {
                 "want={want}, got={got}, rel_err={rel_err:e}"
             );
         }
+
+        let mut words = Vec::new();
+        try_push_f64_words(&mut words, std::f64::consts::PI).unwrap();
+        let bits = split_f64_bits(std::f64::consts::PI);
+        assert_eq!(words, [f32::from_bits(bits[0]), f32::from_bits(bits[1])]);
+        assert!(try_push_f64_words(&mut words, f64::INFINITY).is_err());
+
+        assert!(try_pack_f64_words(&[1.0, f64::NAN]).is_err());
+        assert!(try_pack_f64_words(&[1.0e300]).is_err());
+        assert!(try_pack_f64_words(&[1.0, -2.5]).is_ok());
     }
 
     #[test]
@@ -438,21 +450,5 @@ mod tests {
                 .abs()
                 < 1e-13
         );
-    }
-
-    #[test]
-    fn split_bits_and_push_words() {
-        let mut words = Vec::new();
-        try_push_f64_words(&mut words, std::f64::consts::PI).unwrap();
-        let bits = split_f64_bits(std::f64::consts::PI);
-        assert_eq!(words, [f32::from_bits(bits[0]), f32::from_bits(bits[1])]);
-        assert!(try_push_f64_words(&mut words, f64::INFINITY).is_err());
-    }
-
-    #[test]
-    fn try_pack_rejects_non_finite_values() {
-        assert!(try_pack_f64_words(&[1.0, f64::NAN]).is_err());
-        assert!(try_pack_f64_words(&[1.0e300]).is_err());
-        assert!(try_pack_f64_words(&[1.0, -2.5]).is_ok());
     }
 }

@@ -1905,7 +1905,6 @@ dependencies = [
 name = "tb-gxtb-scalar"
 version = "0.1.0"
 dependencies = [
- "algebra",
  "dftd4",
  "mctc",
  "tb-gxtb",

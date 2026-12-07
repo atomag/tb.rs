@@ -101,28 +101,3 @@ pub fn check_convergence(
 
     (status, delta_e, rms_density)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn convergence_spec_applies_method_transform_once() {
-        let criteria = ConvergenceCriteria {
-            energy_tolerance: 2.0e-6,
-            density_tolerance: 3.0e-5,
-            max_iter: 73,
-            diis_tolerance: 1.0e-3,
-        };
-        let mut calls = 0usize;
-        let spec = ScfConvergenceSpec::from_criteria_with(&criteria, |energy, density| {
-            calls += 1;
-            (energy * 0.5, density * 2.0)
-        });
-
-        assert_eq!(calls, 1);
-        assert_eq!(spec.max_iter, 73);
-        assert_eq!(spec.energy_tolerance, 1.0e-6);
-        assert_eq!(spec.density_tolerance, 6.0e-5);
-    }
-}

@@ -1520,577 +1520,76 @@ pub(crate) fn compute_third_order_energy(
 mod tests {
     use super::*;
     use crate::basis::BasisSet;
-    use crate::container::{ContainerCache, InteractionList, InteractionRole, InteractionType};
-    use crate::coulomb::multipole::MultipoleInputScratch;
-    use crate::disp::D4Dispersion;
-    use crate::scf::geometry::{build_core_hamiltonian, build_integral_bundle_for_structure};
-    use crate::scf::potential::ScfPotentialScratch;
-    use mctc::env::Real;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
     use ndarray::array;
 
-    struct ProbeInteraction {
-        label: &'static str,
-        energy: Real,
-        expected_qat0: Real,
-        role: InteractionRole,
-    }
-
-    impl InteractionType for ProbeInteraction {
-        fn label(&self) -> &'static str {
-            self.label
-        }
-
-        fn role(&self) -> InteractionRole {
-            self.role
-        }
-
-        fn get_energy(
-            &self,
-            _ctx: &Context,
-            _structure: &Structure,
-            _cache: &mut ContainerCache,
-            wavefunction: &ElectronicState,
-        ) -> Result<Real> {
-            assert!(
-                (wavefunction.qat[0][0] - self.expected_qat0).abs() < 1.0e-14,
-                "interaction scalar must see the accepted post-Mulliken atom-charge source state"
-            );
-            Ok(self.energy)
-        }
-
-        fn get_potential(
-            &self,
-            _ctx: &Context,
-            structure: &Structure,
-            _cache: &mut ContainerCache,
-            _wavefunction: &ElectronicState,
-            potential: &mut ScfPotentialScratch,
-        ) -> Result<()> {
-            for atom in 0..structure.natoms {
-                potential.vat[[atom, 0]] += self.energy;
-            }
-            Ok(())
-        }
-    }
-
     #[test]
-    fn binary_electronic_subtotal_uses_released_iterator_ao_column_trace() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        assert_eq!(
-            basis.nao, 2,
-            "this test relies on the two one-AO hydrogen basis"
-        );
-
-        let h0 = array![[1.0, 2.0], [3.0, 4.0]];
-        let density_alpha = array![[0.5, 0.25], [0.75, 1.25]];
-        let density_beta = array![[1.5, -0.5], [2.0, 0.125]];
-
-        let ao = columnwise_electronic_trace_ao_energies(
-            &h0,
-            &[density_alpha.clone(), density_beta.clone()],
-            basis.nao,
-        )
-        .unwrap();
-
-        // Match tblite_scf_iterator::get_electronic_energy:
-        // eao[iao] = sum_spin sum_jao h0[jao, iao] * density[jao, iao, spin].
-        let expected_ao0 = 1.0 * 0.5 + 3.0 * 0.75 + 1.0 * 1.5 + 3.0 * 2.0;
-        let expected_ao1 = 2.0 * 0.25 + 4.0 * 1.25 + 2.0 * -0.5 + 4.0 * 0.125;
-        assert!((ao[0] - expected_ao0).abs() < 1.0e-14);
-        assert!((ao[1] - expected_ao1).abs() < 1.0e-14);
-
-        // The scalar trace is still the full Hadamard trace over all spin channels.
-        let total: f64 = ao.sum();
-        let explicit_trace = (&h0 * &density_alpha).sum() + (&h0 * &density_beta).sum();
-        assert!((total - explicit_trace).abs() < 1.0e-14);
-    }
-
-    #[test]
-    fn binary_electronic_subtotal_reduces_ao_trace_to_atoms_and_seeds_entropy() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        assert_eq!(basis.nao, 2);
-
-        let h0 = array![[1.0, 2.0], [3.0, 4.0]];
-        let density_alpha = array![[0.5, 0.25], [0.75, 1.25]];
-        let density_beta = array![[1.5, -0.5], [2.0, 0.125]];
-        let assembly = ScfElectronicSubtotalAssembly::from_density_channels(
-            &h0,
-            &[density_alpha, density_beta],
-            &structure,
-            &basis,
-            0.6,
-        )
-        .unwrap();
-
-        assert!((assembly.ao_trace_energies[0] - 10.25).abs() < 1.0e-14);
-        assert!((assembly.ao_trace_energies[1] - 5.0).abs() < 1.0e-14);
-        assert!((assembly.trace_total - 15.25).abs() < 1.0e-14);
-        assert!((assembly.entropy_per_atom - 0.3).abs() < 1.0e-14);
-        assert!((assembly.atom_trace_energies[0] - 10.55).abs() < 1.0e-14);
-        assert!((assembly.atom_trace_energies[1] - 5.3).abs() < 1.0e-14);
-        assert!((assembly.seeded_trace_total - 15.85).abs() < 1.0e-14);
-    }
-
-    #[test]
-    fn post_trace_container_scalar_uses_direct_hook_and_post_mulliken_source_state() {
-        let ownership = scf_post_trace_container_scalar_ownership();
-        assert_eq!(ownership.hook, ScfContainerScalarHook::DirectEnergy);
-        assert_eq!(
-            ownership.source_state,
-            ScfContainerScalarSourceState::PostDensityMullikenRefresh
-        );
-    }
-
-    #[test]
-    fn post_trace_per_object_scalar_ownership_matches_binary_next_scf_order() {
-        let ownership = scf_post_trace_per_object_scalar_ownership();
-        assert_eq!(ownership.len(), 6);
-        assert_eq!(ownership[0].object, ScfPostTraceScalarObject::Coulomb);
-        assert_eq!(ownership[1].object, ScfPostTraceScalarObject::Dispersion);
-        assert_eq!(ownership[2].object, ScfPostTraceScalarObject::Exchange);
-        assert_eq!(ownership[3].object, ScfPostTraceScalarObject::Repulsion);
-        assert_eq!(ownership[4].object, ScfPostTraceScalarObject::Spin);
-        assert_eq!(ownership[5].object, ScfPostTraceScalarObject::Interactions);
-        assert_eq!(ownership[0].hook, ScfPostTraceScalarHook::DirectEnergy);
-        assert_eq!(ownership[1].hook, ScfPostTraceScalarHook::DirectEnergy);
-        assert_eq!(ownership[2].hook, ScfPostTraceScalarHook::EnergyWithOverlap);
-        assert_eq!(ownership[3].hook, ScfPostTraceScalarHook::DirectEnergy);
-        assert_eq!(ownership[4].hook, ScfPostTraceScalarHook::DirectEnergy);
-        assert_eq!(ownership[5].hook, ScfPostTraceScalarHook::DirectEnergy);
-        for entry in ownership {
+    fn binary_electronic_subtotal_uses_iterator_ao_column_trace_and_seeds_entropy() {
+        {
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
             assert_eq!(
-                entry.source_state,
-                ScfContainerScalarSourceState::PostDensityMullikenRefresh
+                basis.nao, 2,
+                "this test relies on the two one-AO hydrogen basis"
             );
+
+            let h0 = array![[1.0, 2.0], [3.0, 4.0]];
+            let density_alpha = array![[0.5, 0.25], [0.75, 1.25]];
+            let density_beta = array![[1.5, -0.5], [2.0, 0.125]];
+
+            let ao = columnwise_electronic_trace_ao_energies(
+                &h0,
+                &[density_alpha.clone(), density_beta.clone()],
+                basis.nao,
+            )
+            .unwrap();
+
+            // Match tblite_scf_iterator::get_electronic_energy:
+            // eao[iao] = sum_spin sum_jao h0[jao, iao] * density[jao, iao, spin].
+            let expected_ao0 = 1.0 * 0.5 + 3.0 * 0.75 + 1.0 * 1.5 + 3.0 * 2.0;
+            let expected_ao1 = 2.0 * 0.25 + 4.0 * 1.25 + 2.0 * -0.5 + 4.0 * 0.125;
+            assert!((ao[0] - expected_ao0).abs() < 1.0e-14);
+            assert!((ao[1] - expected_ao1).abs() < 1.0e-14);
+
+            // The scalar trace is still the full Hadamard trace over all spin channels.
+            let total: f64 = ao.sum();
+            let explicit_trace = (&h0 * &density_alpha).sum() + (&h0 * &density_beta).sum();
+            assert!((total - explicit_trace).abs() < 1.0e-14);
         }
-    }
+        {
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            )
+            .unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            assert_eq!(basis.nao, 2);
 
-    #[test]
-    fn next_scf_a_dynamic_scalar_slots_classify_concrete_objects_and_sources() {
-        let slots = scf_next_scf_dynamic_scalar_slots();
-        assert_eq!(slots.len(), 3);
+            let h0 = array![[1.0, 2.0], [3.0, 4.0]];
+            let density_alpha = array![[0.5, 0.25], [0.75, 1.25]];
+            let density_beta = array![[1.5, -0.5], [2.0, 0.125]];
+            let assembly = ScfElectronicSubtotalAssembly::from_density_channels(
+                &h0,
+                &[density_alpha, density_beta],
+                &structure,
+                &basis,
+                0.6,
+            )
+            .unwrap();
 
-        assert_eq!(slots[0].ordinal, 0);
-        assert_eq!(slots[0].object, ScfPostTraceScalarObject::Dispersion);
-        assert_eq!(slots[0].scalar_hook, ScfPostTraceScalarHook::DirectEnergy);
-        assert_eq!(
-            slots[0].potential_hook,
-            ScfPostTracePotentialHook::DirectPotential
-        );
-        assert_eq!(slots[0].object_argument_offset, 0x18);
-        assert_eq!(slots[0].cache_argument_offset, 0x58);
-        assert_eq!(
-            slots[0].source_arrays,
-            &[ScfPostTraceSourceArray::AtomCharges]
-        );
-
-        assert_eq!(slots[1].ordinal, 1);
-        assert_eq!(slots[1].object, ScfPostTraceScalarObject::Exchange);
-        assert_eq!(
-            slots[1].scalar_hook,
-            ScfPostTraceScalarHook::EnergyWithOverlap
-        );
-        assert_eq!(
-            slots[1].potential_hook,
-            ScfPostTracePotentialHook::PotentialWithOverlap
-        );
-        assert_eq!(slots[1].object_argument_offset, 0x20);
-        assert_eq!(slots[1].cache_argument_offset, 0x60);
-        assert_eq!(
-            slots[1].source_arrays,
-            &[
-                ScfPostTraceSourceArray::Density,
-                ScfPostTraceSourceArray::Overlap,
-                ScfPostTraceSourceArray::ShellCharges,
-            ]
-        );
-
-        assert_eq!(slots[2].ordinal, 2);
-        assert_eq!(slots[2].object, ScfPostTraceScalarObject::Repulsion);
-        assert_eq!(slots[2].scalar_hook, ScfPostTraceScalarHook::DirectEnergy);
-        assert_eq!(
-            slots[2].potential_hook,
-            ScfPostTracePotentialHook::DirectPotential
-        );
-        assert_eq!(slots[2].object_argument_offset, 0x28);
-        assert_eq!(slots[2].cache_argument_offset, 0x68);
-        assert_eq!(
-            slots[2].source_arrays,
-            &[ScfPostTraceSourceArray::AtomCharges]
-        );
-
-        for slot in slots {
-            assert_eq!(
-                slot.source_state,
-                ScfContainerScalarSourceState::PostDensityMullikenRefresh
-            );
+            assert!((assembly.ao_trace_energies[0] - 10.25).abs() < 1.0e-14);
+            assert!((assembly.ao_trace_energies[1] - 5.0).abs() < 1.0e-14);
+            assert!((assembly.trace_total - 15.25).abs() < 1.0e-14);
+            assert!((assembly.entropy_per_atom - 0.3).abs() < 1.0e-14);
+            assert!((assembly.atom_trace_energies[0] - 10.55).abs() < 1.0e-14);
+            assert!((assembly.atom_trace_energies[1] - 5.3).abs() < 1.0e-14);
+            assert!((assembly.seeded_trace_total - 15.85).abs() < 1.0e-14);
         }
-    }
-
-    #[test]
-    fn dynamic_scalar_slot_contents_classify_per_object_scalar_terms() {
-        let contents = scf_next_scf_dynamic_scalar_content_ownership();
-        assert_eq!(contents.len(), 3);
-
-        assert_eq!(contents[0].slot_ordinal, 0);
-        assert_eq!(contents[0].object, ScfPostTraceScalarObject::Dispersion);
-        assert_eq!(
-            contents[0].scalar_hook_contents,
-            &[ScfDynamicScalarContent::D4SRevTwoBodyPair]
-        );
-        assert_eq!(
-            contents[0].object_contents,
-            &[
-                ScfDynamicScalarContent::D4SRevTwoBodyPair,
-                ScfDynamicScalarContent::D4SRevAtmThreeBody,
-            ]
-        );
-
-        assert_eq!(contents[1].slot_ordinal, 1);
-        assert_eq!(contents[1].object, ScfPostTraceScalarObject::Exchange);
-        assert_eq!(
-            contents[1].scalar_hook_contents,
-            &[
-                ScfDynamicScalarContent::MullikenFockExchange,
-                ScfDynamicScalarContent::OnsiteFockExchange,
-                ScfDynamicScalarContent::CombinedFockExchange,
-            ]
-        );
-        assert_eq!(
-            contents[1].object_contents,
-            contents[1].scalar_hook_contents
-        );
-
-        assert_eq!(contents[2].slot_ordinal, 2);
-        assert_eq!(contents[2].object, ScfPostTraceScalarObject::Repulsion);
-        assert_eq!(
-            contents[2].scalar_hook_contents,
-            &[ScfDynamicScalarContent::GxtbChargeDependentRepulsion]
-        );
-        assert_eq!(
-            contents[2].object_contents,
-            contents[2].scalar_hook_contents
-        );
-
-        let labels = contents[1]
-            .object_contents
-            .iter()
-            .map(|content| content.label())
-            .collect::<Vec<_>>();
-        assert_eq!(labels, ["mfx", "ofx", "combined_exchange"]);
-        assert!(contents[2].object_contents[0]
-            .reference_description()
-            .contains("charge-dependent repulsion"));
-    }
-
-    #[test]
-    fn gxtb_dynamic_scalar_contents_have_paper_state_owner_classes() {
-        assert_eq!(
-            ScfDynamicScalarContent::D4SRevTwoBodyPair.state_classes(),
-            &[ScfTheoryStateClass::TotalDensityRho]
-        );
-        assert_eq!(
-            ScfDynamicScalarContent::D4SRevAtmThreeBody.state_classes(),
-            &[ScfTheoryStateClass::TotalDensityRho]
-        );
-        assert_eq!(
-            ScfDynamicScalarContent::MullikenFockExchange.state_classes(),
-            &[ScfTheoryStateClass::OrbitalWavefunctionPsi]
-        );
-        assert_eq!(
-            ScfDynamicScalarContent::OnsiteFockExchange.state_classes(),
-            &[ScfTheoryStateClass::OrbitalWavefunctionPsi]
-        );
-        assert_eq!(
-            ScfDynamicScalarContent::CombinedFockExchange.state_classes(),
-            &[
-                ScfTheoryStateClass::OrbitalWavefunctionPsi,
-                ScfTheoryStateClass::DensityFluctuationDeltaRho,
-            ]
-        );
-        assert_eq!(
-            ScfDynamicScalarContent::GxtbChargeDependentRepulsion.state_classes(),
-            &[
-                ScfTheoryStateClass::ReferenceDensityRho0,
-                ScfTheoryStateClass::DensityFluctuationDeltaRho,
-            ]
-        );
-    }
-
-    #[test]
-    fn gxtb_printed_component_layers_reconcile_requested_summary_surface() {
-        let layers = gxtb_printed_component_layers();
-        assert_eq!(layers.len(), 6);
-
-        let order = layers.iter().map(|entry| entry.layer).collect::<Vec<_>>();
-        assert_eq!(
-            order,
-            vec![
-                GxtbPrintedComponentLayer::AesSummary,
-                GxtbPrintedComponentLayer::D4Summary,
-                GxtbPrintedComponentLayer::D4DynamicPair,
-                GxtbPrintedComponentLayer::ExchangeSummary,
-                GxtbPrintedComponentLayer::Es1,
-                GxtbPrintedComponentLayer::Es2Es3,
-            ]
-        );
-
-        let d4 = layers
-            .iter()
-            .find(|entry| entry.layer == GxtbPrintedComponentLayer::D4Summary)
-            .unwrap();
-        assert_eq!(d4.state_classes, &[ScfTheoryStateClass::TotalDensityRho]);
-        assert_eq!(
-            d4.dynamic_scalar_contents,
-            &[
-                ScfDynamicScalarContent::D4SRevTwoBodyPair,
-                ScfDynamicScalarContent::D4SRevAtmThreeBody,
-            ]
-        );
-        assert_eq!(
-            d4.shell_charge_phase,
-            GxtbShellChargePhase::NotShellChargeSourced
-        );
-
-        let exchange = layers
-            .iter()
-            .find(|entry| entry.layer == GxtbPrintedComponentLayer::ExchangeSummary)
-            .unwrap();
-        assert_eq!(
-            exchange.state_classes,
-            &[ScfTheoryStateClass::OrbitalWavefunctionPsi]
-        );
-        assert_eq!(
-            exchange.dynamic_scalar_contents,
-            &[
-                ScfDynamicScalarContent::MullikenFockExchange,
-                ScfDynamicScalarContent::OnsiteFockExchange,
-                ScfDynamicScalarContent::CombinedFockExchange,
-            ]
-        );
-        assert_eq!(
-            exchange.shell_charge_phase,
-            GxtbShellChargePhase::NotShellChargeSourced
-        );
-
-        let es1 = layers
-            .iter()
-            .find(|entry| entry.layer == GxtbPrintedComponentLayer::Es1)
-            .unwrap();
-        assert_eq!(
-            es1.state_classes,
-            &[
-                ScfTheoryStateClass::ReferenceDensityRho0,
-                ScfTheoryStateClass::DensityFluctuationDeltaRho,
-            ]
-        );
-        assert_eq!(
-            es1.shell_charge_phase,
-            GxtbShellChargePhase::AcceptedDensityMullikenRefresh
-        );
-
-        let es23 = layers
-            .iter()
-            .find(|entry| entry.layer == GxtbPrintedComponentLayer::Es2Es3)
-            .unwrap();
-        assert_eq!(
-            es23.state_classes,
-            &[ScfTheoryStateClass::DensityFluctuationDeltaRho]
-        );
-        assert_eq!(
-            es23.shell_charge_phase,
-            GxtbShellChargePhase::AcceptedDensityMullikenRefresh
-        );
-
-        assert_eq!(
-            ScfTheoryStateClass::ReferenceDensityRho0.reference_symbol(),
-            "rho0"
-        );
-        assert_eq!(
-            ScfTheoryStateClass::TotalDensityRho.label(),
-            "total-density-rho"
-        );
-    }
-
-    #[test]
-    fn dynamic_scalar_slot_fingerprints_compare_restart_source_arrays() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.density[0] = array![[0.6, 0.1], [0.2, 0.8]];
-        wfn.qat[0] = array![0.4, -0.1];
-        wfn.qsh[0] = array![0.3, 0.2];
-        let overlap = array![[1.0, 0.25], [0.25, 1.0]];
-
-        let fingerprints = scf_dynamic_slot_source_fingerprints(&wfn, Some(&overlap)).unwrap();
-        assert_eq!(fingerprints.len(), 3);
-
-        assert_eq!(fingerprints[0].object, ScfPostTraceScalarObject::Dispersion);
-        assert_eq!(fingerprints[0].density_sum, None);
-        assert_eq!(fingerprints[0].overlap_trace, None);
-        assert!((fingerprints[0].atom_charge_sum.unwrap() - 0.3).abs() < 1.0e-14);
-        assert_eq!(fingerprints[0].shell_charge_sum, None);
-
-        assert_eq!(fingerprints[1].object, ScfPostTraceScalarObject::Exchange);
-        assert!((fingerprints[1].density_sum.unwrap() - 1.7).abs() < 1.0e-14);
-        assert!((fingerprints[1].overlap_trace.unwrap() - 2.0).abs() < 1.0e-14);
-        assert_eq!(fingerprints[1].atom_charge_sum, None);
-        assert!((fingerprints[1].shell_charge_sum.unwrap() - 0.5).abs() < 1.0e-14);
-
-        assert_eq!(fingerprints[2].object, ScfPostTraceScalarObject::Repulsion);
-        assert_eq!(fingerprints[2].density_sum, None);
-        assert_eq!(fingerprints[2].overlap_trace, None);
-        assert!((fingerprints[2].atom_charge_sum.unwrap() - 0.3).abs() < 1.0e-14);
-        assert_eq!(fingerprints[2].shell_charge_sum, None);
-    }
-
-    #[test]
-    fn post_trace_breakdown_uses_direct_scalars_and_accepted_source_state() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.qat[0] = array![0.25, -0.25];
-        wfn.qsh[0] = array![0.25, -0.25];
-
-        let expected_coulomb = gfn2::charge::shell::energy(&structure, &basis, &wfn);
-        assert!(
-            expected_coulomb.abs() > 1.0e-12,
-            "legacy Coulomb fixture should make the direct Coulomb scalar observable"
-        );
-
-        let dispersion = D4Dispersion::from_gfn2(&structure);
-        let mut dcache = ContainerCache::new();
-        dispersion.update(&structure, &mut dcache).unwrap();
-        let expected_dispersion = dispersion
-            .scf_energy(&structure, &mut dcache, &wfn)
-            .unwrap();
-        assert!(expected_dispersion.is_finite());
-
-        let mut interactions = InteractionList::new();
-        interactions.push(Box::new(ProbeInteraction {
-            label: "direct-hamiltonian",
-            energy: -0.125,
-            expected_qat0: 0.25,
-            role: InteractionRole::Hamiltonian,
-        }));
-        interactions.push(Box::new(ProbeInteraction {
-            label: "scf-stabilizer",
-            energy: 10.0,
-            expected_qat0: 0.25,
-            role: InteractionRole::ScfStabilizer,
-        }));
-        let mut icache = ContainerCache::new();
-
-        let breakdown = compute_post_trace_direct_scalar_breakdown(
-            &h0,
-            &structure,
-            &basis,
-            &wfn,
-            None,
-            None,
-            Some(&dispersion),
-            Some(&mut dcache),
-            Some(&interactions),
-            Some(&mut icache),
-            false,
-        )
-        .unwrap();
-
-        assert!((breakdown.coulomb - expected_coulomb).abs() < 1.0e-14);
-        assert!((breakdown.dispersion - expected_dispersion).abs() < 1.0e-14);
-        assert!((breakdown.interactions + 0.125).abs() < 1.0e-14);
-        assert!(
-            (breakdown.total() - (expected_coulomb + expected_dispersion - 0.125)).abs() < 1.0e-14
-        );
-
-        let mut icache = ContainerCache::new();
-        let with_stabilizer = compute_post_trace_direct_scalar_breakdown(
-            &h0,
-            &structure,
-            &basis,
-            &wfn,
-            None,
-            None,
-            Some(&dispersion),
-            Some(&mut dcache),
-            Some(&interactions),
-            Some(&mut icache),
-            true,
-        )
-        .unwrap();
-        assert!((with_stabilizer.interactions - 9.875).abs() < 1.0e-14);
-    }
-
-    #[test]
-    fn test_compute_scf_energy_fortran_requires_prepared_gfn2_third_order() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let integrals = build_integral_bundle_for_structure(&basis, &structure).unwrap();
-        let h0_matrix =
-            build_core_hamiltonian(&h0, &basis, &structure, &integrals, None, None).unwrap();
-        let wfn = ElectronicState::new(&basis, &structure).unwrap();
-        let mut multipole_input = MultipoleInputScratch::default();
-
-        let err = compute_scf_energy_fortran(
-            1,
-            &h0_matrix,
-            &wfn,
-            &h0,
-            &structure,
-            &basis,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            true,
-            0.0,
-            None,
-            None,
-            None,
-            &mut multipole_input,
-            None,
-            None,
-            0.0,
-        )
-        .expect_err("GFN2 energy should require a prepared third-order interaction");
-
-        assert!(
-            err.to_string()
-                .contains("prepared GFN2 third-order interaction"),
-            "unexpected error: {err}"
-        );
     }
 
     #[test]

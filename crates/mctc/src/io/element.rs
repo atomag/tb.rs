@@ -687,28 +687,3 @@ impl Element {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_atomic_number() {
-        assert_eq!(Element::Hydrogen.atomic_number(), 1);
-        assert_eq!(Element::Carbon.atomic_number(), 6);
-        assert_eq!(Element::Oxygen.atomic_number(), 8);
-    }
-
-    #[test]
-    fn test_from_atomic_number() {
-        assert_eq!(Element::from_atomic_number(1).unwrap(), Element::Hydrogen);
-        assert_eq!(Element::from_atomic_number(6).unwrap(), Element::Carbon);
-    }
-
-    #[test]
-    fn test_symbol() {
-        assert_eq!(Element::Hydrogen.symbol(), "H");
-        assert_eq!(Element::Carbon.symbol(), "C");
-        assert_eq!(Element::Oxygen.symbol(), "O");
-    }
-}

@@ -851,68 +851,50 @@ mod tests {
     }
 
     #[test]
-    fn test_solvation_state_creation() {
-        let solvent = Solvent::water();
-        let state = SolvationState::new(5, solvent);
+    fn test_combined_model_and_stack_sum_component_potentials() {
+        {
+            let structure = test_structure();
+            let charges = Array1::from_vec(vec![0.1, -0.1]);
+            let model = CombinedSolvationModel::new(
+                SolvationModelType::AlpbCds,
+                Box::new(DummyPotentialModel::new(
+                    SolvationModelType::Alpb,
+                    Some(Array1::from_vec(vec![1.0, 2.0])),
+                )),
+                Box::new(DummyPotentialModel::new(
+                    SolvationModelType::Cds,
+                    Some(Array1::from_vec(vec![0.5, -0.25])),
+                )),
+            );
 
-        assert_eq!(state.born_radii.len(), 5);
-        assert_eq!(state.surface_areas.len(), 5);
-        assert_eq!(state.cm5_charges.len(), 5);
-    }
+            let potential = model
+                .atom_potential(&structure, &charges, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(potential, Array1::from_vec(vec![1.5, 1.75]));
+        }
+        {
+            let structure = test_structure();
+            let charges = Array1::from_vec(vec![0.2, -0.2]);
+            let stack = SolvationStack::new()
+                .with_electrostatic(Box::new(DummyPotentialModel::new(
+                    SolvationModelType::Cpcm,
+                    Some(Array1::from_vec(vec![0.3, 0.4])),
+                )))
+                .with_cds(Box::new(DummyPotentialModel::new(
+                    SolvationModelType::Cds,
+                    Some(Array1::from_vec(vec![0.1, -0.2])),
+                )))
+                .with_shift(Box::new(DummyPotentialModel::new(
+                    SolvationModelType::Shift,
+                    Some(Array1::from_vec(vec![0.05, 0.05])),
+                )));
 
-    #[test]
-    fn test_solvation_model_type() {
-        assert!(SolvationModelType::Alpb.has_electrostatic());
-        assert!(!SolvationModelType::Cds.has_electrostatic());
-        assert!(SolvationModelType::AlpbCds.has_cds());
-        assert!(SolvationModelType::Shift.has_shift());
-    }
-
-    #[test]
-    fn test_combined_model_atom_potential_sums_components() {
-        let structure = test_structure();
-        let charges = Array1::from_vec(vec![0.1, -0.1]);
-        let model = CombinedSolvationModel::new(
-            SolvationModelType::AlpbCds,
-            Box::new(DummyPotentialModel::new(
-                SolvationModelType::Alpb,
-                Some(Array1::from_vec(vec![1.0, 2.0])),
-            )),
-            Box::new(DummyPotentialModel::new(
-                SolvationModelType::Cds,
-                Some(Array1::from_vec(vec![0.5, -0.25])),
-            )),
-        );
-
-        let potential = model
-            .atom_potential(&structure, &charges, None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(potential, Array1::from_vec(vec![1.5, 1.75]));
-    }
-
-    #[test]
-    fn test_solvation_stack_atom_potential_sums_active_components() {
-        let structure = test_structure();
-        let charges = Array1::from_vec(vec![0.2, -0.2]);
-        let stack = SolvationStack::new()
-            .with_electrostatic(Box::new(DummyPotentialModel::new(
-                SolvationModelType::Cpcm,
-                Some(Array1::from_vec(vec![0.3, 0.4])),
-            )))
-            .with_cds(Box::new(DummyPotentialModel::new(
-                SolvationModelType::Cds,
-                Some(Array1::from_vec(vec![0.1, -0.2])),
-            )))
-            .with_shift(Box::new(DummyPotentialModel::new(
-                SolvationModelType::Shift,
-                Some(Array1::from_vec(vec![0.05, 0.05])),
-            )));
-
-        let potential = stack
-            .atom_potential(&structure, &charges, None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(potential, Array1::from_vec(vec![0.45, 0.25]));
+            let potential = stack
+                .atom_potential(&structure, &charges, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(potential, Array1::from_vec(vec![0.45, 0.25]));
+        }
     }
 }

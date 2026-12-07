@@ -486,55 +486,34 @@ mod tests {
     use super::*;
     use ndarray::array;
 
+    fn assert_close(actual: &[Real], expected: &[Real]) {
+        assert_eq!(actual.len(), expected.len());
+        for (&a, &e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() <= 1e-12 * e.abs().max(1.0), "got {a}, expected {e}");
+        }
+    }
+
+    /// Rank-1/rank-2 updates and triangular multiply/solve on small exact cases.
     #[test]
-    fn test_ger() {
-        let mut a = array![[0.0, 0.0], [0.0, 0.0]];
+    fn level2_updates_and_triangular_operations_match_reference() {
+        let mut a = Array2::zeros((2, 2));
         ger(1.0, &array![1.0, 2.0], &array![3.0, 4.0], &mut a);
-        assert_eq!(a[[0, 0]], 3.0);
-        assert_eq!(a[[0, 1]], 4.0);
-        assert_eq!(a[[1, 0]], 6.0);
-        assert_eq!(a[[1, 1]], 8.0);
-    }
+        assert_close(a.as_slice().unwrap(), &[3.0, 4.0, 6.0, 8.0]);
 
-    #[test]
-    fn test_syr() {
-        let mut a = array![[0.0, 0.0], [0.0, 0.0]];
+        let mut a = Array2::zeros((2, 2));
         syr("u", 1.0, &array![1.0, 2.0], &mut a);
-        assert_eq!(a[[0, 0]], 1.0);
-        assert_eq!(a[[0, 1]], 2.0);
-        assert_eq!(a[[1, 0]], 0.0);
-        assert_eq!(a[[1, 1]], 4.0);
-    }
+        assert_close(a.as_slice().unwrap(), &[1.0, 2.0, 0.0, 4.0]);
 
-    #[test]
-    fn test_syr2() {
-        let mut a = array![[0.0, 0.0], [0.0, 0.0]];
+        let mut a = Array2::zeros((2, 2));
         syr2("u", 1.0, &array![1.0, 2.0], &array![3.0, 4.0], &mut a);
-        assert_eq!(a[[0, 0]], 2.0 * 1.0 * 3.0);
-        assert_eq!(a[[0, 1]], 1.0 * 1.0 * 4.0 + 1.0 * 2.0 * 3.0);
-        assert_eq!(a[[1, 0]], 0.0);
-        assert_eq!(a[[1, 1]], 2.0 * 2.0 * 4.0);
-    }
+        assert_close(a.as_slice().unwrap(), &[6.0, 10.0, 0.0, 16.0]);
 
-    #[test]
-    fn test_trmv_upper() {
+        // x = A x = [1*1 + 2*2 + 3*3, 4*2 + 5*3, 6*3]; trsv recovers x.
+        let upper = array![[1.0, 2.0, 3.0], [0.0, 4.0, 5.0], [0.0, 0.0, 6.0]];
         let mut x = array![1.0, 2.0, 3.0];
-        let a = array![[1.0, 2.0, 3.0], [0.0, 4.0, 5.0], [0.0, 0.0, 6.0]];
-        trmv(&a, &mut x, "u", "n", "n");
-        // x = A * x = [1*1 + 2*2 + 3*3, 4*2 + 5*3, 6*3] = [14, 23, 18]
-        assert_eq!(x[0], 14.0);
-        assert_eq!(x[1], 23.0);
-        assert_eq!(x[2], 18.0);
-    }
-
-    #[test]
-    fn test_trsv_upper() {
-        let mut x = array![14.0, 23.0, 18.0];
-        let a = array![[1.0, 2.0, 3.0], [0.0, 4.0, 5.0], [0.0, 0.0, 6.0]];
-        trsv(&a, &mut x, "u", "n", "n");
-        // A * x = b, should recover x = [1, 2, 3]
-        assert_eq!(x[0], 1.0);
-        assert_eq!(x[1], 2.0);
-        assert_eq!(x[2], 3.0);
+        trmv(&upper, &mut x, "u", "n", "n");
+        assert_close(x.as_slice().unwrap(), &[14.0, 23.0, 18.0]);
+        trsv(&upper, &mut x, "u", "n", "n");
+        assert_close(x.as_slice().unwrap(), &[1.0, 2.0, 3.0]);
     }
 }

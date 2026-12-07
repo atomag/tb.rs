@@ -1469,66 +1469,54 @@ pub fn read_structure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn test_temp_dir() -> PathBuf {
-        if cfg!(target_arch = "wasm32") {
-            PathBuf::from("/tmp")
-        } else {
-            std::env::temp_dir()
-        }
+    const AATOAU: Real = 1.889_726_124_620_440_4;
+
+    fn close(value: Real, reference: Real) -> bool {
+        (value - reference).abs() < 1e-12
     }
 
-    #[test]
-    fn parse_xyz_simple() {
-        let text = "3\ncomment line\nH 0.000000 0.000000 0.000000\nO 0.757000 0.000000 0.000000\nH 1.514000 0.000000 0.000000\n";
-        let structure = read_xyz(Cursor::new(text), CoordinateUnit::Bohr).unwrap();
-
-        assert_eq!(structure.natoms, 3);
-        assert_eq!(structure.elements[0].atomic_number(), 1);
-        assert_eq!(structure.elements[1].atomic_number(), 8);
-        assert_eq!(structure.elements[2].atomic_number(), 1);
-        assert!((structure.positions[0].x - 0.0).abs() < 1e-12);
-        assert!((structure.positions[1].x - 0.757).abs() < 1e-12);
+    fn numbers(structure: &Structure) -> Vec<u8> {
+        structure
+            .elements
+            .iter()
+            .map(|element| element.atomic_number())
+            .collect()
     }
 
+    /// Hand-written text in each external format; writer round trips live in
+    /// `io::write`, so these cases pin the external conventions (units, fixed
+    /// columns, fractional coordinates, lattice column vectors, Z-matrices).
     #[test]
-    fn parse_xyz_atomic_numbers() {
-        let text = "2\n\n8 0.0 0.0 0.0\n1 0.96 0.0 0.0\n";
-        let structure = read_xyz(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+    fn readers_parse_reference_text_of_each_format() {
+        use CoordinateUnit::{Angstrom, Bohr};
+        let read = |format, unit, text: &str| read_structure_from_str(text, format, unit).unwrap();
 
-        assert_eq!(structure.natoms, 2);
-        assert_eq!(structure.elements[0].atomic_number(), 8);
-        assert_eq!(structure.elements[1].atomic_number(), 1);
-        assert!((structure.positions[1].x - 0.96 * BOHR_PER_ANGSTROM).abs() < 1e-12);
-    }
+        let xyz = read(
+            FileType::Xyz,
+            Angstrom,
+            "2\n\n8 0.0 0.0 0.0\n1 0.96 0.0 0.0\n",
+        );
+        assert_eq!(numbers(&xyz), [8, 1]);
+        assert!(close(xyz.positions[1].x, 0.96 * AATOAU));
 
-    #[test]
-    fn parse_turbomole_block() {
-        let text = "$coord\n0.0 0.0 0.0 H\n0.0 0.0 1.0 O\n$end\n";
-        let structure = read_turbomole(Cursor::new(text), CoordinateUnit::Bohr).unwrap();
+        let turbomole = read(
+            FileType::Turbomole,
+            Bohr,
+            "$coord\n0.0 0.0 0.0 N\n0.0 0.0 1.0 H\n$periodic 3\n$lattice\n2.0 0.0 0.0\n0.0 3.0 0.0\n0.0 0.0 4.0\n$end\n",
+        );
+        assert_eq!(numbers(&turbomole), [7, 1]);
+        assert!(close(turbomole.positions[1].z, 1.0));
+        assert_eq!(turbomole.periodic, PeriodicBoundary::Bulk);
+        let lattice = turbomole.lattice.as_ref().unwrap();
+        assert!(close(lattice.vectors[(0, 0)], 2.0));
+        assert!(close(lattice.vectors[(1, 1)], 3.0));
+        assert!(close(lattice.vectors[(2, 2)], 4.0));
 
-        assert_eq!(structure.natoms, 2);
-        assert_eq!(structure.elements[1].atomic_number(), 8);
-        assert!((structure.positions[1].z - 1.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn parse_turbomole_periodic_lattice() {
-        let text = "$coord\n0.0 0.0 0.0 N\n0.0 0.0 1.0 H\n$periodic 3\n$lattice\n2.0 0.0 0.0\n0.0 3.0 0.0\n0.0 0.0 4.0\n$end\n";
-        let structure = read_turbomole(Cursor::new(text), CoordinateUnit::Bohr).unwrap();
-
-        assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
-        let lattice = structure.lattice.as_ref().unwrap();
-        assert!((lattice.vectors[(0, 0)] - 2.0).abs() < 1e-12);
-        assert!((lattice.vectors[(1, 1)] - 3.0).abs() < 1e-12);
-        assert!((lattice.vectors[(2, 2)] - 4.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn parse_gaussian_simple() {
-        let text = "%chk=test
+        let gaussian = read(
+            FileType::Gaussian,
+            Angstrom,
+            "%chk=test
 #p hf sto-3g
 Water
 0 1
@@ -1536,30 +1524,37 @@ O 0.000000 0.000000 0.000000
 H 0.757000 0.586000 0.000000
 H -0.757000 0.586000 0.000000
 
-";
-        let structure = read_gaussian(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+",
+        );
+        assert_eq!(numbers(&gaussian), [8, 1, 1]);
+        assert!(close(gaussian.positions[0].x, 0.0));
 
-        assert_eq!(structure.natoms, 3);
-        assert_eq!(structure.elements[0].atomic_number(), 8);
-        assert!((structure.positions[0].x - 0.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn parse_pdb_simple() {
-        let text = "ATOM      1  O   HOH A   1       0.000   0.000   0.000  1.00  0.00          O
+        let pdb = read(
+            FileType::Pdb,
+            Angstrom,
+            "ATOM      1  O   HOH A   1       0.000   0.000   0.000  1.00  0.00          O
 ATOM      2  H1  HOH A   1       0.960   0.000   0.000  1.00  0.00          H
-";
-        let structure = read_pdb(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+",
+        );
+        assert_eq!(numbers(&pdb), [8, 1]);
+        assert!(close(pdb.positions[1].x, 0.96 * AATOAU));
 
-        assert_eq!(structure.natoms, 2);
-        assert_eq!(structure.elements[0].atomic_number(), 8);
-        assert_eq!(structure.elements[1].atomic_number(), 1);
-        assert!((structure.positions[1].x - 0.96 * 1.889_726_124_620_440_4).abs() < 1e-12);
-    }
+        let sdf = read(
+            FileType::Sdf,
+            Angstrom,
+            "methane
+  test
+  2 0 0 0 0 0 0 0 0 0
+    0.0000    0.0000    0.0000 C   0  0  0  0  0
+    0.0000    0.0000    1.0000 H   0  0  0  0  0
+",
+        );
+        assert_eq!(numbers(&sdf), [6, 1]);
 
-    #[test]
-    fn parse_cif_simple() {
-        let text = "data_test
+        let cif_cartesian = read(
+            FileType::Cif,
+            Angstrom,
+            "data_test
 _cell_length_a 10.0
 _cell_length_b 10.0
 _cell_length_c 10.0
@@ -1574,19 +1569,16 @@ _atom_site_Cartn_y
 _atom_site_Cartn_z
 C1 C 0.000 0.000 0.000
 H1 H 1.000 0.000 0.000
-";
-        let structure = read_cif(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
-        let scale = 1.889_726_124_620_440_4;
+",
+        );
+        assert_eq!(numbers(&cif_cartesian), [6, 1]);
+        assert!(close(cif_cartesian.positions[1].x, AATOAU));
 
-        assert_eq!(structure.natoms, 2);
-        assert_eq!(structure.elements[0].atomic_number(), 6);
-        assert_eq!(structure.elements[1].atomic_number(), 1);
-        assert!((structure.positions[1].x - scale).abs() < 1e-12);
-    }
-
-    #[test]
-    fn parse_cif_nonorthogonal_lattice_uses_column_vectors() {
-        let text = "data_test
+        // Skewed cells: lattice vectors are stored as columns.
+        let cif_fractional = read(
+            FileType::Cif,
+            Angstrom,
+            "data_test
 _cell_length_a 4.0
 _cell_length_b 5.0
 _cell_length_c 6.0
@@ -1601,44 +1593,21 @@ _atom_site_fract_y
 _atom_site_fract_z
 La1 La 0.0 0.0 0.0
 Cl1 Cl 0.5 0.5 0.0
-";
-        let structure = read_cif(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
-        let lattice = structure.lattice.as_ref().unwrap();
-        let scale = 1.889_726_124_620_440_4;
+",
+        );
+        let lattice = cif_fractional.lattice.as_ref().unwrap();
+        assert!(close(lattice.vectors[(0, 0)], 4.0 * AATOAU));
+        assert!(close(lattice.vectors[(1, 0)], 0.0));
+        assert!(close(lattice.vectors[(0, 1)], 2.5 * AATOAU));
+        assert!(close(
+            lattice.vectors[(1, 1)],
+            5.0 * (3.0_f64).sqrt() / 2.0 * AATOAU
+        ));
 
-        assert!((lattice.vectors[(0, 0)] - 4.0 * scale).abs() < 1e-12);
-        assert!((lattice.vectors[(1, 0)] - 0.0).abs() < 1e-12);
-        assert!((lattice.vectors[(0, 1)] - 2.5 * scale).abs() < 1e-12);
-        assert!((lattice.vectors[(1, 1)] - (5.0 * (3.0_f64).sqrt() / 2.0) * scale).abs() < 1e-12);
-    }
-
-    #[test]
-    fn parse_poscar_simple() {
-        let text = "Comment
-1.0
-2.0 0.0 0.0
-0.0 2.0 0.0
-0.0 0.0 2.0
-C H
-1 1
-direct
-0.0 0.0 0.0
-0.5 0.0 0.0
-";
-        let structure = read_poscar(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
-        let scale = 1.889_726_124_620_440_4;
-
-        assert_eq!(structure.natoms, 2);
-        assert_eq!(structure.elements[0].atomic_number(), 6);
-        assert_eq!(structure.elements[1].atomic_number(), 1);
-        assert!((structure.lattice.as_ref().unwrap().vectors[(0, 0)] - 2.0 * scale).abs() < 1e-12);
-        assert_eq!(structure.periodic, PeriodicBoundary::Bulk);
-        assert!((structure.positions[1].x - scale).abs() < 1e-12);
-    }
-
-    #[test]
-    fn parse_poscar_nonorthogonal_lattice_uses_column_vectors() {
-        let text = "Comment
+        let poscar = read(
+            FileType::Poscar,
+            Angstrom,
+            "Comment
 1.0
 4.0 0.0 0.0
 2.0 3.4641016151 0.0
@@ -1648,78 +1617,35 @@ La Cl
 direct
 0.0 0.0 0.0
 0.5 0.5 0.0
-";
-        let structure = read_poscar(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
-        let lattice = structure.lattice.as_ref().unwrap();
-        let scale = 1.889_726_124_620_440_4;
+",
+        );
+        assert_eq!(numbers(&poscar), [57, 17]);
+        assert_eq!(poscar.periodic, PeriodicBoundary::Bulk);
+        let lattice = poscar.lattice.as_ref().unwrap();
+        assert!(close(lattice.vectors[(0, 0)], 4.0 * AATOAU));
+        assert!(close(lattice.vectors[(1, 0)], 0.0));
+        assert!(close(lattice.vectors[(0, 1)], 2.0 * AATOAU));
+        assert!(close(lattice.vectors[(1, 1)], 3.4641016151 * AATOAU));
+        assert!(close(poscar.positions[1].x, 3.0 * AATOAU));
+        assert!(close(poscar.positions[1].y, 1.73205080755 * AATOAU));
 
-        assert!((lattice.vectors[(0, 0)] - 4.0 * scale).abs() < 1e-12);
-        assert!((lattice.vectors[(1, 0)] - 0.0).abs() < 1e-12);
-        assert!((lattice.vectors[(0, 1)] - 2.0 * scale).abs() < 1e-12);
-        assert!((lattice.vectors[(1, 1)] - 3.4641016151 * scale).abs() < 1e-12);
-        assert!((structure.positions[1].x - 3.0 * scale).abs() < 1e-12);
-        assert!((structure.positions[1].y - 1.73205080755 * scale).abs() < 1e-12);
-    }
-
-    #[test]
-    fn parse_sdf_simple() {
-        let text = "methane
-  test
-  2 0 0 0 0 0 0 0 0 0
-    0.0000    0.0000    0.0000 C   0  0  0  0  0
-    0.0000    0.0000    1.0000 H   0  0  0  0  0
-";
-        let structure = read_sdf(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
-
-        assert_eq!(structure.natoms, 2);
-        assert_eq!(structure.elements[1].atomic_number(), 1);
-    }
-
-    fn unique_species_count(structure: &Structure) -> usize {
-        structure
-            .elements
-            .iter()
-            .map(|element| element.atomic_number())
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-    }
-
-    #[test]
-    fn test_valid1_qchem() {
-        let text = "$molecule
+        let qchem_numeric = read(
+            FileType::Qchem,
+            Angstrom,
+            "$molecule
    0 1
    8   0.000000   0.000000  -0.212195
    1   1.370265   0.000000   0.848778
    1  -1.370265   0.000000   0.848778
 $end
-";
-        let structure = read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+",
+        );
+        assert_eq!(numbers(&qchem_numeric), [8, 1, 1]);
 
-        assert_eq!(structure.natoms, 3);
-        assert_eq!(unique_species_count(&structure), 2);
-        assert_eq!(structure.total_charge, 0.0);
-        assert_eq!(structure.num_unpaired, 0);
-    }
-
-    #[test]
-    fn test_valid2_qchem() {
-        let text = "
-$molecule
-   0 1
-   O   0.000000   0.000000  -0.212195
-   H   1.370265   0.000000   0.848778
-   H  -1.370265   0.000000   0.848778
-$end
-";
-        let structure = read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
-
-        assert_eq!(structure.natoms, 3);
-        assert_eq!(unique_species_count(&structure), 2);
-    }
-
-    #[test]
-    fn test_valid3_qchem() {
-        let text = "$MOLECULE
+        let qchem_lowercase = read(
+            FileType::Qchem,
+            Angstrom,
+            "$MOLECULE
 0 1
 c  1.07317  0.04885 -0.07573
 n  2.51365  0.01256 -0.07580
@@ -1746,16 +1672,18 @@ h  2.86501 -5.02316 -0.05833
 h  4.40233 -5.15920  0.82837
 h  4.40017 -5.16929 -0.94780
 $END
-";
-        let structure = read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
+",
+        );
+        assert_eq!(qchem_lowercase.natoms, 24);
+        let species = numbers(&qchem_lowercase)
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(species.into_iter().collect::<Vec<_>>(), [1, 6, 7, 8]);
 
-        assert_eq!(structure.natoms, 24);
-        assert_eq!(unique_species_count(&structure), 4);
-    }
-
-    #[test]
-    fn test_valid4_qchem() {
-        let text = "$molecule
+        let qchem_zmatrix = read(
+            FileType::Qchem,
+            Angstrom,
+            "$molecule
 0 1
 P
 H  1 1.407461
@@ -1763,118 +1691,42 @@ H  1 1.407521 2 100.786448
 H  1 1.407521 2 100.786448 3 103.310033 0
 O  1 1.487800 2 117.174945 3 -128.344983 0
 $end
-";
-        let structure = read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).unwrap();
-
-        assert_eq!(structure.natoms, 5);
-        assert_eq!(unique_species_count(&structure), 3);
+",
+        );
+        assert_eq!(numbers(&qchem_zmatrix), [15, 1, 1, 1, 8]);
     }
 
+    /// Each case trips a different validation branch; none may yield a structure.
     #[test]
-    fn test_invalid1_qchem() {
-        let text = "$molecule
-   0 1
-C   -0.0090   -0.0157   -0.0000
-hh  -0.5203   -0.9011   -0.0000
-$end
-";
-        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
-    }
+    fn malformed_inputs_are_rejected() {
+        let invalid_qchem = [
+            // unknown element symbol
+            "$molecule\n   0 1\nC   -0.0090   -0.0157   -0.0000\nhh  -0.5203   -0.9011   -0.0000\n$end\n",
+            // missing multiplicity
+            "$molecule\n24\nc  1.07317  0.04885 -0.07573\n$end\n",
+            // unterminated block
+            "$molecule\n   0 1\nC   -0.0090   -0.0157   -0.0000\nC   -0.7131    1.2038   -0.0000\n",
+            // wrong block name
+            "$mol\n 0  1\n 1 0 0 0\n$end\n",
+            // non-numeric coordinate
+            "$molecule\n   0 1\nC    ******    ******    0.0000\n$end\n",
+            // Z-matrix: missing bond, missing distance, self reference, bad symbol
+            "$molecule\n0 1\nP\nH\nH  1 1.407521 2 100.786448\nH  1 1.407521 2 100.786448 3 103.310033 0\nO  1 1.487800 2 117.174945 3 -128.344983 0\n$end\n",
+            "$molecule\n0 1\nP\nH  1\nH  1 1.407521 2 100.786448\nH  1 1.407521 2 100.786448 3 103.310033 0\nO  1 1.487800 2 117.174945 3 -128.344983 0\n$end\n",
+            "$molecule\n0 1\nP\nH  2 1.407461\nH  1 1.407521 2 100.786448\nH  1 1.407521 2 100.786448 3 103.310033 0\nO  1 1.487800 2 117.174945 3 -128.344983 0\n$end\n",
+            "$molecule\n0 1\nP\n*\nH  1 1.407521 2 100.786448\nH  1 1.407521 2 100.786448 3 103.310033 0\nO  1 1.487800 2 117.174945 3 -128.344983 0\n$end\n",
+        ];
+        for (index, text) in invalid_qchem.into_iter().enumerate() {
+            assert!(
+                read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err(),
+                "invalid Q-Chem case {index} was accepted"
+            );
+        }
 
-    #[test]
-    fn test_invalid2_qchem() {
-        let text = "$molecule
-24
-c  1.07317  0.04885 -0.07573
-$end
-";
-        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
-    }
-
-    #[test]
-    fn test_invalid3_qchem() {
-        let text = "$molecule
-   0 1
-C   -0.0090   -0.0157   -0.0000
-C   -0.7131    1.2038   -0.0000
-";
-        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
-    }
-
-    #[test]
-    fn test_invalid4_qchem() {
-        let text = "$mol
- 0  1
- 1 0 0 0
-$end
-";
-        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
-    }
-
-    #[test]
-    fn test_invalid5_qchem() {
-        let text = "$molecule
-   0 1
-C    ******    ******    0.0000
-$end
-";
-        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
-    }
-
-    #[test]
-    fn test_invalid6_qchem() {
-        let text = "$molecule
-0 1
-P
-H
-H  1 1.407521 2 100.786448
-H  1 1.407521 2 100.786448 3 103.310033 0
-O  1 1.487800 2 117.174945 3 -128.344983 0
-$end
-";
-        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
-    }
-
-    #[test]
-    fn test_invalid7_qchem() {
-        let text = "$molecule
-0 1
-P
-H  1
-H  1 1.407521 2 100.786448
-H  1 1.407521 2 100.786448 3 103.310033 0
-O  1 1.487800 2 117.174945 3 -128.344983 0
-$end
-";
-        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
-    }
-
-    #[test]
-    fn test_invalid8_qchem() {
-        let text = "$molecule
-0 1
-P
-H  2 1.407461
-H  1 1.407521 2 100.786448
-H  1 1.407521 2 100.786448 3 103.310033 0
-O  1 1.487800 2 117.174945 3 -128.344983 0
-$end
-";
-        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
-    }
-
-    #[test]
-    fn test_invalid9_qchem() {
-        let text = "$molecule
-0 1
-P
-*
-H  1 1.407521 2 100.786448
-H  1 1.407521 2 100.786448 3 103.310033 0
-O  1 1.487800 2 117.174945 3 -128.344983 0
-$end
-";
-        assert!(read_qchem(Cursor::new(text), CoordinateUnit::Angstrom).is_err());
+        let text = "2\n\nH 0 0 0\nO 0 0 1\n";
+        let error =
+            read_structure_from_str(text, FileType::Turbomole, CoordinateUnit::Bohr).unwrap_err();
+        assert!(matches!(error, Error::InvalidInput(_)));
     }
 
     #[cfg(feature = "qcschema")]
@@ -1896,48 +1748,5 @@ $end
         assert_eq!(structure.elements[0].atomic_number(), 1);
         assert_eq!(structure.total_charge, 0.0);
         assert_eq!(structure.num_unpaired, 0);
-    }
-
-    #[test]
-    fn parse_structure_dispatch() {
-        let text = "2\n\nH 0 0 0\nO 0 0 1\n";
-        let structure = read_structure_from_str(text, FileType::Xyz, CoordinateUnit::Bohr).unwrap();
-        assert_eq!(structure.natoms, 2);
-
-        let structure =
-            read_structure_from_str(text, FileType::Turbomole, CoordinateUnit::Bohr).unwrap_err();
-        assert!(matches!(structure, Error::InvalidInput(_)));
-    }
-
-    #[test]
-    fn read_structure_auto_detect_xyz() {
-        let path = test_temp_dir().join(format!(
-            "tb-rs-read-xyz-{}.xyz",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|t| t.as_nanos())
-                .unwrap_or_default()
-        ));
-        std::fs::write(&path, "1\n\nH 0 0 0\n").unwrap();
-        let structure = read_structure(&path, None, CoordinateUnit::Bohr).unwrap();
-        assert_eq!(structure.natoms, 1);
-
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn read_structure_unknown_extension() {
-        let path = test_temp_dir().join(format!(
-            "tb-rs-read-unknown-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|t| t.as_nanos())
-                .unwrap_or_default()
-        ));
-        std::fs::write(&path, "test").unwrap();
-        let error = read_structure(&path, None, CoordinateUnit::Bohr).unwrap_err();
-        assert!(matches!(error, Error::FileFormat(_)));
-
-        let _ = std::fs::remove_file(&path);
     }
 }

@@ -136,7 +136,7 @@ mod stationary_derivative_tests {
     use super::*;
     use ndarray::array;
     #[test]
-    fn stationary_weighted_density_matches_fractional_mo_formula_and_shift() {
+    fn stationary_weighted_density_matches_mo_formula_and_rejects_nonstationary_inputs() {
         let l = array![[1.2,0.0],[0.2,0.9]];
         let s = l.dot(&l.t());
         let inv_transpose = array![[1.0/1.2,-0.2/(1.2*0.9)],[0.0,1.0/0.9]];
@@ -153,9 +153,7 @@ mod stationary_derivative_tests {
             let shifted=stationary_energy_weighted_density(&s,&[p.clone()],&[&f+&s*0.3]).unwrap().remove(0);
             assert!((shifted-got-p*0.3).iter().all(|x|x.abs()<1e-13));
         }
-    }
-    #[test]
-    fn stationary_weighted_density_rejects_invalid_and_nonstationary_inputs() {
+        // A nonstationary (F, P) pair or invalid inputs must be rejected.
         let s=Array2::eye(2);
         let p=array![[1.0,0.0],[0.0,0.0]];
         assert!(stationary_energy_weighted_density(&s,&[p.clone()],&[array![[0.0,0.1],[0.1,1.0]]]).is_err());

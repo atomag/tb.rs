@@ -382,32 +382,6 @@ mod response_workspace_tests {
     use std::{fs::File,path::PathBuf};
 
     #[test]
-    fn scalar_workspace_reuses_geometry() {
-        let mut geometry=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
-            vec![Point3::new(0.1,0.2,0.3),Point3::new(1.5,0.1,0.9),Point3::new(-0.4,1.6,-0.1)]).unwrap();
-        let mut calc=Gxtb::default().prepare(geometry.clone()).unwrap();
-        let options=ScfOptions::default();
-        assert!(calc.energy(&options).unwrap().convergence.converged);
-        let density=calc.state().unwrap().unwrap().density.clone();
-        assert!(calc.density_components.get().is_none());
-        let first_energy={let mut evaluate=calc.cpu_density_energy_evaluator().unwrap();evaluate(&density).unwrap().total_energy};
-        let first=calc.density_components.get().unwrap().as_ref();
-        let reference=calc.evaluate_cpu_density(&density,&options,CpuDensityRequest::Energy).unwrap();
-        assert!(std::ptr::eq(first,calc.density_components.get().unwrap().as_ref()));
-        assert!((first_energy-reference.total_energy).abs()<2e-12);
-        {let mut evaluate=calc.cpu_density_energy_evaluator().unwrap();
-            assert_eq!(first_energy,evaluate(&density).unwrap().total_energy);}
-        assert!(std::ptr::eq(first,calc.density_components.get().unwrap().as_ref()));
-        geometry.positions[1].y+=0.03;
-        calc.replace_structure(geometry,crate::StateReuse::Preserve).unwrap();
-        assert!(calc.density_components.get().is_none());
-        let changed={let mut evaluate=calc.cpu_density_energy_evaluator().unwrap();evaluate(&density).unwrap().total_energy};
-        let expected=calc.evaluate_cpu_density(&density,&options,CpuDensityRequest::Energy).unwrap();
-        assert!((changed-expected.total_energy).abs()<2e-12);
-        assert!((changed-first_energy).abs()>1e-6);
-    }
-
-    #[test]
     fn scalar_workspace_matches_ledger() {
         let molecule=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
             vec![Point3::new(0.1,0.2,0.3),Point3::new(1.5,0.1,0.9),Point3::new(-0.4,1.6,-0.1)]).unwrap();

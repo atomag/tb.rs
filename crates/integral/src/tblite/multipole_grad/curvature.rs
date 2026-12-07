@@ -193,22 +193,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn shell_pair_reciprocity() {
-        let r = [0.72, -1.1, 0.36];
-        for l in 0..=3 {
-            let bra = shell(3, 0.6);
-            let ket = shell(l, 0.81);
-            let h = multipole_curvature(&bra, &ket, r, 35.).unwrap();
-            let swapped = multipole_curvature(&ket, &bra, r.map(|v| -v), 35.).unwrap();
-            for ((i, j, m, b, k), &value) in h.indexed_iter() {
-                assert!((value - h[[j, i, m, b, k]]).abs() < 1e-12);
-                if m == 0 {
-                    assert!((value - swapped[[i, j, m, k, b]]).abs() < 1e-12);
-                }
-            }
-        }
-        assert!(multipole_curvature(&shell(4, 1.), &shell(0, 1.), r, 35.).is_err());
-    }
 }

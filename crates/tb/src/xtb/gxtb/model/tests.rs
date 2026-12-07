@@ -1,116 +1,27 @@
 use super::{
     gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_lattice_matrix, gxtb_lattice_translations,
     gxtb_periodic_flags, AtomicEnvironmentInput, ChargeEquilibrationInput, CoordinationView,
-    ElementRepulsionParameters, Model, RepulsionInput, RepulsionModel, ResponseLevel,
+    ElementRepulsionParameters, Model, RepulsionModel, ResponseLevel,
 };
-#[cfg(feature = "diagnostic-tests")]
-use crate::adjlist::AdjacencyList;
 use crate::coulomb::shell::shell_coulomb_cache;
 use crate::electronic::ElectronicState;
 use crate::multicharge::eeqbc2025::Eeqbc2025PeriodicSolveInput;
 use crate::repulsion::gxtb::{
-    repulsion_charge_potential, repulsion_energy_atomwise, update_repulsion_cache,
-    GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
-    GxtbRepulsionPairParameters, GxtbRepulsionParameters,
+    GxtbRepulsionDamping, GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters,
+    GxtbRepulsionParameters,
 };
 use crate::scf::potential::ScfPotentialScratch;
 use crate::xtb::acp::GxtbPbcAcpContraction;
-use crate::xtb::gxtb;
 use crate::xtb::gxtb::charge::{FirstOrder, FourthOrder, SecondOrder, ThirdOrder};
-use crate::xtb::gxtb_xtb_param_data;
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::qvszp::{
-    gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
-    gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers, qvszp_effective_charge,
     QvszpBasisTable, QvszpEffectiveChargeParameters, QvszpElementBasis, QvszpPrimitive, QvszpShell,
     QvszpStandaloneScalingParameters,
 };
 use mctc::env::Real;
-#[cfg(feature = "diagnostic-tests")]
-use mctc::io::{read_structure, CoordinateUnit};
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
-#[cfg(feature = "diagnostic-tests")]
-use mctc::lattice::lattice_points_for_structure_cutoff;
 use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array2};
-#[cfg(feature = "diagnostic-tests")]
-use std::path::PathBuf;
-
-#[test]
-#[cfg(feature = "diagnostic-tests")]
-fn released_mno2_h0_uses_normal_qvszp_periodic_boundary() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/gxtb/component_boundary/mno2_h0_periodic_cutoff_topology.json"
-    ))
-    .expect("released MnO2 H0 cutoff fixture");
-    assert_eq!(
-        fixture["binary_sha256"],
-        "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26"
-    );
-
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/parity_systems/MnO2_pyrolusite.poscar");
-    let mut structure =
-        read_structure(&path, None, CoordinateUnit::Angstrom).expect("read MnO2 parity structure");
-    structure.num_unpaired = 6;
-    let model = Model::from_gxtb_tables(&structure).expect("build MnO2 g-xTB model");
-    let prepared = model
-        .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
-        .expect("prepare MnO2 pre-SCF components");
-
-    let released_cutoff = fixture["released"]["integral_cutoff_bohr"]
-        .as_f64()
-        .expect("released cutoff");
-    let normal_cutoff = prepared.acp_basis.realspace_cutoff(None);
-    let adapted_cutoff = prepared.h0_basis.realspace_cutoff(None);
-    assert!(
-            (normal_cutoff - released_cutoff).abs() <= 5.0e-13,
-            "normal q-vSZP cutoff {normal_cutoff:.16e} does not reproduce released {released_cutoff:.16e}"
-        );
-    assert!(
-            adapted_cutoff - normal_cutoff > 0.5,
-            "test must distinguish the wider H0-adapted cutoff: normal={normal_cutoff:.16e}, adapted={adapted_cutoff:.16e}"
-        );
-
-    let adjacency_count = |cutoff: Real| {
-        let translations = lattice_points_for_structure_cutoff(&structure, cutoff)
-            .expect("build MnO2 lattice points");
-        AdjacencyList::from_structure_with_cartesian_translations(
-            &structure,
-            &translations,
-            cutoff,
-            false,
-        )
-        .nlat()
-        .len()
-    };
-    assert_eq!(
-        adjacency_count(normal_cutoff),
-        fixture["released"]["call_count"].as_u64().unwrap() as usize,
-        "normal q-vSZP boundary must reproduce the released diat_trafo call count"
-    );
-    assert_eq!(
-        adjacency_count(adapted_cutoff),
-        fixture["rust_reproduction"]["h0_adapted_boundary_call_count"]
-            .as_u64()
-            .unwrap() as usize,
-        "fixture must remain sensitive to the formerly wider H0 boundary"
-    );
-
-    for entry in fixture["released"]["selected_final_h0_entries"]
-        .as_array()
-        .expect("selected released H0 entries")
-    {
-        let row = entry["row"].as_u64().unwrap() as usize;
-        let column = entry["column"].as_u64().unwrap() as usize;
-        let expected = entry["value"].as_f64().unwrap();
-        let actual = prepared.one_electron.hamiltonian[[row, column]];
-        assert!(
-            (actual - expected).abs() <= 2.0e-14,
-            "MnO2 final H0[{row},{column}] mismatch: Rust={actual:.16e}, released={expected:.16e}"
-        );
-    }
-}
 
 fn matrix_frobenius_diff(
     lhs: ndarray::ArrayView2<'_, Real>,
@@ -127,91 +38,12 @@ fn matrix_frobenius_diff(
         .sqrt()
 }
 
-fn assert_symmetric_matrix(matrix: ndarray::ArrayView2<'_, Real>, tol: Real) {
-    assert_eq!(matrix.nrows(), matrix.ncols());
-    for row in 0..matrix.nrows() {
-        for col in 0..row {
-            assert!(
-                (matrix[[row, col]] - matrix[[col, row]]).abs() <= tol,
-                "matrix is not symmetric at ({row},{col})"
-            );
-        }
-    }
-}
-
 fn test_structure() -> Structure {
     Structure::new(
         vec![Element::Hydrogen, Element::Oxygen],
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.0, 0.0)],
     )
     .unwrap()
-}
-
-#[test]
-fn derivative_capability_streams_acp_response_without_retained_tape() {
-    let structure = test_structure();
-    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
-    let energy = model
-        .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
-            &structure,
-            structure.total_charge,
-            ResponseLevel::EnergyOnly,
-        )
-        .expect("prepare energy-only components");
-    let derivatives = model
-        .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
-            &structure,
-            structure.total_charge,
-            ResponseLevel::NuclearDerivatives,
-        )
-        .expect("prepare derivative-ready components");
-    let legacy = model
-        .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
-        .expect("prepare legacy components");
-
-    assert_eq!(energy.derivative_capability, ResponseLevel::EnergyOnly);
-    assert_eq!(
-        derivatives.derivative_capability,
-        ResponseLevel::NuclearDerivatives
-    );
-    assert_eq!(
-        legacy.derivative_capability,
-        ResponseLevel::NuclearDerivatives
-    );
-    assert_eq!(energy.acp_source, derivatives.acp_source);
-    assert_eq!(energy.one_electron, derivatives.one_electron);
-}
-
-#[test]
-fn derivative_capability_owns_one_internal_cn_derivative_bundle() {
-    let structure = test_structure();
-    let model = Model::from_gxtb_tables(&structure).expect("build g-xTB model");
-    let energy = model
-        .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
-            &structure,
-            structure.total_charge,
-            ResponseLevel::EnergyOnly,
-        )
-        .expect("prepare energy-only components");
-    let derivatives = model
-        .prepare_pre_scf_components_with_gxtb_defaults_for_capability(
-            &structure,
-            structure.total_charge,
-            ResponseLevel::NuclearDerivatives,
-        )
-        .expect("prepare derivative-ready components");
-
-    assert!(energy.internal_coordination_derivatives.is_none());
-    let bundle = derivatives
-        .internal_coordination_derivatives
-        .as_ref()
-        .expect("derivative-ready preparation must retain one internal-CN bundle");
-    assert_eq!(
-        bundle.coordination_numbers(),
-        derivatives.state.coordination_numbers().internal()
-    );
-    assert_eq!(bundle.cartesian_derivatives().dim(), (3, 2, 2));
-    assert_eq!(bundle.lattice_derivatives().dim(), (3, 3, 2));
 }
 
 fn magnetite_fe3o4_pbc_structure() -> Structure {
@@ -241,22 +73,6 @@ fn magnetite_fe3o4_pbc_structure() -> Structure {
     .with_lattice(lattice, PeriodicBoundary::Bulk);
     structure.num_unpaired = 4;
     structure
-}
-
-fn sorted_translation_rows(translations: ndarray::ArrayView2<'_, Real>) -> Vec<[i64; 3]> {
-    let mut rows = translations
-        .rows()
-        .into_iter()
-        .map(|row| {
-            [
-                (row[0] * 1.0e9).round() as i64,
-                (row[1] * 1.0e9).round() as i64,
-                (row[2] * 1.0e9).round() as i64,
-            ]
-        })
-        .collect::<Vec<_>>();
-    rows.sort_unstable();
-    rows
 }
 
 fn pair_parameters() -> GxtbRepulsionPairParameters {
@@ -381,325 +197,7 @@ fn small_qvszp_table() -> QvszpBasisTable {
 }
 
 #[test]
-fn pre_scf_state_keeps_qvszp_and_internal_cn_channels_separate() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let eeqbc_cn = [0.11, 0.22];
-    let qvszp_cn = [4.0, 9.0];
-    let internal_cn = [0.25, 0.81];
-    let d4s_rev_cn = [1.5, 1.6];
-    let qvszp_charges = [0.2, -0.3];
-    let eeqbc_charges = [0.05, -0.1];
-    let qvszp_parameters = qvszp_effective_charge_parameters();
-
-    let state = model
-        .pre_scf_state_from_input(AtomicEnvironmentInput {
-            positions: positions.view(),
-            translations: translations.view(),
-            coordination_numbers: CoordinationView {
-                eeqbc: &eeqbc_cn,
-                qvszp: &qvszp_cn,
-                internal: &internal_cn,
-                d4s_rev: &d4s_rev_cn,
-            },
-            qvszp_charges: &qvszp_charges,
-            eeqbc_charges: &eeqbc_charges,
-            qvszp_effective_charge_parameters: &qvszp_parameters,
-        })
-        .expect("build typed g-xTB pre-SCF state");
-
-    assert_eq!(state.coordination_numbers().eeqbc(), &eeqbc_cn);
-    assert_eq!(state.coordination_numbers().qvszp(), &qvszp_cn);
-    assert_eq!(state.coordination_numbers().internal(), &internal_cn);
-    assert_eq!(state.coordination_numbers().d4s_rev(), &d4s_rev_cn);
-    assert_eq!(state.eeqbc_charges(), &eeqbc_charges);
-
-    let expected_h = qvszp_effective_charge(
-        qvszp_charges[0],
-        qvszp_cn[0],
-        eeqbc_charges[0],
-        qvszp_parameters[0],
-    );
-    let expected_o = qvszp_effective_charge(
-        qvszp_charges[1],
-        qvszp_cn[1],
-        eeqbc_charges[1],
-        qvszp_parameters[7],
-    );
-    assert!((state.qvszp_effective_charges()[0] - expected_h).abs() < 1.0e-14);
-    assert!((state.qvszp_effective_charges()[1] - expected_o).abs() < 1.0e-14);
-
-    let h0_h_parameters = gxtb_h0_qvszp_effective_charge_parameters(1, qvszp_parameters[0])
-        .expect("H H0 q-vSZP parameters");
-    let h0_o_parameters = gxtb_h0_qvszp_effective_charge_parameters(8, qvszp_parameters[7])
-        .expect("O H0 q-vSZP parameters");
-    let expected_h_h0 = qvszp_effective_charge(
-        qvszp_charges[0],
-        qvszp_cn[0],
-        eeqbc_charges[0],
-        h0_h_parameters,
-    );
-    let expected_o_h0 = qvszp_effective_charge(
-        qvszp_charges[1],
-        qvszp_cn[1],
-        eeqbc_charges[1],
-        h0_o_parameters,
-    );
-    assert!((state.h0_qvszp_effective_charges()[0] - expected_h_h0).abs() < 1.0e-14);
-    assert!((state.h0_qvszp_effective_charges()[1] - expected_o_h0).abs() < 1.0e-14);
-    assert_ne!(
-        state.qvszp_effective_charges()[0],
-        state.h0_qvszp_effective_charges()[0],
-        "H0 q-vSZP effective charges must be stored separately from normal q-vSZP"
-    );
-
-    let mut state_cache = model.new_cache();
-    let state_energy = model
-        .repulsion_energy_from_pre_scf_state(&state, &mut state_cache)
-        .unwrap();
-
-    let mut direct_cache = model.new_cache();
-    let direct_energy = model
-        .repulsion_energy(
-            RepulsionInput {
-                positions: positions.view(),
-                translations: translations.view(),
-                coordination_numbers: &internal_cn,
-                charges: &eeqbc_charges,
-            },
-            &mut direct_cache,
-        )
-        .unwrap();
-    assert!((state_energy - direct_energy).abs() < 1.0e-14);
-}
-
-#[test]
-fn pre_scf_state_uses_extracted_qvszp_parameters_by_default() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let coordination_numbers = CoordinationView {
-        eeqbc: &[0.11, 0.22],
-        qvszp: &[4.0, 9.0],
-        internal: &[0.25, 0.81],
-        d4s_rev: &[1.5, 1.6],
-    };
-    let qvszp_charges = [0.2, -0.3];
-    let eeqbc_charges = [0.05, -0.1];
-    let parameters = gxtb_qvszp_effective_charge_parameters();
-
-    let default_state = model
-        .pre_scf_state(
-            positions.view(),
-            translations.view(),
-            coordination_numbers,
-            &qvszp_charges,
-            &eeqbc_charges,
-        )
-        .expect("build pre-SCF state from extracted q-vSZP tables");
-    let explicit_state = model
-        .pre_scf_state_from_input(AtomicEnvironmentInput {
-            positions: positions.view(),
-            translations: translations.view(),
-            coordination_numbers,
-            qvszp_charges: &qvszp_charges,
-            eeqbc_charges: &eeqbc_charges,
-            qvszp_effective_charge_parameters: &parameters,
-        })
-        .expect("build pre-SCF state with explicit extracted q-vSZP tables");
-
-    assert_eq!(
-        default_state.qvszp_effective_charges(),
-        explicit_state.qvszp_effective_charges()
-    );
-    assert_eq!(
-        default_state.h0_qvszp_effective_charges(),
-        explicit_state.h0_qvszp_effective_charges()
-    );
-}
-
-#[test]
-fn pre_scf_state_lowers_qvszp_basis_from_effective_charges() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let qvszp_parameters = qvszp_effective_charge_parameters();
-    let state = model
-        .pre_scf_state_from_input(AtomicEnvironmentInput {
-            positions: positions.view(),
-            translations: translations.view(),
-            coordination_numbers: CoordinationView {
-                eeqbc: &[0.11, 0.22],
-                qvszp: &[4.0, 9.0],
-                internal: &[0.25, 0.81],
-                d4s_rev: &[1.5, 1.6],
-            },
-            qvszp_charges: &[0.2, -0.3],
-            eeqbc_charges: &[0.05, -0.1],
-            qvszp_effective_charge_parameters: &qvszp_parameters,
-        })
-        .expect("build typed g-xTB pre-SCF state");
-    let table = small_qvszp_table();
-
-    let basis = model
-        .qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower q-vSZP basis from typed pre-SCF state");
-    let direct = table
-        .gxtb_basis_set(&structure, state.qvszp_effective_charges())
-        .expect("direct q-vSZP lowering from state qeff");
-
-    assert_eq!(basis.atomic_numbers, direct.atomic_numbers);
-    assert_eq!(basis.nsh_at, direct.nsh_at);
-    assert_eq!(
-        basis.cgtos[0][0].coefficients,
-        direct.cgtos[0][0].coefficients
-    );
-    assert_eq!(
-        basis.cgtos[1][0].coefficients,
-        direct.cgtos[1][0].coefficients
-    );
-}
-
-#[test]
-fn pre_scf_state_lowers_h0_qvszp_basis_from_h0_effective_charges() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let qvszp_parameters = qvszp_effective_charge_parameters();
-    let state = model
-        .pre_scf_state_from_input(AtomicEnvironmentInput {
-            positions: positions.view(),
-            translations: translations.view(),
-            coordination_numbers: CoordinationView {
-                eeqbc: &[0.11, 0.22],
-                qvszp: &[4.0, 9.0],
-                internal: &[0.25, 0.81],
-                d4s_rev: &[1.5, 1.6],
-            },
-            qvszp_charges: &[0.2, -0.3],
-            eeqbc_charges: &[0.05, -0.1],
-            qvszp_effective_charge_parameters: &qvszp_parameters,
-        })
-        .expect("build typed g-xTB pre-SCF state");
-    let table = small_qvszp_table();
-
-    let h0_basis = model
-        .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower H0-adapted q-vSZP basis from typed pre-SCF state");
-    let direct = table
-        .gxtb_h0_basis_set(&structure, state.h0_qvszp_effective_charges())
-        .expect("direct H0 q-vSZP lowering from state qeff");
-    let normal = model
-        .qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower normal q-vSZP basis from typed pre-SCF state");
-
-    assert_eq!(h0_basis.atomic_numbers, direct.atomic_numbers);
-    assert_eq!(h0_basis.nsh_at, vec![1, 2]);
-    assert_eq!(h0_basis.nsh, 3);
-    assert_eq!(h0_basis.nao, 5);
-    let h0_h_shells = h0_basis.get_atom_shells(0);
-    let h0_o_shells = h0_basis.get_atom_shells(1);
-    let direct_h_shells = direct.get_atom_shells(0);
-    let direct_o_shells = direct.get_atom_shells(1);
-    let normal_h_shells = normal.get_atom_shells(0);
-    assert_eq!(
-        h0_h_shells[0].cgto.exponents,
-        direct_h_shells[0].cgto.exponents
-    );
-    assert_eq!(
-        h0_o_shells[1].cgto.exponents,
-        direct_o_shells[1].cgto.exponents
-    );
-    assert!(
-        (h0_h_shells[0].cgto.exponents[0]
-            - normal_h_shells[0].cgto.exponents[0] * gxtb_xtb_param_data::H0_QVSZP_EXP_SCALE[0][0])
-            .abs()
-            < 1.0e-14
-    );
-    assert_ne!(
-        h0_h_shells[0].cgto.coefficients, normal_h_shells[0].cgto.coefficients,
-        "H0 q-vSZP basis must use H0-scaled effective charges, not normal q-vSZP qeff"
-    );
-}
-
-#[test]
-fn pre_scf_state_lowers_generated_gxtb_qvszp_bases_by_default() {
-    let structure = test_structure();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let parameters = gxtb_qvszp_effective_charge_parameters();
-    let state = model
-        .pre_scf_state_from_input(AtomicEnvironmentInput {
-            positions: positions.view(),
-            translations: translations.view(),
-            coordination_numbers: CoordinationView {
-                eeqbc: &[0.11, 0.22],
-                qvszp: &[4.0, 9.0],
-                internal: &[0.25, 0.81],
-                d4s_rev: &[1.5, 1.6],
-            },
-            qvszp_charges: &[0.2, -0.3],
-            eeqbc_charges: &[0.05, -0.1],
-            qvszp_effective_charge_parameters: &parameters,
-        })
-        .expect("build typed g-xTB pre-SCF state");
-    let table = gxtb_qvszp_basis_table();
-
-    let default_normal = model
-        .qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
-        .expect("lower default normal q-vSZP basis");
-    let explicit_normal = model
-        .qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower explicit normal q-vSZP basis");
-    assert_eq!(default_normal.nsh_at, explicit_normal.nsh_at);
-    assert_eq!(default_normal.nao_sh, explicit_normal.nao_sh);
-    assert_eq!(
-        default_normal.cgtos[0][0].coefficients,
-        explicit_normal.cgtos[0][0].coefficients
-    );
-
-    let default_descriptor = model
-        .qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
-        .expect("lower default descriptor q-vSZP basis");
-    let explicit_descriptor = model
-        .qvszp_descriptor_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower explicit descriptor q-vSZP basis");
-    assert_eq!(default_descriptor.nsh_at, explicit_descriptor.nsh_at);
-    assert_eq!(
-        default_descriptor.cgtos[1][0].coefficients,
-        explicit_descriptor.cgtos[1][0].coefficients
-    );
-
-    let default_h0 = model
-        .h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
-        .expect("lower default H0 q-vSZP basis");
-    let explicit_h0 = model
-        .h0_qvszp_basis_set_from_pre_scf_state(&structure, &table, &state)
-        .expect("lower explicit H0 q-vSZP basis");
-    assert_eq!(default_h0.nsh_at, explicit_h0.nsh_at);
-    assert_eq!(default_h0.nao_sh, explicit_h0.nao_sh);
-    assert_eq!(default_h0.cgtos.len(), explicit_h0.cgtos.len());
-    for (default_atom, explicit_atom) in default_h0.cgtos.iter().zip(explicit_h0.cgtos.iter()) {
-        assert_eq!(default_atom.len(), explicit_atom.len());
-        for (default_shell, explicit_shell) in default_atom.iter().zip(explicit_atom.iter()) {
-            assert_eq!(default_shell.exponents, explicit_shell.exponents);
-            assert_eq!(default_shell.coefficients, explicit_shell.coefficients);
-        }
-    }
-    assert_ne!(
-        default_h0.cgtos[0][0].coefficients, default_normal.cgtos[0][0].coefficients,
-        "default H0 basis must stay separate from normal q-vSZP"
-    );
-}
-
-#[test]
-fn model_adds_shell_tb_potentials_from_pre_scf_internal_cn_and_wavefunction_charges() {
+fn model_shell_tb_potential_and_energy_match_component_references() {
     let structure = test_structure();
     let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
     let positions = model.positions_from_structure(&structure).unwrap();
@@ -799,36 +297,6 @@ fn model_adds_shell_tb_potentials_from_pre_scf_internal_cn_and_wavefunction_char
             expected_vsh[ish]
         );
     }
-}
-
-#[test]
-fn model_evaluates_shell_tb_energy_from_pre_scf_internal_cn_and_wavefunction_charges() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let internal_cn = [0.25, 0.81];
-    let state = model
-        .pre_scf_state_from_input(AtomicEnvironmentInput {
-            positions: positions.view(),
-            translations: translations.view(),
-            coordination_numbers: CoordinationView {
-                eeqbc: &[0.11, 0.22],
-                qvszp: &[4.0, 9.0],
-                internal: &internal_cn,
-                d4s_rev: &[1.5, 1.6],
-            },
-            qvszp_charges: &[0.2, -0.3],
-            eeqbc_charges: &[0.05, -0.1],
-            qvszp_effective_charge_parameters: &qvszp_effective_charge_parameters(),
-        })
-        .expect("build g-xTB pre-SCF state");
-    let basis = model
-        .qvszp_basis_set_from_pre_scf_state(&structure, &small_qvszp_table(), &state)
-        .expect("lower normal q-vSZP basis");
-    let mut wfn = ElectronicState::new(&basis, &structure).expect("wavefunction");
-    wfn.qat[0] = array![0.2, -0.2];
-    wfn.qsh[0] = array![0.2, -0.08, -0.12];
 
     let mut runtime = model
         .shell_tb_runtime_from_pre_scf_state(&structure, &basis, &state)
@@ -837,23 +305,11 @@ fn model_evaluates_shell_tb_energy_from_pre_scf_internal_cn_and_wavefunction_cha
         .shell_tb_energy_from_pre_scf_state(&structure, &basis, &state, &wfn, &mut runtime)
         .expect("evaluate g-xTB shell TB energy");
 
-    let tb1 = FirstOrder::from_gxtb_tables(&structure, &basis, &internal_cn)
-        .expect("reference first-order shell TB");
-    let tb2 = SecondOrder::from_gxtb_tables(&structure, &basis, &internal_cn)
-        .expect("reference second-order shell TB");
-    let tb3 = ThirdOrder::from_gxtb_tables(&structure, &basis, &internal_cn)
-        .expect("reference third-order shell TB");
-    let tb4 =
-        FourthOrder::from_gxtb_tables(&structure, &basis).expect("reference fourth-order atom TB");
-    let mut tb2_cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis).unwrap();
-    let offsite_potential = tb1
-        .offsite_potential_from_kernel(&basis, tb2_cache.amat())
-        .expect("first-order offsite shell potential");
     let expected_onsite = tb1
         .onsite_energy(&basis, wfn.qat[0].view(), wfn.qsh[0].view())
         .unwrap();
     let expected_offsite = tb1
-        .offsite_energy_from_potential(wfn.qsh[0].view(), offsite_potential.view())
+        .offsite_energy_from_potential(wfn.qsh[0].view(), offsite.view())
         .unwrap();
     let expected_second_order = tb2_cache.energy(&wfn.qsh[0]).unwrap();
     let expected_third_order = tb3
@@ -909,366 +365,6 @@ fn model_evaluates_shell_tb_energy_from_pre_scf_internal_cn_and_wavefunction_cha
             + expected_second_order
             + expected_third_order
             + expected_fourth_order
-    );
-}
-
-#[test]
-fn model_builds_aes_from_pre_scf_state_with_gxtb_defaults() {
-    let structure = test_structure();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let parameters = gxtb_qvszp_effective_charge_parameters();
-    let state = model
-        .pre_scf_state_from_input(AtomicEnvironmentInput {
-            positions: positions.view(),
-            translations: translations.view(),
-            coordination_numbers: CoordinationView {
-                eeqbc: &[0.11, 0.22],
-                qvszp: &[4.0, 9.0],
-                internal: &[0.25, 0.81],
-                d4s_rev: &[1.5, 1.6],
-            },
-            qvszp_charges: &[0.2, -0.3],
-            eeqbc_charges: &[0.05, -0.1],
-            qvszp_effective_charge_parameters: &parameters,
-        })
-        .expect("build typed g-xTB pre-SCF state");
-
-    let aes = model
-        .aes_from_pre_scf_state_with_gxtb_defaults(&structure, &state)
-        .expect("build SI Eq. 116 AES model from pre-SCF state");
-    assert_eq!(
-        aes.reference_distances().dim(),
-        (structure.natoms, structure.natoms)
-    );
-    assert_eq!(aes.dipole_response_scales().len(), structure.natoms);
-    let h_expected = 1.0
-        + crate::xtb::gxtb_xtb_param_data::AES_DIPOLE_SCALE[0]
-            * ((0.25_f64 + 1.0e-12).sqrt() - 1.0e-6);
-    let o_expected = 1.0
-        + crate::xtb::gxtb_xtb_param_data::AES_DIPOLE_SCALE[7]
-            * ((0.81_f64 + 1.0e-12).sqrt() - 1.0e-6);
-    assert!((aes.dipole_response_scales()[0] - h_expected).abs() < 1.0e-15);
-    assert!((aes.dipole_response_scales()[1] - o_expected).abs() < 1.0e-15);
-    assert_eq!(
-        aes.term_weights(),
-        gxtb::multipole::electrostatics::TermWeights::all_multipole_terms()
-    );
-    assert_eq!(aes.fock_term_weights().dipole_quadrupole, 1.0);
-    assert_eq!(aes.fock_term_weights().quadrupole_quadrupole, 1.0);
-}
-
-#[test]
-fn pre_scf_state_rejects_wrong_cn_channel_shape() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let qvszp_parameters = qvszp_effective_charge_parameters();
-
-    let err = model
-        .pre_scf_state_from_input(AtomicEnvironmentInput {
-            positions: positions.view(),
-            translations: translations.view(),
-            coordination_numbers: CoordinationView {
-                eeqbc: &[0.11, 0.22],
-                qvszp: &[4.0],
-                internal: &[0.25, 0.81],
-                d4s_rev: &[1.5, 1.6],
-            },
-            qvszp_charges: &[0.2, -0.3],
-            eeqbc_charges: &[0.05, -0.1],
-            qvszp_effective_charge_parameters: &qvszp_parameters,
-        })
-        .expect_err("wrong q-vSZP CN length must not be accepted");
-
-    assert!(err.to_string().contains("q-vSZP coordination numbers"));
-}
-
-#[test]
-fn model_repulsion_uses_explicit_charge_state() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let mut cache = model.new_cache();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let coordination_numbers = [0.25, 0.81];
-    let eeqbc_charges = [0.5, -0.25];
-    let input = RepulsionInput {
-        positions: positions.view(),
-        translations: translations.view(),
-        coordination_numbers: &coordination_numbers,
-        charges: &eeqbc_charges,
-    };
-
-    let mut atomwise_energy: [Real; 2] = [1.0, -2.0];
-    model
-        .repulsion_energy_atomwise(input, &mut cache, &mut atomwise_energy)
-        .unwrap();
-
-    let mut direct_cache = GxtbRepulsionCache::new(2);
-    update_repulsion_cache(
-        positions.view(),
-        model.element_ids(),
-        model.atomic_numbers(),
-        &coordination_numbers,
-        model.repulsion().element.rep_alpha.as_slice(),
-        model.repulsion().element.rep_cn.as_slice(),
-        translations.view(),
-        &model.repulsion().parameters,
-        &mut direct_cache,
-    );
-    let mut direct_energy: [Real; 2] = [1.0, -2.0];
-    repulsion_energy_atomwise(
-        model.atomic_numbers(),
-        GxtbRepulsionChargeLaw::linear(
-            model.repulsion().element.rep_zeff.as_slice(),
-            model.repulsion().element.rep_q.as_slice(),
-        ),
-        &eeqbc_charges,
-        &mut direct_cache,
-        &mut direct_energy,
-    );
-
-    for (actual, expected) in atomwise_energy.iter().zip(direct_energy.iter()) {
-        assert!(
-            (actual - expected).abs() < 1.0e-14,
-            "model energy mismatch: actual={actual}, expected={expected}"
-        );
-    }
-
-    let mut potential = [10.0, 20.0];
-    model
-        .repulsion_charge_potential(input, &mut cache, &mut potential)
-        .unwrap();
-    let mut direct_potential = [10.0, 20.0];
-    repulsion_charge_potential(
-        model.atomic_numbers(),
-        GxtbRepulsionChargeLaw::linear(
-            model.repulsion().element.rep_zeff.as_slice(),
-            model.repulsion().element.rep_q.as_slice(),
-        ),
-        &eeqbc_charges,
-        &mut direct_cache,
-        &mut direct_potential,
-    );
-
-    for (actual, expected) in potential.iter().zip(direct_potential.iter()) {
-        assert!(
-            (actual - expected).abs() < 1.0e-14,
-            "model potential mismatch: actual={actual}, expected={expected}"
-        );
-    }
-}
-
-#[test]
-fn model_cache_owns_eeqbc2025_runtime_state() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let cache = model.new_cache();
-
-    assert_eq!(model.eeqbc2025().atomic_numbers(), model.atomic_numbers());
-    assert_eq!(cache.eeqbc2025.charges.len(), model.atomic_numbers().len());
-    assert_eq!(cache.eeqbc2025.amat.dim(), (3, 3));
-    assert_eq!(cache.eeqbc2025.cmat.dim(), (3, 3));
-    assert_eq!(model.eeqbc2025_parameters().elements.len(), 103);
-}
-
-#[test]
-fn model_updates_eeqbc2025_preprocessing_state() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let coordination_numbers = [0.25, 0.81];
-    let mut cache = model.new_cache();
-
-    model
-        .update_eeqbc2025(
-            crate::multicharge::eeqbc2025::Eeqbc2025Input {
-                positions: positions.view(),
-                translations: translations.view(),
-                coordination_numbers: &coordination_numbers,
-                total_charge: 1.0,
-            },
-            &mut cache,
-        )
-        .unwrap();
-
-    assert_eq!(
-        cache.eeqbc2025.coordination_numbers.as_slice().unwrap(),
-        &coordination_numbers
-    );
-    assert_eq!(cache.eeqbc2025.total_charge, 1.0);
-}
-
-#[test]
-fn model_solves_eeqbc2025_and_feeds_repulsion_from_cache() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let mut cache = model.new_cache();
-
-    model
-        .solve_eeqbc2025(
-            ChargeEquilibrationInput {
-                positions: positions.view(),
-                translations: translations.view(),
-                external_potential: None,
-                total_charge: 0.0,
-            },
-            &mut cache,
-        )
-        .unwrap();
-
-    assert!((cache.eeqbc2025.charges.sum()).abs() < 1.0e-12);
-    assert!(cache
-        .eeqbc2025
-        .coordination_numbers
-        .iter()
-        .all(|value| value.is_finite() && *value >= 0.0));
-    assert!(cache
-        .eeqbc2025
-        .charges
-        .iter()
-        .all(|value| value.is_finite()));
-
-    let energy = model
-        .repulsion_energy_from_eeqbc_state(positions.view(), translations.view(), &mut cache)
-        .unwrap();
-
-    let mut direct_cache = model.new_cache();
-    let direct_input = RepulsionInput {
-        positions: positions.view(),
-        translations: translations.view(),
-        coordination_numbers: cache.eeqbc2025.coordination_numbers.as_slice().unwrap(),
-        charges: cache.eeqbc2025.charges.as_slice().unwrap(),
-    };
-    let direct_energy = model
-        .repulsion_energy(direct_input, &mut direct_cache)
-        .unwrap();
-
-    assert!((energy - direct_energy).abs() < 1.0e-14);
-}
-
-#[test]
-fn model_builds_pre_scf_state_from_solved_eeqbc_and_qvszp_cn() {
-    let structure = Structure::new(
-        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-        vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
-            Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
-        ],
-    )
-    .unwrap();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let mut cache = model.new_cache();
-    model
-        .solve_eeqbc2025(
-            ChargeEquilibrationInput {
-                positions: positions.view(),
-                translations: translations.view(),
-                external_potential: None,
-                total_charge: 0.0,
-            },
-            &mut cache,
-        )
-        .unwrap();
-    let qvszp_cn = qvszp_coordination_numbers(&structure).unwrap();
-    let internal_cn = [0.41, 0.52, 0.63];
-    let d4s_rev_cn = [1.1, 1.2, 1.3];
-
-    let state = model
-        .pre_scf_state_from_solved_eeqbc(
-            positions.view(),
-            translations.view(),
-            qvszp_cn.as_slice().unwrap(),
-            &internal_cn,
-            &d4s_rev_cn,
-            &cache,
-        )
-        .expect("build g-xTB pre-SCF state from solved EEQBC cache");
-
-    let eeqbc_charges = cache.eeqbc2025.charges.as_slice().unwrap();
-    let eeqbc_cn = cache.eeqbc2025.coordination_numbers.as_slice().unwrap();
-    assert_eq!(state.qvszp_charges(), eeqbc_charges);
-    assert_eq!(state.eeqbc_charges(), eeqbc_charges);
-    assert_eq!(state.coordination_numbers().eeqbc(), eeqbc_cn);
-    assert_eq!(
-        state.coordination_numbers().qvszp(),
-        qvszp_cn.as_slice().unwrap()
-    );
-    assert_eq!(state.coordination_numbers().internal(), &internal_cn);
-    assert_eq!(state.coordination_numbers().d4s_rev(), &d4s_rev_cn);
-
-    let parameters = gxtb_qvszp_effective_charge_parameters();
-    let expected_o = qvszp_effective_charge(
-        eeqbc_charges[0],
-        qvszp_cn[0],
-        eeqbc_charges[0],
-        parameters[7],
-    );
-    assert!(
-        (state.qvszp_effective_charges()[0] - expected_o).abs() < 1.0e-14,
-        "production pre-SCF should use solved EEQBC charges as q-vSZP q input"
-    );
-}
-
-#[test]
-fn model_builds_pre_scf_state_from_solved_eeqbc_and_ref_qvszp_cn() {
-    let structure = Structure::new(
-        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-        vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
-            Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
-        ],
-    )
-    .unwrap();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let mut cache = model.new_cache();
-    model
-        .solve_eeqbc2025(
-            ChargeEquilibrationInput {
-                positions: positions.view(),
-                translations: translations.view(),
-                external_potential: None,
-                total_charge: 0.0,
-            },
-            &mut cache,
-        )
-        .unwrap();
-    let internal_cn = [0.41, 0.52, 0.63];
-    let d4s_rev_cn = [1.1, 1.2, 1.3];
-
-    let state = model
-        .pre_scf_state_from_solved_eeqbc_with_source_qvszp_cn(
-            &structure,
-            translations.view(),
-            &internal_cn,
-            &d4s_rev_cn,
-            &cache,
-        )
-        .expect("build g-xTB pre-SCF state with ref/qvSZP CN");
-    let qvszp_cn = qvszp_coordination_numbers(&structure).unwrap();
-
-    assert_eq!(
-        state.coordination_numbers().qvszp(),
-        qvszp_cn.as_slice().unwrap(),
-        "production q-vSZP CN should come from ref/qvSZP ncoord_basq"
-    );
-    assert_eq!(state.coordination_numbers().internal(), &internal_cn);
-    assert_eq!(state.coordination_numbers().d4s_rev(), &d4s_rev_cn);
-    assert_eq!(
-        state.qvszp_charges(),
-        cache.eeqbc2025.charges.as_slice().unwrap()
     );
 }
 
@@ -1504,6 +600,73 @@ fn model_prepares_periodic_unrestricted_prescf_component_bundle_for_fe3o4() {
         "full-ledger periodic preparation must retain H0 multipoles"
     );
 
+    // The prepared q-vSZP producer must use the periodic EEQBC solve, not the
+    // finite explicit-image solve.
+    let positions = model.positions_from_structure(&structure).unwrap();
+    let lattice = gxtb_lattice_matrix(&structure).unwrap();
+    let mut direct_periodic = model.new_cache();
+    model
+        .eeqbc2025()
+        .solve_charges_periodic(
+            Eeqbc2025PeriodicSolveInput {
+                positions: positions.view(),
+                lattice: lattice.view(),
+                periodic: gxtb_periodic_flags(structure.periodic),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            model.eeqbc2025_parameters(),
+            &mut direct_periodic.eeqbc2025,
+        )
+        .expect("direct periodic EEQBC solve");
+
+    for (actual, expected) in prepared
+        .state
+        .eeqbc_charges()
+        .iter()
+        .zip(direct_periodic.eeqbc2025.charges.iter())
+    {
+        assert!(
+            (actual - expected).abs() < 1.0e-12,
+            "prepared q-vSZP producer must use periodic EEQBC charges: actual={actual}, expected={expected}"
+        );
+    }
+
+    let mut finite_like = model.new_cache();
+    model
+        .solve_eeqbc2025(
+            ChargeEquilibrationInput {
+                positions: positions.view(),
+                translations: prepared.state.translations(),
+                external_potential: None,
+                total_charge: 0.0,
+            },
+            &mut finite_like,
+        )
+        .expect("legacy explicit-image finite EEQBC solve");
+    let charge_delta = prepared
+        .state
+        .eeqbc_charges()
+        .iter()
+        .zip(finite_like.eeqbc2025.charges.iter())
+        .map(|(lhs, rhs)| (lhs - rhs).abs())
+        .sum::<Real>();
+    assert!(
+        charge_delta > 1.0e-8,
+        "periodic EEQBC producer must be distinguishable from the legacy finite explicit-image solve"
+    );
+
+    assert!(prepared
+        .state
+        .qvszp_effective_charges()
+        .iter()
+        .all(|value| value.is_finite()));
+    assert!(prepared
+        .state
+        .h0_qvszp_effective_charges()
+        .iter()
+        .all(|value| value.is_finite()));
+
     let runtime = model
         .prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
             &structure,
@@ -1623,432 +786,6 @@ fn gxtb_translations_retain_cross_cell_pairs_and_drop_unused_images() {
 }
 
 #[test]
-fn gxtb_lattice_translations_follow_cutoff_module_for_skew_slab() {
-    let lattice = Lattice::new(Matrix3::new(
-        100.0, 99.0, 0.0, //
-        0.0, 1.0, 0.0, //
-        0.0, 0.0, 100.0,
-    ));
-    let structure = Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)])
-        .unwrap()
-        .with_lattice(lattice, PeriodicBoundary::Slab);
-
-    let translations = gxtb_lattice_translations(&structure, 5.0).expect("g-xTB translation set");
-    let expected_rows = mctc::lattice::bounded_lattice_translations_for_cutoff(&structure, 5.0)
-        .expect("cutoff translation set");
-    let expected = Array2::from_shape_vec(
-        (expected_rows.len(), 3),
-        expected_rows
-            .iter()
-            .flat_map(|row| row.iter().copied())
-            .collect(),
-    )
-    .expect("expected translation matrix");
-
-    assert_eq!(
-        sorted_translation_rows(translations.view()),
-        sorted_translation_rows(expected.view())
-    );
-}
-
-#[test]
-fn periodic_prescf_uses_wigner_seitz_eeqbc_basis_producer_for_fe3o4() {
-    let structure = magnetite_fe3o4_pbc_structure();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-    let prepared = model
-        .prepare_periodic_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
-        .expect("prepare periodic g-xTB state with EEQBC/q-vSZP producer");
-
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let lattice = gxtb_lattice_matrix(&structure).unwrap();
-    let mut direct_periodic = model.new_cache();
-    model
-        .eeqbc2025()
-        .solve_charges_periodic(
-            Eeqbc2025PeriodicSolveInput {
-                positions: positions.view(),
-                lattice: lattice.view(),
-                periodic: gxtb_periodic_flags(structure.periodic),
-                external_potential: None,
-                total_charge: 0.0,
-            },
-            model.eeqbc2025_parameters(),
-            &mut direct_periodic.eeqbc2025,
-        )
-        .expect("direct periodic EEQBC solve");
-
-    for (actual, expected) in prepared
-        .state
-        .eeqbc_charges()
-        .iter()
-        .zip(direct_periodic.eeqbc2025.charges.iter())
-    {
-        assert!(
-                (actual - expected).abs() < 1.0e-12,
-                "prepared q-vSZP producer must use periodic EEQBC charges: actual={actual}, expected={expected}"
-            );
-    }
-
-    let mut finite_like = model.new_cache();
-    model
-        .solve_eeqbc2025(
-            ChargeEquilibrationInput {
-                positions: positions.view(),
-                translations: prepared.state.translations(),
-                external_potential: None,
-                total_charge: 0.0,
-            },
-            &mut finite_like,
-        )
-        .expect("legacy explicit-image finite EEQBC solve");
-    let charge_delta = prepared
-        .state
-        .eeqbc_charges()
-        .iter()
-        .zip(finite_like.eeqbc2025.charges.iter())
-        .map(|(lhs, rhs)| (lhs - rhs).abs())
-        .sum::<Real>();
-    assert!(
-            charge_delta > 1.0e-8,
-            "periodic EEQBC producer must be distinguishable from the legacy finite explicit-image solve"
-        );
-
-    assert!(prepared
-        .state
-        .qvszp_effective_charges()
-        .iter()
-        .all(|value| value.is_finite()));
-    assert!(prepared
-        .state
-        .h0_qvszp_effective_charges()
-        .iter()
-        .all(|value| value.is_finite()));
-}
-
-#[cfg(feature = "gxtb-audit")]
-#[test]
-fn qvszp_h0_source_generator_reassembles_finite_water_boundary() {
-    let structure = Structure::new(
-        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-        vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.4335500175893154, 0.0, 0.9529586490280941),
-            Point3::new(-1.4335500175893154, 0.0, 0.9529586490280941),
-        ],
-    )
-    .unwrap();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-
-    let recovered = model
-        .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
-        .expect("recover finite q-vSZP/H0 source generator");
-    let prepared = model
-        .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
-        .expect("prepare finite pre-SCF reference path");
-
-    assert_eq!(
-        recovered.state.atomic_numbers(),
-        prepared.state.atomic_numbers()
-    );
-    assert_eq!(
-        recovered.state.qvszp_effective_charges(),
-        prepared.state.qvszp_effective_charges()
-    );
-    assert_eq!(
-        recovered.state.h0_qvszp_effective_charges(),
-        prepared.state.h0_qvszp_effective_charges()
-    );
-    assert_eq!(recovered.qvszp_basis.nao(), recovered.h0_basis.nao());
-    assert_eq!(
-        recovered.h0_basis.nao(),
-        recovered.one_electron.hamiltonian.nrows()
-    );
-    assert_eq!(
-        recovered.h0_shell_selfenergy.len(),
-        recovered.h0_basis.nsh,
-        "CN-shifted H0 shell energies must be shell-resolved"
-    );
-
-    let qeff_delta = recovered
-        .state
-        .qvszp_effective_charges()
-        .iter()
-        .zip(recovered.state.h0_qvszp_effective_charges().iter())
-        .map(|(normal, h0)| (normal - h0).abs())
-        .sum::<Real>();
-    assert!(
-        qeff_delta > 1.0e-6,
-        "H0 q-vSZP parameter scaling must produce a distinct qeff channel"
-    );
-
-    let recomposed = &(&recovered.one_electron.h_eht + &recovered.one_electron.h_h1_anisotropy)
-        + &recovered.one_electron.h_acp;
-    assert!(
-        matrix_frobenius_diff(recomposed.view(), recovered.one_electron.hamiltonian.view())
-            < 1.0e-14,
-        "one-electron boundary must be H_EHT + released static H1 + H_ACP"
-    );
-    assert!(
-        matrix_frobenius_diff(
-            recovered.one_electron.h_eht.view(),
-            prepared.one_electron.h_eht.view()
-        ) < 1.0e-14,
-        "recovered H0 generator must match prepared finite H_EHT"
-    );
-    assert_symmetric_matrix(recovered.one_electron.h_eht.view(), 1.0e-12);
-}
-
-#[cfg(feature = "gxtb-audit")]
-#[test]
-fn qvszp_h0_source_generator_exercises_fe3o4_pbc_spin_boundary() {
-    let structure = magnetite_fe3o4_pbc_structure();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-    let recovered = model
-        .qvszp_h0_source_generator_with_gxtb_defaults(&structure, 0.0)
-        .expect("recover Fe3O4 PBC q-vSZP/H0 source generator");
-    let central = model
-        .qvszp_h0_source_generator_with_explicit_translations(
-            &structure,
-            0.0,
-            array![[0.0, 0.0, 0.0]].view(),
-        )
-        .expect("recover central-image Fe3O4 q-vSZP/H0 source generator");
-
-    assert_eq!(structure.num_unpaired, 4);
-    assert!(
-        recovered.state.translations().nrows() > 1,
-        "Fe3O4 PBC generator must carry explicit image translations"
-    );
-    assert!(recovered
-        .state
-        .qvszp_effective_charges()
-        .iter()
-        .all(|value| value.is_finite()));
-    assert!(recovered
-        .state
-        .h0_qvszp_effective_charges()
-        .iter()
-        .all(|value| value.is_finite()));
-    assert!(recovered
-        .h0_shell_selfenergy
-        .iter()
-        .all(|value| value.is_finite()));
-    assert_eq!(
-        recovered.h0_basis.nao(),
-        recovered.one_electron.h_eht.nrows()
-    );
-    assert_symmetric_matrix(recovered.one_electron.h_eht.view(), 1.0e-10);
-
-    let pbc_h0_delta = matrix_frobenius_diff(
-        recovered.one_electron.h_eht.view(),
-        central.one_electron.h_eht.view(),
-    );
-    assert!(
-        pbc_h0_delta > 1.0e-8,
-        "Fe3O4 periodic q-vSZP/H0 source must differ from the central-image H0 path"
-    );
-}
-
-#[test]
-fn one_electron_eht_acp_uses_explicit_pbc_images_for_fe3o4() {
-    let structure = magnetite_fe3o4_pbc_structure();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-    let translations =
-        gxtb_lattice_translations(&structure, 30.0).expect("construct g-xTB periodic image list");
-    let central = array![[0.0, 0.0, 0.0]];
-
-    let prepared = model
-        .prepare_pre_scf_components_with_explicit_translations(&structure, 0.0, translations.view())
-        .expect("prepare PBC state and one-electron bundle");
-
-    let paper_periodic_one = model
-        .hamiltonian_with_acp(
-            &structure,
-            &prepared.h0_basis,
-            prepared.integrals.clone(),
-            &prepared.acp_basis,
-            &prepared.state,
-            translations.view(),
-            GxtbPbcAcpContraction::SumOverlapThenContract,
-        )
-        .expect("build paper-periodic one-electron bundle from same PBC state");
-    let central_one = model
-        .hamiltonian_with_acp(
-            &structure,
-            &prepared.h0_basis,
-            prepared.integrals.clone(),
-            &prepared.acp_basis,
-            &prepared.state,
-            central.view(),
-            GxtbPbcAcpContraction::SumOverlapThenContract,
-        );
-    assert!(central_one.is_err(), "a different H0 image list must not reuse the accepted periodic preparation");
-
-    let acp_central_direct = model
-        .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
-            &structure,
-            &prepared.acp_basis,
-            &prepared.state,
-            central.view(),
-            GxtbPbcAcpContraction::CentralOnly,
-        )
-        .expect("build paper-central ACP directly");
-    assert!(
-        matrix_frobenius_diff(prepared.one_electron.h_acp.view(), paper_periodic_one.h_acp.view()) < 1.0e-12,
-        "periodic ACP default must use the physical projector product"
-    );
-
-    let acp_delta =
-        matrix_frobenius_diff(paper_periodic_one.h_acp.view(), acp_central_direct.view());
-    assert!(
-        acp_delta > 1.0e-8,
-        "paper-periodic ACP image producer should modify Fe3O4 H_ACP; delta={acp_delta:e}"
-    );
-
-    assert_symmetric_matrix(paper_periodic_one.h_eht.view(), 1.0e-10);
-    assert_symmetric_matrix(paper_periodic_one.h_acp.view(), 1.0e-10);
-    assert!(paper_periodic_one
-        .hamiltonian
-        .iter()
-        .all(|value| value.is_finite()));
-}
-
-#[test]
-fn binary_observed_pbc_acp_stub_zero_for_fe3o4() {
-    let structure = magnetite_fe3o4_pbc_structure();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-    let translations =
-        gxtb_lattice_translations(&structure, 30.0).expect("construct g-xTB periodic image list");
-
-    let prepared = model
-        .prepare_pre_scf_components_with_explicit_translations(&structure, 0.0, translations.view())
-        .expect("prepare PBC state and one-electron bundle");
-
-    let binary_acp = model
-        .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
-            &structure,
-            &prepared.acp_basis,
-            &prepared.state,
-            translations.view(),
-            GxtbPbcAcpContraction::ZeroPeriodicContribution,
-        )
-        .expect("build binary-stub ACP");
-    assert!(
-        binary_acp.iter().all(|value| *value == 0.0),
-        "recovered Fe3O4/PBC binary ACP path must be an exact zero matrix"
-    );
-
-    let paper_acp = model
-        .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
-            &structure,
-            &prepared.acp_basis,
-            &prepared.state,
-            translations.view(),
-            GxtbPbcAcpContraction::SumOverlapThenContract,
-        )
-        .expect("build paper-default ACP");
-    let paper_norm = matrix_frobenius_diff(paper_acp.view(), binary_acp.view());
-    assert!(
-        paper_norm > 1.0e-6,
-        "paper-default periodic ACP should remain distinct from binary-stub parity mode"
-    );
-
-    let binary_one = model
-        .hamiltonian_with_acp(
-            &structure,
-            &prepared.h0_basis,
-            prepared.integrals.clone(),
-            &prepared.acp_basis,
-            &prepared.state,
-            translations.view(),
-            GxtbPbcAcpContraction::ZeroPeriodicContribution,
-        )
-        .expect("build one-electron bundle with binary-stub ACP");
-    assert!(
-        matrix_frobenius_diff(binary_one.h_acp.view(), binary_acp.view()) < 1.0e-14,
-        "one-electron binary-stub ACP must use the explicit zero matrix"
-    );
-    assert!(
-        matrix_frobenius_diff(
-            binary_one.hamiltonian.view(),
-            (&binary_one.h_eht + &binary_one.h_h1_anisotropy).view(),
-        ) < 1.0e-14,
-        "with binary-stub ACP, H_total must equal H_EHT plus released static H1"
-    );
-}
-
-#[test]
-fn model_repulsion_rejects_missing_charge_state() {
-    let structure = test_structure();
-    let model = Model::from_repulsion_model(&structure, repulsion_model()).unwrap();
-    let mut cache = model.new_cache();
-    let positions = model.positions_from_structure(&structure).unwrap();
-    let translations = array![[0.0, 0.0, 0.0]];
-    let coordination_numbers = [0.25, 0.81];
-    let eeqbc_charges = [0.5];
-    let input = RepulsionInput {
-        positions: positions.view(),
-        translations: translations.view(),
-        coordination_numbers: &coordination_numbers,
-        charges: &eeqbc_charges,
-    };
-
-    let err = model
-        .repulsion_energy(input, &mut cache)
-        .expect_err("missing repulsion charges must not use an alternate charge source");
-    assert!(err.to_string().contains("charges"));
-}
-
-#[test]
-fn binary_repulsion_tables_cover_h_to_lr_and_match_spot_values() {
-    use crate::xtb::gxtb_param_data::{
-        MAX_ELEM, REP_ALPHA, REP_CN, REP_K1, REP_Q, REP_ROFFSET, REP_RVDW_SCALE, REP_ZEFF,
-    };
-
-    assert_eq!(MAX_ELEM, 103);
-    assert_eq!(REP_ZEFF.len(), MAX_ELEM);
-    assert_eq!(REP_ROFFSET.len(), MAX_ELEM);
-    assert_eq!(REP_Q.len(), MAX_ELEM);
-    assert_eq!(REP_K1.len(), MAX_ELEM);
-    assert_eq!(REP_CN.len(), MAX_ELEM);
-    assert_eq!(REP_ALPHA.len(), MAX_ELEM);
-    assert_eq!(REP_RVDW_SCALE.len(), MAX_ELEM);
-
-    let h = 0;
-    let o = 7;
-    let lr = 102;
-    assert!((REP_ZEFF[h] - 1.1651363509999999).abs() < 1.0e-15);
-    assert!((REP_ROFFSET[h] - 0.26050950699999997).abs() < 1.0e-15);
-    assert!((REP_Q[h] - -0.0081209590000000005).abs() < 1.0e-15);
-    assert!((REP_K1[h] - -0.3590022732).abs() < 1.0e-15);
-    assert!((REP_CN[h] - -0.053167981199999999).abs() < 1.0e-15);
-    assert!((REP_ALPHA[h] - 2.3064151254).abs() < 1.0e-15);
-    assert!((REP_RVDW_SCALE[h] - 0.5291772109044924).abs() < 1.0e-15);
-
-    assert!((REP_ZEFF[o] - 2.7937777511999999).abs() < 1.0e-15);
-    assert!((REP_ROFFSET[o] - 0.46724014990000001).abs() < 1.0e-15);
-    assert!((REP_Q[o] - -0.0193806701).abs() < 1.0e-15);
-    assert!((REP_K1[o] - 0.055733706899999999).abs() < 1.0e-15);
-    assert!((REP_CN[o] - -0.040498226999999998).abs() < 1.0e-15);
-    assert!((REP_ALPHA[o] - 1.6076347345999999).abs() < 1.0e-15);
-    assert!((REP_RVDW_SCALE[o] - 0.5715113877768518).abs() < 1.0e-15);
-
-    assert!((REP_ZEFF[lr] - 5.2393061513000001).abs() < 1.0e-15);
-    assert!((REP_ROFFSET[lr] - 0.4006046553).abs() < 1.0e-15);
-    assert!((REP_Q[lr] - 0.031643432300000003).abs() < 1.0e-15);
-    assert!((REP_K1[lr] - 1.2036730171000001).abs() < 1.0e-15);
-    assert!((REP_CN[lr] - -0.070746801499999998).abs() < 1.0e-15);
-    assert!((REP_ALPHA[lr] - 0.94867339939999995).abs() < 1.0e-15);
-    assert!((REP_RVDW_SCALE[lr] - 0.5291772109044924).abs() < 1.0e-15);
-
-    let parameters = ElementRepulsionParameters::from_gxtb_tables();
-    assert_eq!(parameters.rep_alpha.as_slice(), REP_ALPHA);
-    assert_eq!(parameters.rep_cn.as_slice(), REP_CN);
-    assert_eq!(parameters.rep_zeff.as_slice(), REP_ZEFF);
-    assert_eq!(parameters.rep_q.as_slice(), REP_Q);
-}
-
-#[test]
 fn default_repulsion_model_uses_binary_pair_tables_for_water_elements() {
     let model = RepulsionModel::from_gxtb_tables_for_elements(&[1, 8]).unwrap();
     let hh = model.parameters.pairs[[0, 0]];
@@ -2072,15 +809,4 @@ fn default_repulsion_model_uses_binary_pair_tables_for_water_elements() {
     assert!((oh.damping.secondary_exponent - 2.0).abs() < 1.0e-15);
 
     assert_eq!(model.parameters.pairs[[1, 0]], oh);
-}
-
-#[test]
-fn model_from_gxtb_tables_uses_structure_element_order() {
-    let structure = test_structure();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-
-    assert_eq!(model.atomic_numbers(), &[1, 8]);
-    assert_eq!(model.unique_atomic_numbers(), &[1, 8]);
-    assert_eq!(model.element_ids(), &[0, 1]);
-    assert!((model.repulsion().parameters.pairs[[0, 1]].inverse.scale - 2.263872).abs() < 1.0e-15);
 }

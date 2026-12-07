@@ -490,19 +490,17 @@ impl D4Dispersion {
                     let [ai,bi,ci,di] = model.tanh_params[zi];
                     let [aj,bj,cj,dj] = model.tanh_params[species[j]];
                     let [c,dc_i,dc_j,..] = c6[[i,j]];
-                    let mut dm = [[0.0;2];6];
-                    let mut dg = [[0.0;1];6];
-                    tb_gxtb_scalar::d4::gxtb_raman_dispersion(&[charges[i],charges[j]],&[c*radial.value],
-                        &[ai,bi,ci,di,aj,bj,cj,dj],&fields.each_ref().map(|q| [q[i],q[j]]),&mut dm,&mut dg);
-                    for lane in 0..6 {
-                        atom[[i,lane]] += dm[lane][0];
-                        atom[[j,lane]] += dm[lane][1];
+                    let pairs = tb_gxtb_scalar::raman::d4(&[charges[i],charges[j]],&[c*radial.value],
+                        &[ai,bi,ci,di,aj,bj,cj,dj],&fields.each_ref().map(|q| [q[i],q[j]]));
+                    for (lane,[dq_i,dq_j,dc]) in pairs.into_iter().enumerate() {
+                        atom[[i,lane]] += dq_i;
+                        atom[[j,lane]] += dq_j;
                         for (x,dx) in edge.cartesian() {
-                            cart[[x,lane]] += dg[lane][0] * radial.x * c * dx;
+                            cart[[x,lane]] += dc * radial.x * c * dx;
                         }
                         let cn = cn_weights.as_mut().unwrap();
-                        cn[[i,lane]] += dg[lane][0] * radial.value * dc_i;
-                        cn[[j,lane]] += dg[lane][0] * radial.value * dc_j;
+                        cn[[i,lane]] += dc * radial.value * dc_i;
+                        cn[[j,lane]] += dc * radial.value * dc_j;
                     }
                 }
                 if hessian_requested {

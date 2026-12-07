@@ -56,8 +56,6 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "spirv", 
 wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"] }
 
 [features]
-# Enzyme-backed g-xTB Raman kernels; needs `-Zautodiff=Enable` on the final binary.
-enzyme = ["tb-gxtb-scalar/enzyme"]
 default = ["runtime-diagnostics"]
 wgxtb = ["dep:tb-wgxtb", "tb-shaders?/wgxtb"]
 runtime-diagnostics = ["tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]
@@ -71,56 +69,15 @@ openblas-eigensolver = ["algebra/system-openblas"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []
 gxtb-audit = []
-# Released-binary acceptance tests.
-binary-audit-tests = ["gxtb-audit", "tb-scf/binary-audit-tests"]
-parity-tests = []
-periodic-tests = []
-finite-difference-tests = []
 param-io = ["serde", "serde_json", "toml"]
 post-processing = ["param-io"]
-# Opt-in investigation and exploratory diagnostics; separate from acceptance.
-diagnostic-tests = ["tb-wgxtb?/test-instrumentation", "gxtb-audit", "tb-scf/diagnostic-tests"]
 restart-json = ["serde", "serde_json"]
 pyscf-checkpoint = ["serde_json"]
 serde = ["dep:serde"]
-slow-tests = []
 
 [dev-dependencies]
-mctc = { workspace = true, features = ["test-instrumentation"] }
 serde.workspace = true
 serde_json.workspace = true
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 [[example]]
 name = "wgxtb_accuracy_panel"

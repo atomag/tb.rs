@@ -164,25 +164,3 @@ fn vv10_four_lane_reciprocals_keep_large_separations_finite() {
         close(actual.right[lane] / (d * (1.0 / gp + 1.0 / (g + gp))), 1.0, 2.0e-14);
     }
 }
-
-#[test]
-#[ignore = "opt-in isolated CPU kernel timing; run serially"]
-fn benchmark_vv10_pair_kernel() {
-    use std::hint::black_box;
-    use std::time::Instant;
-    let n: usize = std::env::var("CTB_VV10_BENCH_POINTS").unwrap_or_else(|_| "11140".into()).parse().unwrap();
-    let repeats: usize = std::env::var("CTB_VV10_BENCH_REPEATS").unwrap_or_else(|_| "5".into()).parse().unwrap();
-    let (coords, weights, rho, sigma) = fixture(n, false);
-    let plan = Vv10Plan::new(&coords).unwrap();
-    for _ in 0..2 { black_box(plan.evaluate(Vv10Parameters::WB97M_V, 1.0e-10, &weights, &rho, &sigma).unwrap()); }
-    let start = Instant::now();
-    let mut energy = 0.0;
-    let mut stats = Vv10Diagnostics::default();
-    for _ in 0..repeats {
-        let (out, s) = black_box(plan.evaluate(Vv10Parameters::WB97M_V, 1.0e-10, &weights, &rho, &sigma).unwrap());
-        energy = out.energy; stats = s;
-    }
-    println!("VV10_BENCH {{\"points\":{},\"repeats\":{},\"ms_per_evaluation\":{:.9},\"energy\":{:.17},\"active_points\":{},\"evaluated_pairs\":{},\"omitted_pairs\":{}}}",
-        n, repeats, start.elapsed().as_secs_f64() * 1000.0 / repeats as f64, energy,
-        stats.active_points, stats.evaluated_pairs, stats.omitted_pairs);
-}

@@ -18,6 +18,4 @@ libm.workspace = true
 
 [features]
 default = []
-# Allocation-contract tests in downstream numerical packages.
-test-instrumentation = []
 qcschema = ["dep:serde_json"]

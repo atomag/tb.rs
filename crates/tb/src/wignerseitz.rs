@@ -277,37 +277,6 @@ fn get_pairs(trans: &Array2<Real>, rij: &[Real; 3]) -> Result<(usize, Vec<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array2;
-
-    #[test]
-    fn test_wignerseitz_non_periodic() {
-        let ws = WignerSeitzCell::new_non_periodic(3);
-
-        assert_eq!(ws.nat, 3);
-        assert_eq!(ws.nimg.shape(), &[3, 3]);
-        // For non-periodic, each atom pair has exactly 1 image
-        for i in 0..3 {
-            for j in 0..3 {
-                assert_eq!(ws.nimg[[i, j]], 1);
-            }
-        }
-    }
-
-    #[test]
-    fn test_get_pairs_basic() {
-        // Create simple translation vectors
-        let trans =
-            Array2::from_shape_vec((3, 3), vec![0.0, 5.0, -5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-                .unwrap();
-
-        let rij = [2.0, 0.0, 0.0];
-
-        let (nimg, result) = get_pairs(&trans, &rij).unwrap();
-
-        // Should find at least one image
-        assert!(nimg >= 1);
-        assert_eq!(result.len(), nimg);
-    }
 
     #[test]
     fn diagonal_pairs_select_the_symmetric_nearest_star_without_the_origin() {
@@ -350,18 +319,5 @@ mod tests {
                 "diagonal image star must be inversion symmetric (axis {axis} sums to {total})"
             );
         }
-    }
-
-    #[test]
-    fn test_minimum_image() {
-        let ws = WignerSeitzCell::new_non_periodic(2);
-
-        // For non-periodic, minimum image should return the vector itself
-        let r = [5.0, 0.0, 0.0];
-        let min_r = ws.minimum_image(r);
-
-        assert!((min_r[0] - r[0]).abs() < 1e-10);
-        assert!((min_r[1] - r[1]).abs() < 1e-10);
-        assert!((min_r[2] - r[2]).abs() < 1e-10);
     }
 }

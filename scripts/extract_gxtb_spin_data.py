@@ -42,6 +42,8 @@ read_i32_array = _xtb_tables.read_i32_array
 read_f64_array = _xtb_tables.read_f64_array
 rust_float = _xtb_tables.rust_float
 rustfmt_module = _xtb_tables.rustfmt_module
+packed_rows = _xtb_tables.packed_rows
+rust_packed_const = _xtb_tables.rust_packed_const
 
 
 def rust_usize_array(name: str, values: list[int]) -> str:
@@ -67,15 +69,14 @@ def render_spin_table(values: list[float]) -> str:
             f"{expected} ({MAX_ELEM} elements x {N_CHANNELS} channels)"
         )
 
-    lines = ["pub const SPIN_CONSTANTS_WB97MV: [[Real; N_CHANNELS]; MAX_ELEM] = ["]
-    for element in range(MAX_ELEM):
-        lines.append("    [")
-        start = element * N_CHANNELS
-        for value in values[start : start + N_CHANNELS]:
-            lines.append(f"        {rust_float(value)},")
-        lines.append("    ],")
-    lines.append("];")
-    return "\n".join(lines) + "\n"
+    rows = [
+        [rust_float(value) for value in values[start : start + N_CHANNELS]]
+        for start in range(0, expected, N_CHANNELS)
+    ]
+    return rust_packed_const(
+        "pub const SPIN_CONSTANTS_WB97MV: [[Real; N_CHANNELS]; MAX_ELEM]",
+        packed_rows(rows),
+    )
 
 
 def validate_symbol_sizes(symbols: dict[str, object]) -> None:

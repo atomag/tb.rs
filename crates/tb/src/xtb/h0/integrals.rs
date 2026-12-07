@@ -1102,8 +1102,6 @@ fn h0_forward_one_dim_moments(
         one_dim[2][li_cart[2].min(LAST)][lj_cart[2].min(LAST)],
     )
 }
-#[cfg(test)]
-const H0_FORWARD_MAX_SPH_BLOCK: usize = 25;
 
 #[inline(always)]
 fn h0_forward_1d_moments(
@@ -1174,82 +1172,6 @@ fn h0_forward_fill_d_trafo_terms(
             2
         }
         _ => 0,
-    }
-}
-
-#[cfg(test)]
-#[inline]
-fn h0_forward_transform0_into(
-    lj: usize,
-    li: usize,
-    cart: &[Real; H0_FORWARD_MAX_CART_BLOCK],
-    sphr: &mut [Real; H0_FORWARD_MAX_SPH_BLOCK],
-) {
-    let rows = MSAO[lj];
-    let cols = MSAO[li];
-    let cart_cols = MLAO[li];
-    for value in &mut sphr[..rows * cols] {
-        *value = 0.0;
-    }
-    let out_idx = |row: usize, col: usize| row * cols + col;
-    let cart_idx = |row: usize, col: usize| row * cart_cols + col;
-    let s3: Real = 3.0f64.sqrt();
-    let s3_4: Real = s3 * 0.5;
-
-    match (li, lj) {
-        (0 | 1, 0 | 1) => {
-            for row in 0..rows {
-                for col in 0..cols {
-                    sphr[out_idx(row, col)] = cart[cart_idx(row, col)];
-                }
-            }
-        }
-        (0 | 1, 2) => {
-            let n_i = if li == 0 { 1 } else { 3 };
-            for i in 0..n_i {
-                sphr[out_idx(0, i)] = s3 * cart[cart_idx(3, i)];
-                sphr[out_idx(1, i)] = s3 * cart[cart_idx(5, i)];
-                sphr[out_idx(2, i)] =
-                    -0.5 * cart[cart_idx(0, i)] - 0.5 * cart[cart_idx(1, i)] + cart[cart_idx(2, i)];
-                sphr[out_idx(3, i)] = s3 * cart[cart_idx(4, i)];
-                sphr[out_idx(4, i)] = s3_4 * cart[cart_idx(0, i)] - s3_4 * cart[cart_idx(1, i)];
-            }
-        }
-        (2, 0 | 1) => {
-            let n_j = if lj == 0 { 1 } else { 3 };
-            for j in 0..n_j {
-                sphr[out_idx(j, 0)] = s3 * cart[cart_idx(j, 3)];
-                sphr[out_idx(j, 1)] = s3 * cart[cart_idx(j, 5)];
-                sphr[out_idx(j, 2)] =
-                    -0.5 * cart[cart_idx(j, 0)] - 0.5 * cart[cart_idx(j, 1)] + cart[cart_idx(j, 2)];
-                sphr[out_idx(j, 3)] = s3 * cart[cart_idx(j, 4)];
-                sphr[out_idx(j, 4)] = s3_4 * cart[cart_idx(j, 0)] - s3_4 * cart[cart_idx(j, 1)];
-            }
-        }
-        (2, 2) => {
-            let mut j_idx = [0usize; 3];
-            let mut j_coeff = [0.0; 3];
-            let mut i_idx = [0usize; 3];
-            let mut i_coeff = [0.0; 3];
-            for j in 0..5 {
-                let nj = h0_forward_fill_d_trafo_terms(j, s3, s3_4, &mut j_idx, &mut j_coeff);
-                for i in 0..5 {
-                    let ni = h0_forward_fill_d_trafo_terms(i, s3, s3_4, &mut i_idx, &mut i_coeff);
-                    let mut sum = 0.0;
-                    for jt in 0..nj {
-                        let jj = j_idx[jt];
-                        let dj = j_coeff[jt];
-                        for it in 0..ni {
-                            let ii = i_idx[it];
-                            let di = i_coeff[it];
-                            sum += dj * cart[cart_idx(jj, ii)] * di;
-                        }
-                    }
-                    sphr[out_idx(j, i)] = sum;
-                }
-            }
-        }
-        _ => unreachable!("direct H0 forward path only supports s/p/d shell pairs"),
     }
 }
 
@@ -1697,10 +1619,6 @@ pub struct HamiltonianAssembly {
 #[derive(Debug, Clone)]
 struct DenseH0Assembly {
     overlap: Array2<Real>,
-    #[cfg(test)]
-    dipole: Option<[Array2<Real>; 3]>,
-    #[cfg(test)]
-    quadrupole: Option<[Array2<Real>; 6]>,
     hamiltonian: Array2<Real>,
 }
 

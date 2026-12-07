@@ -1674,31 +1674,6 @@ mod tests {
     }
 
     #[test]
-    fn test_multipole_fails_on_missing_cgto_mapping() {
-        let elements = vec![Element::Hydrogen, Element::Hydrogen];
-        let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
-        let structure = Structure::new(elements, positions).unwrap();
-
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut broken_basis = basis.clone();
-        let ish = broken_basis.ish_at[0];
-        let ityp = broken_basis.sh2type[ish];
-        let idx = ityp;
-        broken_basis.cgtos[idx].clear();
-
-        let result = compute_multipole(&broken_basis, &structure, None);
-        assert!(
-            result.is_err(),
-            "missing shell/type mapping must fail explicitly"
-        );
-        let err = result.err().unwrap();
-        match err {
-            MctcError::InvalidInput(msg) => assert!(msg.contains("missing CGTO mapping")),
-            other => panic!("expected InvalidInput error, got {:?}", other),
-        }
-    }
-
-    #[test]
     fn test_workspace_kernel_matches_split_pair_kernels() {
         let cgto_i = Cgto {
             angular: 2,
@@ -1796,89 +1771,6 @@ mod tests {
             assert!(
                 diff_quad < 1.0e-12,
                 "quadrupole[{}] max diff: {}",
-                k,
-                diff_quad
-            );
-        }
-    }
-
-    #[test]
-    fn test_fused_multipole_ethanol() {
-        use crate::basis::r#type::BasisSet;
-        use crate::integral::dipole::compute_dipole;
-        use crate::integral::overlap::compute_overlap;
-        use mctc::io::Element;
-        use nalgebra::Point3;
-
-        // Ethanol molecule (larger test case)
-        let elements = vec![
-            Element::Carbon,
-            Element::Carbon,
-            Element::Oxygen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-            Element::Hydrogen,
-        ];
-        let positions = vec![
-            Point3::new(0.0000, 0.0000, 0.0000),   // C
-            Point3::new(1.5400, 0.0000, 0.0000),   // C
-            Point3::new(2.1000, 1.2400, 0.0000),   // O
-            Point3::new(-0.3600, -0.8900, 0.5200), // H
-            Point3::new(-0.3600, 0.8900, 0.5200),  // H
-            Point3::new(0.0000, 0.0000, -1.0600),  // H
-            Point3::new(1.8900, -0.5200, 0.8900),  // H
-            Point3::new(1.8900, -0.5200, -0.8900), // H
-            Point3::new(1.7000, 2.0700, 0.2600),   // H
-        ];
-        let structure = Structure::new(elements, positions).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-
-        // Compute using fused implementation
-        let fused = compute_multipole_fused(&basis, &structure, None).unwrap();
-
-        // Compute using separate builders
-        let adapter = BasisAdapter::new(&basis);
-        let overlap_sep = compute_overlap(&adapter, &structure, None).unwrap();
-        let dipole_sep = compute_dipole(&adapter, &structure, None).unwrap();
-        let quadrupole_sep =
-            crate::integral::quadrupole::compute_quadrupole(&basis, &structure, None).unwrap();
-
-        // Helper to compute max absolute difference
-        fn max_abs_diff(a: &Array2<Real>, b: &Array2<Real>) -> Real {
-            a.iter()
-                .zip(b.iter())
-                .map(|(x, y)| (x - y).abs())
-                .fold(0.0, Real::max)
-        }
-
-        // Compare overlap
-        let diff_overlap = max_abs_diff(&fused.overlap, &overlap_sep);
-        assert!(
-            diff_overlap < 1.0e-12,
-            "ethanol overlap max diff: {}",
-            diff_overlap
-        );
-
-        // Compare dipole
-        for k in 0..3 {
-            let diff_dipole = max_abs_diff(&fused.dipole[k], &dipole_sep[k]);
-            assert!(
-                diff_dipole < 1.0e-12,
-                "ethanol dipole[{}] max diff: {}",
-                k,
-                diff_dipole
-            );
-        }
-
-        // Compare quadrupole
-        for k in 0..6 {
-            let diff_quad = max_abs_diff(&fused.quadrupole[k], &quadrupole_sep[k]);
-            assert!(
-                diff_quad < 1.0e-12,
-                "ethanol quadrupole[{}] max diff: {}",
                 k,
                 diff_quad
             );

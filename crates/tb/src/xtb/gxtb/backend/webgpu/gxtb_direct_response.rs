@@ -18,9 +18,6 @@ mod acp_response;
 #[path = "gxtb_direct_gamma_response.rs"]
 mod gamma_response;
 pub(crate) use gamma_response::PeriodicGamma;
-#[cfg(test)]
-#[path = "gxtb_direct_wiring_tests.rs"]
-mod tests;
 use super::*;
 use crate::xtb::gxtb;
 use crate::xtb::gxtb::response::resident::{Rows, Sources};

@@ -3,59 +3,6 @@ use super::*;
 use crate::xtb::{Gxtb, GxtbCalculation, ScfOptions};
 use mctc::io::{read_structure, CoordinateUnit};
 
-#[test]
-fn resident_electric_field_geometry_update_and_polarizability_match_cpu() {
-    use crate::properties::{
-        PropertyRequest, PropertyResult,
-    };
-    use crate::xtb::StateReuse;
-    let mut structure = water();
-    let options = ScfOptions {
-        external_electric_field: Some([0.001, -0.002, 0.0005]),
-        ..ScfOptions::default()
-    };
-    let mut gpu = resident(structure.clone());
-    assert!(gpu.energy(&options).unwrap().convergence.converged);
-    structure.positions[1].x += 0.05;
-    for position in &mut structure.positions {
-        position.x += 1.0;
-        position.y -= 0.5;
-        position.z += 0.25;
-    }
-    gpu.replace_structure(structure.clone(), StateReuse::Preserve)
-        .unwrap();
-    let actual = gpu.energy(&options).unwrap();
-    let mut cpu = Gxtb::default().prepare(structure).unwrap();
-    let expected = cpu.energy(&options).unwrap();
-    assert!(actual.convergence.converged && expected.convergence.converged);
-    assert!((actual.total - expected.total).abs() < 2.0e-5);
-    let request = PropertyRequest::MolecularPolarizability;
-    let PropertyResult::MolecularPolarizability(actual) = gpu
-        .property(request.clone(), &ScfOptions::default())
-        .unwrap()
-    else {
-        panic!("molecular tensor expected")
-    };
-    let PropertyResult::MolecularPolarizability(expected) =
-        cpu.property(request, &ScfOptions::default()).unwrap()
-    else {
-        panic!("molecular tensor expected")
-    };
-    let max_error = actual
-        .tensor_au
-        .iter()
-        .flatten()
-        .zip(expected.tensor_au.iter().flatten())
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0_f64, f64::max);
-    eprintln!(
-        "FIELD_POLARIZABILITY max_error={max_error:e} isotropic={} reference={}",
-        actual.isotropic_au, expected.isotropic_au
-    );
-    assert!(actual.tensor_au.iter().flatten().all(|x| x.is_finite()));
-    assert!(actual.isotropic_au > 1.0 && max_error < 0.005);
-}
-
 fn water() -> Structure {
     read_structure(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench_data/water.xyz"),

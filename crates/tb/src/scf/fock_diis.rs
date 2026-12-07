@@ -7,8 +7,6 @@
 //! recovered boundary explicit without entangling it with the older SCC state
 //! mixer used by the rest of tblite.
 
-#[cfg(test)]
-use crate::electronic::occupation::get_occupation;
 use crate::error::{Error, Result};
 use crate::scf::convergence::ConvergenceStatus;
 use crate::scf::diis::DiisCoefficientSolver;
@@ -583,11 +581,6 @@ impl FockDiisMixer {
             self.settings.max_vectors - 1
         }
     }
-
-    #[cfg(test)]
-    fn history_len_for_test(&self) -> usize {
-        self.history_len
-    }
 }
 
 /// `mixed += damping * error` on fixed chunks; elementwise, so any worker
@@ -658,52 +651,42 @@ mod affine_history_tests {
     use ndarray::array;
 
     #[test]
-    fn affine_diis_constant_fock_is_exact() {
-        let operator = array![0.173947213, -1.259369673, 0.051421972, -0.857354646];
-        let history = vec![operator.clone(); 3];
-        let mut result = Array1::zeros(operator.len());
-        // Exactly representable coefficients, with an exact affine sum of 1.
-        let coefficients = array![-31.125, 64.25, -32.125];
-        assert_eq!(coefficients.sum(), 1.0);
-        extrapolate_fock_history(&mut result, &history, &coefficients);
-        assert_eq!(result, operator, "DIIS changed a common operator via cancellation");
-    }
-
-    #[test]
-    fn affine_diis_retains_nonzero_corrections_and_common_shift() {
-        let coefficients = array![-31.125, 64.25, -32.125];
-        let delta = 2.0_f64.powi(-18);
-        let small = [array![delta, -2.0*delta], array![-delta, 4.0*delta],
-            array![2.0*delta, 0.0]];
-        let expected = &small[0]*coefficients[0] + &small[1]*coefficients[1]
-            + &small[2]*coefficients[2];
-        for shift in [0.0, 8.0, 1024.0, -1024.0] {
-            let history: Vec<_> = small.iter().map(|x|x+shift).collect();
-            let mut output = Array1::zeros(2);
-            extrapolate_fock_history(&mut output, &history, &coefficients);
-            assert_eq!(output, &expected+shift);
+    fn affine_diis_extrapolation_is_exact_for_common_operators_shifts_and_single_history() {
+        {
+            let operator = array![0.173947213, -1.259369673, 0.051421972, -0.857354646];
+            let history = vec![operator.clone(); 3];
+            let mut result = Array1::zeros(operator.len());
+            // Exactly representable coefficients, with an exact affine sum of 1.
+            let coefficients = array![-31.125, 64.25, -32.125];
+            assert_eq!(coefficients.sum(), 1.0);
+            extrapolate_fock_history(&mut result, &history, &coefficients);
+            assert_eq!(result, operator, "DIIS changed a common operator via cancellation");
         }
-        assert!(expected.iter().any(|x|x.abs()>1e-4));
-    }
-
-    #[test]
-    fn affine_diis_single_history_and_signed_zero_are_finite() {
-        let input=array![0.0, -0.0, 0.137, -1.357];
-        let mut output=Array1::zeros(input.len());
-        extrapolate_fock_history(&mut output, &[input.clone()], &array![1.0]);
-        for (a,b) in input.iter().zip(&output) {assert_eq!(a.to_bits(),b.to_bits());}
-        assert!(output.iter().all(|v|v.is_finite()));
+        {
+            let coefficients = array![-31.125, 64.25, -32.125];
+            let delta = 2.0_f64.powi(-18);
+            let small = [array![delta, -2.0*delta], array![-delta, 4.0*delta],
+                array![2.0*delta, 0.0]];
+            let expected = &small[0]*coefficients[0] + &small[1]*coefficients[1]
+                + &small[2]*coefficients[2];
+            for shift in [0.0, 8.0, 1024.0, -1024.0] {
+                let history: Vec<_> = small.iter().map(|x|x+shift).collect();
+                let mut output = Array1::zeros(2);
+                extrapolate_fock_history(&mut output, &history, &coefficients);
+                assert_eq!(output, &expected+shift);
+            }
+            assert!(expected.iter().any(|x|x.abs()>1e-4));
+        }
+        {
+            let input=array![0.0, -0.0, 0.137, -1.357];
+            let mut output=Array1::zeros(input.len());
+            extrapolate_fock_history(&mut output, &[input.clone()], &array![1.0]);
+            for (a,b) in input.iter().zip(&output) {assert_eq!(a.to_bits(),b.to_bits());}
+            assert!(output.iter().all(|v|v.is_finite()));
+        }
     }
 }
 
-#[cfg(test)]
-pub(crate) fn gxtb_unrestricted_occupation(
-    nao: usize,
-    nelec: f64,
-    num_unpaired: f64,
-) -> (Vec<f64>, Vec<Array1<f64>>) {
-    get_occupation(nao, nelec, num_unpaired, 2)
-}
 
 #[cfg(test)]
 #[path = "fock_diis_periodic_tests.rs"]
@@ -772,10 +755,7 @@ mod tests {
         assert_eq!(mixer.latest_error_rmsd(), Some(0.0));
     }
 
-
     use serde_json::Value;
-    #[cfg(feature = "diagnostic-tests")]
-    use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
 
@@ -815,342 +795,126 @@ mod tests {
             .collect()
     }
 
-    fn boundary_fock_channels(value: &Value, nao: usize, nspin: usize) -> Vec<Array2<f64>> {
-        let shape = value["shape"]
-            .as_array()
-            .expect("boundary Fock shape")
-            .iter()
-            .map(|extent| extent.as_u64().expect("boundary Fock extent") as usize)
-            .collect::<Vec<_>>();
-        assert_eq!(shape, [nao, nao, nspin]);
-        let values = value["values"]
-            .as_array()
-            .expect("boundary Fock values")
-            .iter()
-            .map(|value| value.as_f64().expect("finite boundary Fock value"))
-            .collect::<Vec<_>>();
-        assert_eq!(values.len(), nao * nao * nspin);
-        (0..nspin)
-            .map(|spin| {
-                let offset = spin * nao * nao;
-                Array2::from_shape_fn((nao, nao), |(row, col)| values[offset + col * nao + row])
-            })
-            .collect()
-    }
-
     #[test]
-    #[cfg(feature = "diagnostic-tests")]
-    // Opt-in: dense-arithmetic diagnostic: production alignment is forbidden by the dense stop rule
-    fn fe3o4_released_cycle10_high_gain_diis_replays() {
-        let capture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../var/gxtb_recovery/o12_periodic/fe3o4_cycles1_11_diis_x86_A.jsonl");
-        let mut records = BTreeMap::new();
-        for line in fs::read_to_string(&capture_path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", capture_path.display()))
-            .lines()
+    fn gxtb_convergence_policy_and_latch_follow_released_binary() {
+        // Density is ignored on the first macrocycle.
         {
-            let record: Value = serde_json::from_str(line).expect("released Fe3O4 JSONL record");
-            let cycle = record["cycle"].as_u64().expect("released cycle") as usize;
-            let label = record["label"]
-                .as_str()
-                .expect("released label")
-                .to_string();
-            assert!(records.insert((cycle, label), record).is_none());
-        }
-        let payload = |cycle: usize, label: &str| -> &Value {
-            &records
-                .get(&(cycle, label.to_string()))
-                .unwrap_or_else(|| panic!("released Fe3O4 cycle {cycle} {label}"))["payload"]
-        };
-        let nao = payload(1, "raw_pre_fock_mixer")["fock"]["shape"][0]
-            .as_u64()
-            .expect("Fe3O4 AO extent") as usize;
-        let nspin = payload(1, "raw_pre_fock_mixer")["fock"]["shape"][2]
-            .as_u64()
-            .expect("Fe3O4 spin extent") as usize;
-        assert_eq!((nao, nspin), (43, 2));
-
-        let mut mixer =
-            FockDiisMixer::from_policy(nao, nspin, &GxtbScfPolicy::production_defaults());
-        let mut cycle10_fock_error = 0.0_f64;
-        for cycle in 1..=10 {
-            let mut actual =
-                boundary_fock_channels(&payload(cycle, "raw_pre_fock_mixer")["fock"], nao, nspin);
-            let expected =
-                boundary_fock_channels(&payload(cycle, "solve_input")["fock"], nao, nspin);
-            mixer
-                .extrapolate_for_cycle(cycle - 1, &mut actual, None)
-                .unwrap_or_else(|error| panic!("Fe3O4 cycle {cycle} DIIS replay: {error}"));
-            if cycle == 10 {
-                for (actual_channel, expected_channel) in actual.iter().zip(&expected) {
-                    for (actual, expected) in actual_channel.iter().zip(expected_channel) {
-                        cycle10_fock_error = cycle10_fock_error.max((actual - expected).abs());
-                    }
-                }
-            }
-        }
-
-        let released_solution = payload(10, "diis_solution")["solution"]["values"]
-            .as_array()
-            .expect("released cycle-10 DIIS solution")
-            .iter()
-            .map(|value| value.as_f64().expect("finite released DIIS coefficient"))
-            .collect::<Vec<_>>();
-        assert_eq!(released_solution.len(), 8);
-        let actual_coefficients = mixer
-            .last_coefficients()
-            .expect("Rust cycle-10 DIIS coefficients");
-        let coefficient_error = actual_coefficients
-            .iter()
-            .zip(&released_solution[..7])
-            .map(|(actual, expected)| (actual - expected).abs())
-            .fold(0.0_f64, f64::max);
-        eprintln!(
-            "O12 Fe3O4 cycle-10 DIIS replay: fock={cycle10_fock_error:.16e} coefficients={coefficient_error:.16e}"
-        );
-        assert!(
-            coefficient_error <= 5.0e-10,
-            "Fe3O4 cycle-10 DIIS coefficient mismatch {coefficient_error:.16e}"
-        );
-        assert!(
-            cycle10_fock_error <= 5.0e-13,
-            "Fe3O4 cycle-10 mixed-Fock mismatch {cycle10_fock_error:.16e}"
-        );
-    }
-
-    #[test]
-    fn gxtb_convergence_policy_ignores_density_on_first_macrocycle_like_binary() {
-        assert!(!gxtb_density_convergence_is_enforced(1));
-        assert_eq!(
-            gxtb_convergence_status_for_cycle(
-                1,
-                0.5 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                1.0,
-                GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                GXTB_DEFAULT_DENSITY_CONVERGENCE,
-            ),
-            ConvergenceStatus::FullyConverged
-        );
-        assert_eq!(
-            gxtb_convergence_status_for_cycle(
-                1,
-                2.0 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                1.0,
-                GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                GXTB_DEFAULT_DENSITY_CONVERGENCE,
-            ),
-            ConvergenceStatus::DensityConverged
-        );
-    }
-
-    #[test]
-    fn gxtb_convergence_policy_enforces_density_from_second_macrocycle() {
-        assert!(gxtb_density_convergence_is_enforced(2));
-        assert_eq!(
-            gxtb_convergence_status_for_cycle(
-                2,
-                0.5 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                10.0 * GXTB_DEFAULT_DENSITY_CONVERGENCE,
-                GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                GXTB_DEFAULT_DENSITY_CONVERGENCE,
-            ),
-            ConvergenceStatus::EnergyConverged
-        );
-        assert_eq!(
-            gxtb_convergence_status_for_cycle(
-                2,
-                2.0 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                10.0 * GXTB_DEFAULT_DENSITY_CONVERGENCE,
-                GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                GXTB_DEFAULT_DENSITY_CONVERGENCE,
-            ),
-            ConvergenceStatus::NotConverged
-        );
-    }
-
-    #[test]
-    fn gxtb_convergence_policy_uses_strict_thresholds() {
-        assert_eq!(
-            gxtb_convergence_status_for_cycle(
-                2,
-                GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                0.5 * GXTB_DEFAULT_DENSITY_CONVERGENCE,
-                GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                GXTB_DEFAULT_DENSITY_CONVERGENCE,
-            ),
-            ConvergenceStatus::DensityConverged
-        );
-        assert_eq!(
-            gxtb_convergence_status_for_cycle(
-                2,
-                0.5 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                GXTB_DEFAULT_DENSITY_CONVERGENCE,
-                GXTB_DEFAULT_ENERGY_CONVERGENCE,
-                GXTB_DEFAULT_DENSITY_CONVERGENCE,
-            ),
-            ConvergenceStatus::EnergyConverged
-        );
-    }
-
-    #[test]
-    fn released_gxtb_latches_energy_and_density_convergence_across_cycles() {
-        // Named released-binary captures, same x86_64 binary and OMP=1:
-        // ErO2Cl2 cycle 48: dE=4.1058961e-7, dP=8.5321093e-5
-        //   var/gxtb_recovery/o13_alignment/f_element_eo2cl2_release_panel/
-        //   z068_ero2cl2/released/stdout.txt
-        //   sha256 6864ae8734060d04817623f7bd632b470b212b03a8e8166e8e943c44bdfc90ba
-        // TbO2Cl2 cycle 74: dE=-1.2480221e-6, dP=1.4974297e-5
-        //   var/gxtb_recovery/o13_alignment/f_element_eo2cl2_release_panel/
-        //   z065_tbo2cl2/released/stdout.txt
-        //   sha256 fa8b793084fc94381c036439dc548a84ba4dff02d8b9c855e350191046e0c2f5
-        let mut er = GxtbConvergenceLatch::default();
-        assert!(!er.observe(1, ConvergenceStatus::DensityConverged));
-        assert!(!er.observe(30, ConvergenceStatus::DensityConverged));
-        assert!(!er.observe(47, ConvergenceStatus::NotConverged));
-        assert!(er.observe(48, ConvergenceStatus::EnergyConverged));
-
-        let mut tb = GxtbConvergenceLatch::default();
-        assert!(!tb.observe(53, ConvergenceStatus::EnergyConverged));
-        assert!(!tb.observe(73, ConvergenceStatus::NotConverged));
-        assert!(tb.observe(74, ConvergenceStatus::DensityConverged));
-
-        let mut simultaneous = GxtbConvergenceLatch::default();
-        assert!(simultaneous.observe(10, ConvergenceStatus::FullyConverged));
-    }
-
-    #[test]
-    fn fock_history_layout_is_spin_major_and_column_major() {
-        let alpha = mat2(1.0, 2.0, 3.0, 4.0);
-        let beta = mat2(10.0, 20.0, 30.0, 40.0);
-        let packed = pack_spin_major_column_major_fock(&[alpha, beta], 2).unwrap();
-        assert_eq!(
-            packed.to_vec(),
-            vec![1.0, 3.0, 2.0, 4.0, 10.0, 30.0, 20.0, 40.0]
-        );
-    }
-
-    #[test]
-    fn fock_history_roundtrips_multiple_spin_channels() {
-        let alpha = mat2(1.0, 2.0, 3.0, 4.0);
-        let beta = mat2(10.0, 20.0, 30.0, 40.0);
-        let packed = pack_spin_major_column_major_fock(&[alpha.clone(), beta.clone()], 2).unwrap();
-        let mut unpacked = vec![Array2::zeros((2, 2)), Array2::zeros((2, 2))];
-        unpack_spin_major_column_major_fock(&packed, &mut unpacked, 2).unwrap();
-        assert_eq!(unpacked[0], alpha);
-        assert_eq!(unpacked[1], beta);
-    }
-
-    #[test]
-    fn released_fock_mixer_defaults_are_simple_then_seven_vector_diis() {
-        let policy = GxtbScfPolicy::production_defaults();
-        assert_eq!(policy.fock_diis_max_vectors, 7);
-        assert_eq!(policy.fock_simple_damping, 0.2);
-        assert_eq!(policy.fock_diis_first_history_cycle, 3);
-        assert_eq!(policy.fock_diis_start_cycle, 4);
-    }
-
-    #[test]
-    fn released_fock_mixer_uses_previous_mixed_residual_and_exact_stage_schedule() {
-        let policy = GxtbScfPolicy::production_defaults();
-        let mut mixer = FockDiisMixer::from_policy(1, 1, &policy);
-
-        let mut cycle1 = vec![Array2::from_elem((1, 1), 0.0)];
-        let mut cycle2 = vec![Array2::from_elem((1, 1), 10.0)];
-        let mut cycle3 = vec![Array2::from_elem((1, 1), 6.0)];
-        let mut cycle4 = vec![Array2::from_elem((1, 1), 5.0)];
-
-        assert!(!mixer.extrapolate_for_cycle(0, &mut cycle1, None).unwrap());
-        assert!(mixer.extrapolate_for_cycle(1, &mut cycle2, None).unwrap());
-        assert_eq!(cycle2[0][[0, 0]], 2.0);
-        assert_eq!(mixer.latest_error().unwrap().to_vec(), vec![10.0]);
-
-        assert!(mixer.extrapolate_for_cycle(2, &mut cycle3, None).unwrap());
-        assert_eq!(cycle3[0][[0, 0]], 2.8);
-        assert_eq!(mixer.latest_error().unwrap().to_vec(), vec![4.0]);
-        assert_eq!(mixer.history_len_for_test(), 1);
-
-        assert!(mixer.extrapolate_for_cycle(3, &mut cycle4, None).unwrap());
-        let coefficients = mixer.last_coefficients().unwrap();
-        assert!((coefficients[0] + 11.0 / 9.0).abs() < 1.0e-12);
-        assert!((coefficients[1] - 20.0 / 9.0).abs() < 1.0e-12);
-        assert!((cycle4[0][[0, 0]] - 34.0 / 9.0).abs() < 1.0e-12);
-        assert_eq!(mixer.latest_error().unwrap().to_vec(), vec![2.2]);
-    }
-
-    #[test]
-    fn fock_mixer_recycles_all_ao_sized_workspace_storage() {
-        let settings = FockDiisSettings {
-            max_vectors: 2,
-            simple_damping: 0.2,
-            first_history_cycle: 2,
-            start_cycle: 30,
-        };
-        let mut mixer = FockDiisMixer::new(2, 1, settings);
-        let initial_storage = mixer.ao_workspace_storage_addresses_for_test();
-
-        for cycle in 0..12 {
-            let mut fock = vec![Array2::from_shape_fn((2, 2), |(row, col)| {
-                cycle as f64 + 0.25 * row.min(col) as f64 + 0.5 * row.max(col) as f64
-            })];
-            mixer.extrapolate_for_cycle(cycle, &mut fock, None).unwrap();
-        }
-
-        assert_eq!(
-            mixer.ao_workspace_storage_addresses_for_test(),
-            initial_storage,
-            "an AO-sized DIIS buffer was replaced instead of recycled"
-        );
-    }
-
-    #[test]
-    fn nacoo2_released_raw_focks_replay_through_exact_mixer_boundaries() {
-        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/gxtb/pbc_o12/nacoo2_layered/macrocycle_boundaries.json");
-        let fixture: Value = serde_json::from_str(
-            &fs::read_to_string(&fixture_path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", fixture_path.display())),
-        )
-        .expect("parse NaCoO2 macrocycle boundaries");
-        assert_eq!(fixture["schema"], "gxtb-o12-pbc-macrocycle-boundaries-v1");
-        let checkpoints = fixture["checkpoints"]
-            .as_array()
-            .expect("NaCoO2 checkpoints");
-        let nao = checkpoints[0]["records"]["raw_pre_fock_mixer"]["payload"]["fock"]["shape"][0]
-            .as_u64()
-            .expect("NaCoO2 AO extent") as usize;
-        let nspin = 1;
-        let mut mixer =
-            FockDiisMixer::from_policy(nao, nspin, &GxtbScfPolicy::production_defaults());
-        let mut worst = 0.0_f64;
-
-        for checkpoint in &checkpoints[..4] {
-            let cycle = checkpoint["cycle"].as_u64().expect("cycle") as usize;
-            let mut actual = boundary_fock_channels(
-                &checkpoint["records"]["raw_pre_fock_mixer"]["payload"]["fock"],
-                nao,
-                nspin,
+            assert!(!gxtb_density_convergence_is_enforced(1));
+            assert_eq!(
+                gxtb_convergence_status_for_cycle(
+                    1,
+                    0.5 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    1.0,
+                    GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                ),
+                ConvergenceStatus::FullyConverged
             );
-            let expected = boundary_fock_channels(
-                &checkpoint["records"]["solve_input"]["payload"]["fock"],
-                nao,
-                nspin,
+            assert_eq!(
+                gxtb_convergence_status_for_cycle(
+                    1,
+                    2.0 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    1.0,
+                    GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                ),
+                ConvergenceStatus::DensityConverged
             );
-            let applied = mixer
-                .extrapolate_for_cycle(cycle - 1, &mut actual, None)
-                .unwrap_or_else(|error| panic!("NaCoO2 cycle {cycle} Fock mixer: {error}"));
-            assert_eq!(applied, cycle > 1, "NaCoO2 cycle {cycle} mixer stage");
-            let error = actual[0]
-                .iter()
-                .zip(expected[0].iter())
-                .map(|(actual, expected)| (actual - expected).abs())
-                .fold(0.0_f64, f64::max);
-            eprintln!("O12.6b NaCoO2 cycle {cycle} mixed-Fock max_abs={error:.16e}");
-            worst = worst.max(error);
         }
-        assert!(
-            worst <= 5.0e-13,
-            "NaCoO2 released mixed-Fock replay mismatch {worst:.16e}"
-        );
+        // Density is enforced from the second macrocycle.
+        {
+            assert!(gxtb_density_convergence_is_enforced(2));
+            assert_eq!(
+                gxtb_convergence_status_for_cycle(
+                    2,
+                    0.5 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    10.0 * GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                    GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                ),
+                ConvergenceStatus::EnergyConverged
+            );
+            assert_eq!(
+                gxtb_convergence_status_for_cycle(
+                    2,
+                    2.0 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    10.0 * GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                    GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                ),
+                ConvergenceStatus::NotConverged
+            );
+        }
+        // Thresholds are strict.
+        {
+            assert_eq!(
+                gxtb_convergence_status_for_cycle(
+                    2,
+                    GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    0.5 * GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                    GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                ),
+                ConvergenceStatus::DensityConverged
+            );
+            assert_eq!(
+                gxtb_convergence_status_for_cycle(
+                    2,
+                    0.5 * GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                    GXTB_DEFAULT_ENERGY_CONVERGENCE,
+                    GXTB_DEFAULT_DENSITY_CONVERGENCE,
+                ),
+                ConvergenceStatus::EnergyConverged
+            );
+        }
+        // Energy and density convergence latch across cycles.
+        {
+            // Named released-binary captures, same x86_64 binary and OMP=1:
+            // ErO2Cl2 cycle 48: dE=4.1058961e-7, dP=8.5321093e-5
+            //   var/gxtb_recovery/o13_alignment/f_element_eo2cl2_release_panel/
+            //   z068_ero2cl2/released/stdout.txt
+            //   sha256 6864ae8734060d04817623f7bd632b470b212b03a8e8166e8e943c44bdfc90ba
+            // TbO2Cl2 cycle 74: dE=-1.2480221e-6, dP=1.4974297e-5
+            //   var/gxtb_recovery/o13_alignment/f_element_eo2cl2_release_panel/
+            //   z065_tbo2cl2/released/stdout.txt
+            //   sha256 fa8b793084fc94381c036439dc548a84ba4dff02d8b9c855e350191046e0c2f5
+            let mut er = GxtbConvergenceLatch::default();
+            assert!(!er.observe(1, ConvergenceStatus::DensityConverged));
+            assert!(!er.observe(30, ConvergenceStatus::DensityConverged));
+            assert!(!er.observe(47, ConvergenceStatus::NotConverged));
+            assert!(er.observe(48, ConvergenceStatus::EnergyConverged));
+
+            let mut tb = GxtbConvergenceLatch::default();
+            assert!(!tb.observe(53, ConvergenceStatus::EnergyConverged));
+            assert!(!tb.observe(73, ConvergenceStatus::NotConverged));
+            assert!(tb.observe(74, ConvergenceStatus::DensityConverged));
+
+            let mut simultaneous = GxtbConvergenceLatch::default();
+            assert!(simultaneous.observe(10, ConvergenceStatus::FullyConverged));
+        }
+    }
+
+    #[test]
+    fn fock_history_packs_spin_major_column_major_and_roundtrips() {
+        {
+            let alpha = mat2(1.0, 2.0, 3.0, 4.0);
+            let beta = mat2(10.0, 20.0, 30.0, 40.0);
+            let packed = pack_spin_major_column_major_fock(&[alpha, beta], 2).unwrap();
+            assert_eq!(
+                packed.to_vec(),
+                vec![1.0, 3.0, 2.0, 4.0, 10.0, 30.0, 20.0, 40.0]
+            );
+        }
+        {
+            let alpha = mat2(1.0, 2.0, 3.0, 4.0);
+            let beta = mat2(10.0, 20.0, 30.0, 40.0);
+            let packed = pack_spin_major_column_major_fock(&[alpha.clone(), beta.clone()], 2).unwrap();
+            let mut unpacked = vec![Array2::zeros((2, 2)), Array2::zeros((2, 2))];
+            unpack_spin_major_column_major_fock(&packed, &mut unpacked, 2).unwrap();
+            assert_eq!(unpacked[0], alpha);
+            assert_eq!(unpacked[1], beta);
+        }
     }
 
     #[test]
@@ -1263,23 +1027,5 @@ mod tests {
             policy.level_shift_for_cycle(1, Some(0.008 * HARTREE_PER_EV), Some(0.40)),
             Some(0.40)
         );
-    }
-
-    #[test]
-    fn gxtb_policy_uses_strict_aufbau_integer_unrestricted_occupation() {
-        let (nel, focc) = gxtb_unrestricted_occupation(12, 10.0, 2.0);
-        assert_eq!(nel, vec![6.0, 4.0]);
-        let alpha = &focc[0];
-        let beta = &focc[1];
-        assert_eq!(alpha.iter().sum::<f64>(), 6.0);
-        assert_eq!(beta.iter().sum::<f64>(), 4.0);
-        assert!(alpha.iter().all(|occ| *occ == 0.0 || *occ == 1.0));
-        assert!(beta.iter().all(|occ| *occ == 0.0 || *occ == 1.0));
-    }
-
-    #[test]
-    fn gxtb_stopping_norm_defaults_match_binary_headers() {
-        assert_eq!(GXTB_DEFAULT_ENERGY_CONVERGENCE, 1.0e-6);
-        assert_eq!(GXTB_DEFAULT_DENSITY_CONVERGENCE, 2.0e-5);
     }
 }

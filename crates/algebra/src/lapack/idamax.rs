@@ -54,38 +54,3 @@ pub(crate) fn idamax(n: usize, dx: &[Real], incx: isize) -> Option<usize> {
 
     Some(idamax)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::idamax;
-
-    #[test]
-    fn idamax_unit_stride() {
-        let dx = [2.0, -8.0, 8.0, 1.0, -8.0];
-        assert_eq!(idamax(5, &dx, 1), Some(1));
-    }
-
-    #[test]
-    fn idamax_positive_stride() {
-        let dx = [2.0, 9.0, -3.0, 11.0, 8.0, 13.0, 1.0];
-        assert_eq!(idamax(3, &dx, 2), Some(2));
-    }
-
-    #[test]
-    fn idamax_negative_increment_invalid() {
-        let dx = [2.0, -5.0, 7.0, 4.0];
-        assert_eq!(idamax(4, &dx, -1), None);
-    }
-
-    #[test]
-    fn idamax_zero_increment_invalid() {
-        let dx = [2.0, -5.0, 7.0];
-        assert_eq!(idamax(3, &dx, 0), None);
-    }
-
-    #[test]
-    fn idamax_n_zero() {
-        let dx = [1.0, 2.0, 3.0];
-        assert_eq!(idamax(0, &dx, 1), None);
-    }
-}

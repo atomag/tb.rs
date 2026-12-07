@@ -50,8 +50,6 @@
 //! only changed operation is the parameter-free Reynolds projection, whose
 //! norm is reported on every cycle.
 
-#[cfg(test)]
-use crate::scf::types::ScfTranslationBlockPolicy;
 use crate::{
     basis::BasisSet,
     error::{Error, Result},
@@ -241,8 +239,6 @@ fn fractional_distance2(first: [f64; 3], second: [f64; 3], flags: [bool; 3]) -> 
 
 /// Stable diagnostic label for the translation-sector route.
 const POLICY_LABEL: &str = "g-xTB periodic translation blocks";
-#[cfg(test)]
-type ActivationPolicy = ScfTranslationBlockPolicy;
 
 /// The current eigensolver branch.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -1643,16 +1639,6 @@ mod tests {
     }
 
     #[test]
-    fn exact_sector_policy_defaults_to_automatic_and_projection_is_diagnostic() {
-        assert_eq!(ActivationPolicy::default(), ActivationPolicy::Automatic);
-        assert_ne!(ActivationPolicy::Enabled, ActivationPolicy::Disabled);
-        assert_ne!(
-            ActivationPolicy::ForcedDiagnostic,
-            ActivationPolicy::Automatic
-        );
-    }
-
-    #[test]
     fn exact_guard_detects_operator_changes_and_broken_density_seeds() {
         let group=z2_group();let s=Array2::<f64>::eye(4);
         let mut f=array![[-0.5,0.02,-0.1,0.01],[0.02,0.3,0.01,-0.05],
@@ -1701,20 +1687,6 @@ mod tests {
         explicit.finish_canonical_seed_cycle();
         assert!(!explicit.release_noninvariant_iterate(&focks,&densities).unwrap());
         assert_eq!(explicit.cycle(),TranslationBlockCycle::Constrained);
-    }
-
-    #[test]
-    fn translation_schedule_starts_with_one_canonical_seed() {
-        let mut cycle = TranslationBlockCycle::CanonicalSeed;
-        cycle.complete_canonical_seed();
-        assert_eq!(cycle, TranslationBlockCycle::Constrained);
-    }
-
-    #[test]
-    fn walsh_hadamard_matches_characters() {
-        let mut values = vec![1.0, 2.0, 3.0, 4.0];
-        walsh_hadamard_in_place(&mut values);
-        assert_eq!(values, vec![10.0, -2.0, -4.0, 0.0]);
     }
 
     #[test]

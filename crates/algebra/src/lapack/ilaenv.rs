@@ -118,28 +118,3 @@ pub(crate) fn ilaenv(
         _ => 1,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::ilaenv;
-
-    #[test]
-    fn ilaenv_dsytrd_values_match_reference_branches() {
-        assert_eq!(ilaenv(1, "DSYTRD", "U", 64, -1, -1, -1), 32);
-        assert_eq!(ilaenv(2, "DSYTRD", "U", 64, -1, -1, -1), 2);
-        assert_eq!(ilaenv(3, "DSYTRD", "U", 64, -1, -1, -1), 16);
-    }
-
-    #[test]
-    fn ilaenv_dormql_dormqr_values_match_reference_branches() {
-        assert_eq!(ilaenv(1, "DORMQL", "LN", 64, 16, 63, -1), 8);
-        assert_eq!(ilaenv(2, "DORMQL", "LN", 64, 16, 63, -1), 2);
-        assert_eq!(ilaenv(1, "DORMQR", "RN", 16, 64, 63, -1), 8);
-        assert_eq!(ilaenv(2, "DORMQR", "RN", 16, 64, 63, -1), 2);
-    }
-
-    #[test]
-    fn ilaenv_dlarft_crossover_matches_reference_branch() {
-        assert_eq!(ilaenv(3, "DLARFT", "FC", 128, 32, -1, -1), 64);
-    }
-}

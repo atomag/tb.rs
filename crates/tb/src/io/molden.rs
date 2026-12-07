@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn restricted_molden_writes_spherical_basis_and_reorders_internal_p_aos() {
+    fn molden_writes_spin_channels_and_reorders_internal_p_aos() {
         let structure = water();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let mut wavefunction = ElectronicState::new(&basis, &structure).unwrap();
@@ -415,10 +415,7 @@ mod tests {
                 (offset + 2) as f64
             ]
         );
-    }
 
-    #[test]
-    fn unrestricted_molden_writes_alpha_and_beta_orbitals_separately() {
         let mut structure =
             Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         structure.num_unpaired = 2;

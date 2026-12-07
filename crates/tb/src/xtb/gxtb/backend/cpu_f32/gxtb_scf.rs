@@ -49,11 +49,3 @@ pub(crate) struct GxtbMullikenStateF32 {
     /// Fortran atomic-state order `[xx, xy, yy, xz, yz, zz]`.
     pub(crate) quadrupole: Vec<[[f32; 6]; 2]>,
 }
-
-/// Exact dense shell/multipole Fock output in the exposed solver convention.
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct GxtbScfFockOutputF32 {
-    pub(crate) alpha: Vec<f32>,
-    pub(crate) beta: Option<Vec<f32>>,
-}

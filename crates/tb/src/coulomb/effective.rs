@@ -497,49 +497,6 @@ mod tests {
     use nalgebra::{Matrix3, Point3};
 
     #[test]
-    fn test_effective_coulomb_creation() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
-        )
-        .unwrap();
-        let coulomb = EffectiveCoulomb::from_gfn2(&structure);
-        assert!((coulomb.charge.cutoff - 40.0).abs() < 1e-8);
-        assert!((coulomb.charge.damp - 2.0).abs() < 1e-8);
-        assert!(coulomb.multipole.is_none());
-        assert!(coulomb.uses_multipole_channels);
-        assert_eq!(coulomb.variable_info().dipole, Resolution::AtomResolved);
-        assert!((coulomb.multipole_cutoff - 15.0).abs() < 1e-8);
-    }
-
-    #[test]
-    fn test_accumulate_potential_writes_container_terms() {
-        use crate::basis::BasisSet;
-        use crate::scf::potential::Potential;
-
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
-        )
-        .unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-        wfn.qat[0][0] = 0.2;
-        wfn.qat[0][1] = -0.2;
-        wfn.dpat[0][(0, 1)] = 0.1;
-
-        let mut pot = Potential::new(&structure, &basis, 1, false);
-        let mut coulomb = EffectiveCoulomb::from_gfn2(&structure);
-        coulomb.multipole = Multipole::from_gfn2(&structure, None).ok();
-        coulomb.accumulate_potential(&wfn, &structure, &mut pot);
-
-        assert!(pot.vat[[0, 0]].is_finite());
-        assert!(pot.vat[[1, 0]].is_finite());
-        assert!(pot.vdp[[0, 0, 0]].abs() > 0.0);
-        assert!(pot.vqp[[0, 0, 0]].abs() > 0.0);
-    }
-
-    #[test]
     fn test_energy_does_not_double_count_charge_charge_term() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
@@ -561,70 +518,68 @@ mod tests {
     }
 
     #[test]
-    fn test_new_for_periodic_creates_ewald() {
-        // Create a simple cubic lattice
-        let lattice_matrix = Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0);
-        let lattice = Lattice::new(lattice_matrix);
+    fn test_periodic_effective_coulomb_builds_ewald_and_evaluates() {
+        {
+            // Create a simple cubic lattice
+            let lattice_matrix = Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0);
+            let lattice = Lattice::new(lattice_matrix);
 
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
-        )
-        .unwrap()
-        .with_lattice(lattice, PeriodicBoundary::Bulk);
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+            )
+            .unwrap()
+            .with_lattice(lattice, PeriodicBoundary::Bulk);
 
-        let result = EffectiveCoulomb::new_for_periodic(&structure, 1e-6);
-        assert!(result.is_ok());
-        let coulomb = result.unwrap();
-        assert!(coulomb.ewald.is_some());
-    }
+            let result = EffectiveCoulomb::new_for_periodic(&structure, 1e-6);
+            assert!(result.is_ok());
+            let coulomb = result.unwrap();
+            assert!(coulomb.ewald.is_some());
+        }
+        {
+            // Create a simple cubic lattice
+            let lattice_matrix = Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0);
+            let lattice = Lattice::new(lattice_matrix);
 
-    #[test]
-    fn test_periodic_energy_calculation_completes() {
-        // Create a simple cubic lattice
-        let lattice_matrix = Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0);
-        let lattice = Lattice::new(lattice_matrix);
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+            )
+            .unwrap()
+            .with_lattice(lattice, PeriodicBoundary::Bulk);
 
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
-        )
-        .unwrap()
-        .with_lattice(lattice, PeriodicBoundary::Bulk);
+            let coulomb = EffectiveCoulomb::new_for_periodic(&structure, 1e-6).unwrap();
+            assert!(coulomb.wignerseitz.is_some());
+            let ws = coulomb.wignerseitz.unwrap();
+            assert_eq!(ws.nat, 2);
+            assert!(ws.ntr > 0);
+        }
+        {
+            // Create a simple cubic lattice
+            let lattice_matrix = Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0);
+            let lattice = Lattice::new(lattice_matrix);
 
-        let coulomb = EffectiveCoulomb::new_for_periodic(&structure, 1e-4).unwrap();
-        let mut wfn = ElectronicState::default();
-        wfn.qat = vec![ndarray::Array1::from(vec![0.5, -0.5])];
-        wfn.dpat = vec![ndarray::Array2::zeros((3, 2))];
+            let structure = Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+            )
+            .unwrap()
+            .with_lattice(lattice, PeriodicBoundary::Bulk);
 
-        // This should not panic
-        let energy = coulomb.energy(&wfn, &structure);
-        assert!(energy.is_finite());
+            let coulomb = EffectiveCoulomb::new_for_periodic(&structure, 1e-4).unwrap();
+            let mut wfn = ElectronicState::default();
+            wfn.qat = vec![ndarray::Array1::from(vec![0.5, -0.5])];
+            wfn.dpat = vec![ndarray::Array2::zeros((3, 2))];
 
-        // Potential should also not panic
-        let pot = coulomb.potential(&wfn, &structure);
-        assert_eq!(pot.len(), 2);
-        assert!(pot[0].is_finite());
-        assert!(pot[1].is_finite());
-    }
+            // This should not panic
+            let energy = coulomb.energy(&wfn, &structure);
+            assert!(energy.is_finite());
 
-    #[test]
-    fn test_wignerseitz_initialization() {
-        // Create a simple cubic lattice
-        let lattice_matrix = Matrix3::new(10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0);
-        let lattice = Lattice::new(lattice_matrix);
-
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
-        )
-        .unwrap()
-        .with_lattice(lattice, PeriodicBoundary::Bulk);
-
-        let coulomb = EffectiveCoulomb::new_for_periodic(&structure, 1e-6).unwrap();
-        assert!(coulomb.wignerseitz.is_some());
-        let ws = coulomb.wignerseitz.unwrap();
-        assert_eq!(ws.nat, 2);
-        assert!(ws.ntr > 0);
+            // Potential should also not panic
+            let pot = coulomb.potential(&wfn, &structure);
+            assert_eq!(pot.len(), 2);
+            assert!(pot[0].is_finite());
+            assert!(pot[1].is_finite());
+        }
     }
 }

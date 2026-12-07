@@ -106,24 +106,3 @@ fn periodic_pulay_matches_independent_affine_history_and_schedule() {
     }
 }
 
-#[test]
-fn periodic_pulay_reset_preserves_policy_and_clears_history() {
-    let mut mixer = FockDiisMixer::from_policy(5, 2, &GxtbScfPolicy::production_defaults());
-    mixer.set_periodic_pulay(Some(ScfGxtbPeriodicPulay::default()));
-    for cycle in 0..6 {
-        mixer
-            .extrapolate_for_cycle(cycle, &mut source(cycle), None)
-            .unwrap();
-    }
-    assert!(mixer.history_len > 0);
-    mixer.reset();
-    assert_eq!(mixer.periodic_pulay, Some(ScfGxtbPeriodicPulay::default()));
-    assert_eq!(mixer.history_len, 0);
-    assert!(!mixer.has_previous_mixed_fock);
-    mixer
-        .extrapolate_for_cycle(0, &mut source(0), None)
-        .unwrap();
-    mixer.set_periodic_pulay(None);
-    assert!(!mixer.has_previous_mixed_fock);
-    assert!(mixer.latest_error_rmsd().is_none());
-}

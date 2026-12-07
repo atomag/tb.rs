@@ -307,21 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn artifact_request_rejects_duplicate_paths_before_writing() {
-        let (structure, calculator, wavefunction) = hydrogen();
-        let request = XtbArtifactRequest {
-            wavefunction: Some(PathBuf::from("same.npz")),
-            density_archive: Some(PathBuf::from("same.npz")),
-            ..XtbArtifactRequest::default()
-        };
-
-        let error = request
-            .validate(calculator.basis(), &structure, &wavefunction)
-            .unwrap_err();
-        assert!(error.to_string().contains("output path collision"));
-    }
-
-    #[test]
     fn periodic_fields_supported_and_missing_lattice_rejected() {
         let (structure, calculator, wavefunction) = hydrogen();
         let periodic_structure = structure.clone().with_lattice(
@@ -352,37 +337,6 @@ mod tests {
         missing_lattice.lattice = None;
         assert!(FieldEvaluator::new(&missing_lattice, calculator.basis(), &wavefunction).is_err());
         std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn artifact_request_validates_spin_and_orbital_cube_channels() {
-        let (structure, calculator, wavefunction) = hydrogen();
-        let spin_request = XtbArtifactRequest {
-            cubes: vec![CubeArtifactRequest {
-                path: PathBuf::from("spin.cube"),
-                kind: CubeArtifactKind::SpinDensity,
-            }],
-            ..XtbArtifactRequest::default()
-        };
-        spin_request.validate(calculator.basis(), &structure, &wavefunction).unwrap();
-        let mut missing_beta = wavefunction.clone();
-        missing_beta.focc.truncate(1);
-        assert!(spin_request.validate(calculator.basis(), &structure, &missing_beta).is_err());
-
-        let orbital_request = XtbArtifactRequest {
-            cubes: vec![CubeArtifactRequest {
-                path: PathBuf::from("orbital.cube"),
-                kind: CubeArtifactKind::Orbital {
-                    spin: 0,
-                    orbital: calculator.basis().nao(),
-                },
-            }],
-            ..XtbArtifactRequest::default()
-        };
-        let error = orbital_request
-            .validate(calculator.basis(), &structure, &wavefunction)
-            .unwrap_err();
-        assert!(error.to_string().contains("orbital index"));
     }
 
     #[test]
@@ -455,8 +409,51 @@ mod tests {
     }
 
     #[test]
-    fn artifact_preflight_rejects_malformed_molden_before_creating_any_file() {
+    fn artifact_preflight_rejects_invalid_requests_before_creating_any_file() {
         let (structure, calculator, mut wavefunction) = hydrogen();
+        let cube = |path: &str, kind| CubeArtifactRequest {
+            path: PathBuf::from(path),
+            kind,
+        };
+        let spin_request = XtbArtifactRequest {
+            cubes: vec![cube("spin.cube", CubeArtifactKind::SpinDensity)],
+            ..XtbArtifactRequest::default()
+        };
+        spin_request
+            .validate(calculator.basis(), &structure, &wavefunction)
+            .unwrap();
+        let mut missing_beta = wavefunction.clone();
+        missing_beta.focc.truncate(1);
+        let invalid = [
+            (
+                XtbArtifactRequest {
+                    wavefunction: Some(PathBuf::from("same.npz")),
+                    density_archive: Some(PathBuf::from("same.npz")),
+                    ..XtbArtifactRequest::default()
+                },
+                &wavefunction,
+            ),
+            (spin_request, &missing_beta),
+            (
+                XtbArtifactRequest {
+                    cubes: vec![cube(
+                        "orbital.cube",
+                        CubeArtifactKind::Orbital {
+                            spin: 0,
+                            orbital: calculator.basis().nao(),
+                        },
+                    )],
+                    ..XtbArtifactRequest::default()
+                },
+                &wavefunction,
+            ),
+        ];
+        for (request, state) in &invalid {
+            assert!(request
+                .validate(calculator.basis(), &structure, state)
+                .is_err());
+        }
+
         let directory = temp_dir();
         wavefunction.coeff[0] = ndarray::Array2::zeros((calculator.basis().nao() - 1, 1));
         let request = XtbArtifactRequest {

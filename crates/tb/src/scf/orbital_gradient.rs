@@ -178,52 +178,50 @@ mod tests {
     }
 
     #[test]
-    fn commutator_gradient_is_zero_for_stationary_density() {
-        let fock = array![[1.0, 0.0], [0.0, 2.0]];
-        let density = array![[2.0, 0.0], [0.0, 0.0]];
-        let overlap = identity2();
+    fn commutator_gradient_stats_cover_stationary_nonstationary_and_spin_channels() {
+        {
+            let fock = array![[1.0, 0.0], [0.0, 2.0]];
+            let density = array![[2.0, 0.0], [0.0, 0.0]];
+            let overlap = identity2();
 
-        let gradient =
-            commutator_orbital_gradient(fock.view(), density.view(), overlap.view()).unwrap();
-        let stats = stats_from_matrix(gradient.view());
+            let gradient =
+                commutator_orbital_gradient(fock.view(), density.view(), overlap.view()).unwrap();
+            let stats = stats_from_matrix(gradient.view());
 
-        assert!(stats.max_abs < 1.0e-14);
-        assert!(stats.rms < 1.0e-14);
-        assert!(stats.frobenius < 1.0e-14);
-    }
+            assert!(stats.max_abs < 1.0e-14);
+            assert!(stats.rms < 1.0e-14);
+            assert!(stats.frobenius < 1.0e-14);
+        }
+        {
+            let fock = array![[0.0, 1.0], [1.0, 0.0]];
+            let density = array![[1.0, 0.0], [0.0, 0.0]];
+            let overlap = identity2();
 
-    #[test]
-    fn commutator_gradient_detects_nonstationary_density() {
-        let fock = array![[0.0, 1.0], [1.0, 0.0]];
-        let density = array![[1.0, 0.0], [0.0, 0.0]];
-        let overlap = identity2();
+            let gradient =
+                commutator_orbital_gradient(fock.view(), density.view(), overlap.view()).unwrap();
+            let stats = stats_from_matrix(gradient.view());
 
-        let gradient =
-            commutator_orbital_gradient(fock.view(), density.view(), overlap.view()).unwrap();
-        let stats = stats_from_matrix(gradient.view());
+            assert_eq!(gradient, array![[0.0, -1.0], [1.0, 0.0]]);
+            assert!((stats.max_abs - 1.0).abs() < 1.0e-14);
+            assert!((stats.rms - 0.5_f64.sqrt()).abs() < 1.0e-14);
+            assert!((stats.frobenius - 2.0_f64.sqrt()).abs() < 1.0e-14);
+        }
+        {
+            let overlap = identity2();
+            let focks = vec![
+                array![[0.0, 1.0], [1.0, 0.0]],
+                array![[2.0, 0.0], [0.0, 3.0]],
+            ];
+            let densities = vec![
+                array![[1.0, 0.0], [0.0, 0.0]],
+                array![[0.0, 0.0], [0.0, 1.0]],
+            ];
 
-        assert_eq!(gradient, array![[0.0, -1.0], [1.0, 0.0]]);
-        assert!((stats.max_abs - 1.0).abs() < 1.0e-14);
-        assert!((stats.rms - 0.5_f64.sqrt()).abs() < 1.0e-14);
-        assert!((stats.frobenius - 2.0_f64.sqrt()).abs() < 1.0e-14);
-    }
+            let stats = spin_orbital_gradient_stats(&focks, &densities, overlap.view(), 2).unwrap();
 
-    #[test]
-    fn spin_channel_stats_combine_rms_over_all_matrix_entries() {
-        let overlap = identity2();
-        let focks = vec![
-            array![[0.0, 1.0], [1.0, 0.0]],
-            array![[2.0, 0.0], [0.0, 3.0]],
-        ];
-        let densities = vec![
-            array![[1.0, 0.0], [0.0, 0.0]],
-            array![[0.0, 0.0], [0.0, 1.0]],
-        ];
-
-        let stats = spin_orbital_gradient_stats(&focks, &densities, overlap.view(), 2).unwrap();
-
-        assert!((stats.max_abs - 1.0).abs() < 1.0e-14);
-        assert!((stats.rms - 0.25_f64.sqrt()).abs() < 1.0e-14);
-        assert!((stats.frobenius - 2.0_f64.sqrt()).abs() < 1.0e-14);
+            assert!((stats.max_abs - 1.0).abs() < 1.0e-14);
+            assert!((stats.rms - 0.25_f64.sqrt()).abs() < 1.0e-14);
+            assert!((stats.frobenius - 2.0_f64.sqrt()).abs() < 1.0e-14);
+        }
     }
 }

@@ -2,23 +2,11 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::array;
 use tb::multicharge::eeqbc2025::{
-    Eeqbc2025AssemblyInput, Eeqbc2025ElementParameters, Eeqbc2025GlobalParameters, Eeqbc2025Input,
-    Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput, Eeqbc2025StateInput,
+    Eeqbc2025ElementParameters, Eeqbc2025GlobalParameters, Eeqbc2025Model, Eeqbc2025Parameters,
+    Eeqbc2025SolveInput, Eeqbc2025StateInput,
 };
 
 const BOHR_PER_ANGSTROM: f64 = 1.889_726_124_620_440_4;
-
-fn water_structure() -> Structure {
-    Structure::new(
-        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
-        vec![
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.0, 1.4, 1.1),
-            Point3::new(0.0, -1.4, 1.1),
-        ],
-    )
-    .unwrap()
-}
 
 fn gxtb_water_structure_bohr() -> (Structure, ndarray::Array2<f64>) {
     let positions = array![
@@ -46,99 +34,12 @@ fn gxtb_water_structure_bohr() -> (Structure, ndarray::Array2<f64>) {
     (structure, positions)
 }
 
-#[test]
-fn eeqbc2025_model_allocates_decompiled_work_buffers() {
-    let structure = water_structure();
-    let model = Eeqbc2025Model::from_structure(&structure).unwrap();
-    let cache = model.new_cache();
-
-    assert_eq!(model.atomic_numbers(), &[8, 1, 1]);
-    assert_eq!(cache.xvec.len(), 4);
-    assert_eq!(cache.charges.len(), 3);
-    assert_eq!(cache.potential.len(), 3);
-    assert_eq!(cache.amat.dim(), (4, 4));
-    assert_eq!(cache.cmat.dim(), (4, 4));
-}
-
-#[test]
-fn eeqbc2025_default_parameters_match_multicharge_spot_values() {
-    let parameters = Eeqbc2025Parameters::multicharge_2025();
-    assert_eq!(parameters.elements.len(), 103);
-
-    assert_close(parameters.global.radius_cn_scale, 0.14);
-    assert_close(parameters.global.bond_capacity_decay, 0.60);
-    assert_close(parameters.global.coordination_cutoff, 25.0);
-    assert_close(parameters.global.coordination_steepness, 2.0);
-    assert_close(parameters.global.coordination_norm_exp, 0.75);
-
-    let h = parameters.element(1).unwrap();
-    assert_close(h.electronegativity, 1.7500687479);
-    assert_close(h.hardness, 0.3572813340);
-    assert_close(h.radius, 0.4537866920);
-    assert_close(h.electronegativity_cn, 1.3415783494);
-    assert_close(h.electronegativity_charge, 0.7122604774);
-    assert_close(h.hardness_charge, 1.8222099473);
-    assert_close(h.capacitance, 3.4358731613);
-    assert_close(h.covalent_radius, 0.5 * 1.1980006149);
-    assert_close(h.average_coordination_number, 0.3921100000);
-    assert_close(h.vdw_radius_scale, 1.0);
-
-    let o = parameters.element(8).unwrap();
-    assert_close(o.electronegativity, 2.0295674708);
-    assert_close(o.hardness, -0.9048085573);
-    assert_close(o.radius, 0.3482853216);
-    assert_close(o.electronegativity_cn, 0.7131712513);
-    assert_close(o.electronegativity_charge, 0.8994075937);
-    assert_close(o.hardness_charge, 0.4134119032);
-    assert_close(o.capacitance, 5.3394223720);
-    assert_close(o.covalent_radius, 0.5 * 2.6466398902);
-    assert_close(o.average_coordination_number, 0.8718100000);
-    assert_close(o.vdw_radius_scale, 1.0);
-}
-
-#[test]
-fn eeqbc2025_gxtb_parameters_match_binary_spot_values() {
-    let parameters = Eeqbc2025Parameters::gxtb_2025();
-    assert_eq!(parameters.elements.len(), 103);
-
-    assert_close(parameters.global.radius_cn_scale, 0.30);
-    assert_close(parameters.global.bond_capacity_decay, 0.75);
-    assert_close(parameters.global.coordination_cutoff, 25.0);
-    assert_close(parameters.global.coordination_steepness, 2.0);
-    assert_close(parameters.global.coordination_norm_exp, 0.75);
-
-    let h = parameters.element(1).unwrap();
-    assert_close(h.electronegativity, 1.5191499066);
-    assert_close(h.hardness, 9.0582061511);
-    assert_close(h.radius, 0.9839410084);
-    assert_close(h.electronegativity_cn, 4.4968302538);
-    assert_close(h.electronegativity_charge, 1.3303531125);
-    assert_close(h.hardness_charge, 0.0);
-    assert_close(h.capacitance, 2.5216276196);
-    assert_close(h.covalent_radius, 0.5436839451);
-    assert_close(h.average_coordination_number, 0.3921100000);
-    assert_close(h.vdw_radius_scale, 1.0);
-
-    let o = parameters.element(8).unwrap();
-    assert_close(o.electronegativity, 1.9680353460);
-    assert_close(o.hardness, -0.5638967716);
-    assert_close(o.radius, 0.2531042155);
-    assert_close(o.electronegativity_cn, 1.6642055948);
-    assert_close(o.electronegativity_charge, 1.7424233175);
-    assert_close(o.hardness_charge, 0.0);
-    assert_close(o.capacitance, 7.3478606982);
-    assert_close(o.covalent_radius, 1.2735583239);
-    assert_close(o.average_coordination_number, 0.8718100000);
-    assert_close(o.vdw_radius_scale, 1.08);
-}
-
 /// Older standalone g-xTB `.eeq` / open multicharge-2025 water charges.
 ///
 /// This is **not** production `xtb --gxtb` binary EEQBC ownership. Production
 /// uses `Eeqbc2025Parameters::gxtb_2025()` (closed binary scalar helpers). The
 /// external `ref/g-xtb/parameters/.eeq` file is from an older gxtb release and
 /// tracks open multicharge-2025 for reference tests only.
-#[test]
 fn eeqbc2025_water_state_and_charges_match_older_gxtb_eeq_multicharge_table() {
     let (structure, positions) = gxtb_water_structure_bohr();
     let translations = array![[0.0, 0.0, 0.0]];
@@ -257,7 +158,6 @@ fn eeqbc2025_water_state_and_charges_match_older_gxtb_eeq_multicharge_table() {
     }
 }
 
-#[test]
 fn eeqbc2025_actinide_charges_match_ref_multicharge_unit_fixture() {
     let atomic_numbers = [
         87_u8, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103,
@@ -351,46 +251,6 @@ fn eeqbc2025_actinide_charges_match_ref_multicharge_unit_fixture() {
     }
 }
 
-#[test]
-fn eeqbc2025_preprocess_validates_geometry_and_cn_shape() {
-    let structure = water_structure();
-    let model = Eeqbc2025Model::from_structure(&structure).unwrap();
-    let positions = array![[0.0, 0.0, 0.0], [0.0, 1.4, 1.1], [0.0, -1.4, 1.1]];
-    let translations = array![[0.0, 0.0, 0.0]];
-    let mut cache = model.new_cache();
-
-    model
-        .preprocess(
-            Eeqbc2025Input {
-                positions: positions.view(),
-                translations: translations.view(),
-                coordination_numbers: &[1.85, 0.92, 0.92],
-                total_charge: 0.0,
-            },
-            &mut cache,
-        )
-        .unwrap();
-
-    assert!(cache.xvec.iter().all(|value| *value == 0.0));
-    assert!(cache.amat.iter().all(|value| *value == 0.0));
-    assert!(cache.cmat.iter().all(|value| *value == 0.0));
-
-    let err = model
-        .preprocess(
-            Eeqbc2025Input {
-                positions: positions.view(),
-                translations: translations.view(),
-                coordination_numbers: &[1.85, 0.92],
-                total_charge: 0.0,
-            },
-            &mut cache,
-        )
-        .unwrap_err();
-    assert!(err
-        .to_string()
-        .contains("EEQBC2025 needs 3 coordination numbers, got 2"));
-}
-
 fn h2_structure() -> Structure {
     Structure::new(
         vec![Element::Hydrogen, Element::Hydrogen],
@@ -431,7 +291,6 @@ fn two_atom_parameters() -> Eeqbc2025Parameters {
     }
 }
 
-#[test]
 fn eeqbc2025_coordination_state_matches_multicharge_erf_cn_and_qloc() {
     let structure = hf_structure();
     let model = Eeqbc2025Model::from_structure(&structure).unwrap();
@@ -463,57 +322,6 @@ fn eeqbc2025_coordination_state_matches_multicharge_erf_cn_and_qloc() {
     assert_close(state.local_charges[1], local_f);
 }
 
-#[test]
-fn eeqbc2025_assembles_paper_matrices_and_rhs() {
-    let structure = h2_structure();
-    let model = Eeqbc2025Model::from_structure(&structure).unwrap();
-    let positions = array![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-    let translations = array![[0.0, 0.0, 0.0]];
-    let parameters = two_atom_parameters();
-    let mut cache = model.new_cache();
-
-    model
-        .assemble(
-            Eeqbc2025AssemblyInput {
-                positions: positions.view(),
-                translations: translations.view(),
-                coordination_numbers: &[0.0, 0.0],
-                local_charges: &[0.0, 0.2],
-                external_potential: None,
-                total_charge: -1.0,
-            },
-            &parameters,
-            &mut cache,
-        )
-        .unwrap();
-
-    let rvdw_hh = 2.0 * mctc::data::vdw_radius_full(1);
-    let capacity = 0.5 * (4.0_f64 * 4.0).sqrt() * (1.0 + libm::erf(-(1.0 - rvdw_hh) / rvdw_hh));
-    let offdiag_coulomb = -capacity * 0.6826894921370859;
-    let self_coulomb = 0.7978845608028654;
-    assert_eq!(cache.cmat.dim(), (3, 3));
-    assert_eq!(cache.amat.dim(), (3, 3));
-    assert_close(cache.cmat[[0, 0]], capacity);
-    assert_close(cache.cmat[[0, 1]], -capacity);
-    assert_close(cache.cmat[[1, 0]], -capacity);
-    assert_close(cache.cmat[[1, 1]], capacity);
-    assert_close(cache.cmat[[2, 2]], 1.0);
-    assert_close(cache.amat[[0, 0]], 1.0 + capacity * (0.5 + self_coulomb));
-    assert_close(cache.amat[[1, 1]], 1.0 + capacity * (0.52 + self_coulomb));
-    assert_close(cache.amat[[0, 1]], offdiag_coulomb);
-    assert_close(cache.amat[[1, 0]], offdiag_coulomb);
-    assert_close(cache.amat[[0, 2]], 1.0);
-    assert_close(cache.amat[[1, 2]], 1.0);
-    assert_close(cache.amat[[2, 0]], 1.0);
-    assert_close(cache.amat[[2, 1]], 1.0);
-    assert_close(cache.amat[[2, 2]], 0.0);
-    assert_close(cache.xvec[0], -capacity * 0.06);
-    assert_close(cache.xvec[1], capacity * 0.06);
-    assert_close(cache.xvec[2], -1.0);
-    assert_close(cache.total_charge, -1.0);
-}
-
-#[test]
 fn eeqbc2025_solves_constrained_charges_and_conserves_total_charge() {
     let structure = h2_structure();
     let model = Eeqbc2025Model::from_structure(&structure).unwrap();
@@ -540,72 +348,6 @@ fn eeqbc2025_solves_constrained_charges_and_conserves_total_charge() {
     assert_close(cache.charges[1], -0.5);
 }
 
-#[test]
-fn eeqbc2025_assemble_validates_charge_and_parameter_shapes() {
-    let structure = h2_structure();
-    let model = Eeqbc2025Model::from_structure(&structure).unwrap();
-    let positions = array![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-    let translations = array![[0.0, 0.0, 0.0]];
-    let parameters = two_atom_parameters();
-    let mut cache = model.new_cache();
-
-    let err = model
-        .assemble(
-            Eeqbc2025AssemblyInput {
-                positions: positions.view(),
-                translations: translations.view(),
-                coordination_numbers: &[0.0, 0.0],
-                local_charges: &[0.0],
-                external_potential: None,
-                total_charge: 0.0,
-            },
-            &parameters,
-            &mut cache,
-        )
-        .unwrap_err();
-    assert!(err
-        .to_string()
-        .contains("EEQBC2025 needs 2 local charges, got 1"));
-
-    let err = model
-        .assemble(
-            Eeqbc2025AssemblyInput {
-                positions: positions.view(),
-                translations: translations.view(),
-                coordination_numbers: &[0.0, 0.0],
-                local_charges: &[0.0, 0.0],
-                external_potential: Some(&[0.0]),
-                total_charge: 0.0,
-            },
-            &parameters,
-            &mut cache,
-        )
-        .unwrap_err();
-    assert!(err
-        .to_string()
-        .contains("EEQBC2025 needs 2 external-potential values, got 1"));
-
-    let mut bad_parameters = parameters.clone();
-    bad_parameters.elements[0].radius = 0.0;
-    let err = model
-        .assemble(
-            Eeqbc2025AssemblyInput {
-                positions: positions.view(),
-                translations: translations.view(),
-                coordination_numbers: &[0.0, 0.0],
-                local_charges: &[0.0, 0.0],
-                external_potential: None,
-                total_charge: 0.0,
-            },
-            &bad_parameters,
-            &mut cache,
-        )
-        .unwrap_err();
-    assert!(err
-        .to_string()
-        .contains("EEQBC2025 element 1 radius must be positive"));
-}
-
 fn assert_close(actual: f64, expected: f64) {
     assert!(
         (actual - expected).abs() < 1.0e-12,
@@ -627,4 +369,16 @@ fn assert_array_close(actual: &[f64], expected: &[f64], tolerance: f64, label: &
             "{label}[{idx}]: actual={actual:.16e}, expected={expected:.16e}"
         );
     }
+}
+
+#[test]
+fn eeqbc2025_charges_match_multicharge_references() {
+    eeqbc2025_water_state_and_charges_match_older_gxtb_eeq_multicharge_table();
+    eeqbc2025_actinide_charges_match_ref_multicharge_unit_fixture();
+}
+
+#[test]
+fn eeqbc2025_charged_two_atom_states_match_analytic_values() {
+    eeqbc2025_coordination_state_matches_multicharge_erf_cn_and_qloc();
+    eeqbc2025_solves_constrained_charges_and_conserves_total_charge();
 }

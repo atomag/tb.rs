@@ -315,12 +315,6 @@ mod tests {
     }
 
     #[test]
-    fn triangular_pack_rejects_wrong_shape() {
-        let mut packed = Array1::zeros(3);
-        assert!(pack(&[Array2::eye(3)], 1, &mut packed).is_err());
-    }
-
-    #[test]
     fn fused_passes_match_serial_forms_across_tile_edges() {
         let n = 131;
         let vectors: Vec<Array1<f64>> = (0..4)

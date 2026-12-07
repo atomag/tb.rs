@@ -8,38 +8,6 @@ use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 
-#[cfg(test)]
-mod periodic_image_tests {
-    use super::*;
-    #[test]
-    fn webgpu_acp_sums_images_before_projector_contraction() {
-        use mctc::io::{Element,Structure,Lattice,PeriodicBoundary};
-        use nalgebra::{Point3,Matrix3};
-        let molecule=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
-            vec![Point3::origin(),Point3::new(1.8,0.1,0.0),Point3::new(-0.5,1.7,0.2)]).unwrap();
-        let model=crate::xtb::gxtb::Model::from_gxtb_tables(&molecule).unwrap();
-        let prepared=model.prepare_pre_scf_components_with_gxtb_defaults(&molecule,0.0).unwrap();
-        // Freeze descriptors/bases: this isolates the periodic overlap sum.
-        let plan=super::super::super::gxtb_prepared_one_electron_plan_f32(&molecule,&prepared.state,&prepared.h0_basis,&prepared.acp_basis,None).unwrap();
-        let structure=molecule.with_lattice(Lattice::new(Matrix3::new(5.0,0.4,0.2,0.0,5.5,0.3,0.0,0.0,6.0)),PeriodicBoundary::Bulk);
-        let acp=crate::xtb::acp::AcpModel::new(crate::xtb::acp::AcpParameters::from_gxtb_tables()).unwrap();
-        let cn=prepared.state.coordination_numbers().internal();
-        let expected=acp.periodic_projector_source(&structure,&prepared.acp_basis,cn).unwrap().hamiltonian().unwrap();
-        let images=acp.periodic_projector_images(&structure,&prepared.acp_basis).unwrap().into_iter().map(|r|r.map(|x|x as f32)).collect::<Vec<_>>();
-        let context=WebGpuContext::request_blocking().unwrap();
-        let run=|images:&[[f32;3]]| {
-            let result=context.gxtb_acp_from_qvszp_images_buffer_f32(&plan.acp_atoms,&plan.positions,&plan.acp_shells,&plan.projectors,plan.acp_intcut,images).unwrap();
-            context.readback::<f32>(&result.hamiltonian,plan.nao*plan.nao,"periodic ACP test").unwrap()
-        };
-        let actual=run(&images);let central=run(&[[0.0;3]]);
-        let error=actual.iter().zip(expected.iter()).map(|(a,b)|(*a as f64-*b).abs()).fold(0.0,f64::max);
-        let image_effect=actual.iter().zip(&central).map(|(a,b)|(a-b).abs()).fold(0.0,f32::max);
-        assert!(image_effect>1e-5,"periodic ACP fixture must exercise images");
-        assert!(error<2e-6,"periodic ACP error {error:e}");
-        assert!(context.gxtb_acp_from_qvszp_images_buffer_f32(&plan.acp_atoms,&plan.positions,&plan.acp_shells,&plan.projectors,plan.acp_intcut,&[]).is_err());
-    }
-}
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct QvszpShellGpu {

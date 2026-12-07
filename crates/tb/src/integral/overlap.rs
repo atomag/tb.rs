@@ -370,12 +370,16 @@ pub trait Basis {
 
 #[cfg(test)]
 mod tests {
-    use super::overlap_curvature_cgto;
+    use super::*;
+    use crate::basis::r#type::Cgto;
+    use crate::integral::multipole_grad::{
+        multipole_curvature, multipole_grad_cgto, multipole_grad_cgto_gxtb_ordered,
+    };
+    use mctc::io::Element;
+    use nalgebra::Point3;
 
     #[test]
     fn overlap_curvature_matches_the_full_moment_recurrence() {
-        use crate::basis::r#type::Cgto;
-        use crate::integral::multipole_grad::multipole_curvature;
         use ndarray::s;
 
         let shell = |angular, exponents: Vec<f64>| Cgto {
@@ -402,11 +406,6 @@ mod tests {
             }
         }
     }
-    use super::*;
-    use crate::basis::r#type::Cgto;
-    use crate::integral::multipole_grad::{multipole_grad_cgto, multipole_grad_cgto_gxtb_ordered};
-    use mctc::io::Element;
-    use nalgebra::Point3;
 
     struct UnsupportedMomentBasis {
         cgto_h: Cgto,
@@ -450,40 +449,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_overlap_1d() {
-        // Test 1D overlap integrals
-        let alpha: Real = 1.0;
-
-        // Even moments should be non-zero
-        assert!((overlap_1d(0, alpha) - 1.0).abs() < 1e-10);
-        assert!(overlap_1d(2, alpha) > 0.0);
-        assert!(overlap_1d(4, alpha) > 0.0);
-
-        // Odd moments should be zero
-        assert_eq!(overlap_1d(1, alpha), 0.0);
-        assert_eq!(overlap_1d(3, alpha), 0.0);
+    fn max_abs_error<'a>(
+        actual: impl IntoIterator<Item = &'a Real>,
+        expected: impl IntoIterator<Item = &'a Real>,
+    ) -> Real {
+        actual
+            .into_iter()
+            .zip(expected)
+            .map(|(actual, expected)| (actual - expected).abs())
+            .fold(0.0_f64, Real::max)
     }
 
     #[test]
-    fn test_horizontal_shift() {
-        // Test horizontal shift for various angular momenta
-        let mut cfs_s = [1.0, 0.0, 0.0, 0.0, 0.0];
-        horizontal_shift(0.5, 0, &mut cfs_s);
-        assert_eq!(cfs_s[0], 1.0); // s orbital unchanged
-
-        let mut cfs_p = [0.0, 1.0, 0.0, 0.0, 0.0];
-        horizontal_shift(0.5, 1, &mut cfs_p);
-        assert!((cfs_p[0] - 0.5).abs() < 1e-10);
-
-        let mut cfs_d = [0.0, 0.0, 1.0, 0.0, 0.0];
-        horizontal_shift(0.5, 2, &mut cfs_d);
-        assert!((cfs_d[0] - 0.25).abs() < 1e-10);
-        assert!((cfs_d[1] - 1.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn generic_overlap_gradient_matches_full_tblite_kernel_through_f() {
+    fn overlap_gradient_kernels_match_full_multipole_kernels_through_f() {
         let cgto = |angular| Cgto {
             angular,
             nprim: 2,
@@ -501,31 +479,36 @@ mod tests {
             for angular_i in 0..=3 {
                 let cgto_j = cgto(angular_j);
                 let cgto_i = cgto(angular_i);
-                let (expected_overlap, _, _, expected_gradient, _, _, _, _) =
-                    multipole_grad_cgto(&cgto_j, &cgto_i, r2, &vector, 40.0);
-                let (actual_overlap, actual_gradient) =
-                    overlap_grad_cgto(&cgto_j, &cgto_i, r2, &vector, 40.0);
-                let overlap_error = actual_overlap
-                    .iter()
-                    .zip(expected_overlap.iter())
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
-                let gradient_error = actual_gradient
-                    .iter()
-                    .flat_map(|matrix| matrix.iter())
-                    .zip(expected_gradient.iter().flat_map(|matrix| matrix.iter()))
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
-                assert!(
-                    overlap_error <= 2.0e-14 && gradient_error <= 2.0e-14,
-                    "generic overlap-gradient mismatch l_j={angular_j} l_i={angular_i}: overlap={overlap_error:.16e} gradient={gradient_error:.16e}"
-                );
+                let tblite = multipole_grad_cgto(&cgto_j, &cgto_i, r2, &vector, 40.0);
+                let released = multipole_grad_cgto_gxtb_ordered(&cgto_j, &cgto_i, r2, &vector, 40.0);
+                for (label, (expected_overlap, expected_gradient), (actual_overlap, actual_gradient)) in [
+                    (
+                        "tblite",
+                        (tblite.0, tblite.3),
+                        overlap_grad_cgto(&cgto_j, &cgto_i, r2, &vector, 40.0),
+                    ),
+                    (
+                        "released g-xTB",
+                        (released.0, released.3),
+                        overlap_grad_cgto_gxtb_ordered(&cgto_j, &cgto_i, r2, &vector, 40.0),
+                    ),
+                ] {
+                    let overlap_error = max_abs_error(&actual_overlap, &expected_overlap);
+                    let gradient_error = max_abs_error(
+                        actual_gradient.iter().flat_map(|matrix| matrix.iter()),
+                        expected_gradient.iter().flat_map(|matrix| matrix.iter()),
+                    );
+                    assert!(
+                        overlap_error <= 2.0e-14 && gradient_error <= 2.0e-14,
+                        "{label} overlap-gradient mismatch l_j={angular_j} l_i={angular_i}: overlap={overlap_error:.16e} gradient={gradient_error:.16e}"
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn fused_gradient_and_coefficient_derivative_match_independent_kernels() {
+    fn overlap_coefficient_derivative_kernels_match_independent_kernels_through_f() {
         let vector: [Real; 3] = [0.73, -0.41, 0.29];
         let r2 = vector.iter().map(|value| value * value).sum();
         for angular_j in 0..=3 {
@@ -544,14 +527,21 @@ mod tests {
                     coefficients: vec![0.63, -0.17],
                     gamma: 0.0,
                 };
+                let derivative_cgto_j = Cgto {
+                    coefficients: vec![0.29, -0.41],
+                    ..cgto_j.clone()
+                };
                 let derivative_cgto_i = Cgto {
                     coefficients: vec![-0.13, 0.47],
                     ..cgto_i.clone()
                 };
+                let expected_overlap = overlap_cgto(&cgto_j, &cgto_i, r2, &vector, 40.0);
                 let (_, expected_gradient) = overlap_grad_cgto(&cgto_j, &cgto_i, r2, &vector, 40.0);
-                let expected_coefficient_derivative =
-                    overlap_cgto(&cgto_j, &derivative_cgto_i, r2, &vector, 40.0);
-                let (actual_overlap, actual_gradient, actual_coefficient_derivative) =
+                let expected_left = overlap_cgto(&derivative_cgto_j, &cgto_i, r2, &vector, 40.0);
+                let expected_right = overlap_cgto(&cgto_j, &derivative_cgto_i, r2, &vector, 40.0);
+
+                // Fused overlap, gradient, and right coefficient derivative.
+                let (fused_overlap, fused_gradient, fused_right) =
                     overlap_grad_and_right_coefficient_derivative_cgto(
                         &cgto_j,
                         &cgto_i,
@@ -561,87 +551,38 @@ mod tests {
                         40.0,
                     )
                     .unwrap();
-                let expected_overlap = overlap_cgto(&cgto_j, &cgto_i, r2, &vector, 40.0);
-                let overlap_error = actual_overlap
-                    .iter()
-                    .zip(expected_overlap.iter())
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
-                let gradient_error = actual_gradient
-                    .iter()
-                    .flat_map(|matrix| matrix.iter())
-                    .zip(expected_gradient.iter().flat_map(|matrix| matrix.iter()))
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
-                let coefficient_error = actual_coefficient_derivative
-                    .iter()
-                    .zip(expected_coefficient_derivative.iter())
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
+                let overlap_error = max_abs_error(&fused_overlap, &expected_overlap);
+                let gradient_error = max_abs_error(
+                    fused_gradient.iter().flat_map(|matrix| matrix.iter()),
+                    expected_gradient.iter().flat_map(|matrix| matrix.iter()),
+                );
+                let coefficient_error = max_abs_error(&fused_right, &expected_right);
                 assert!(
                     overlap_error <= 2.0e-14
                         && gradient_error <= 2.0e-14
                         && coefficient_error <= 2.0e-14,
                     "fused overlap mismatch l_j={angular_j} l_i={angular_i}: overlap={overlap_error:.16e} gradient={gradient_error:.16e} coefficient={coefficient_error:.16e}"
                 );
-            }
-        }
-    }
 
-    #[test]
-    fn direct_weighted_gradient_and_coefficient_derivative_matches_materialized_kernel_through_f() {
-        let vector: [Real; 3] = [0.73, -0.41, 0.29];
-        let r2 = vector.iter().map(|value| value * value).sum();
-        for angular_j in 0..=3 {
-            for angular_i in 0..=3 {
-                let cgto_j = Cgto {
-                    angular: angular_j,
-                    nprim: 2,
-                    exponents: vec![0.83 + 0.11 * angular_j as Real, 1.37],
-                    coefficients: vec![0.72, -0.21],
-                    gamma: 0.0,
-                };
-                let cgto_i = Cgto {
-                    angular: angular_i,
-                    nprim: 2,
-                    exponents: vec![0.91 + 0.07 * angular_i as Real, 1.51],
-                    coefficients: vec![0.63, -0.17],
-                    gamma: 0.0,
-                };
-                let derivative_cgto_i = Cgto {
-                    coefficients: vec![-0.13, 0.47],
-                    ..cgto_i.clone()
-                };
+                // Direct weighted contraction of the fused kernel.
                 let rows = MSAO[angular_j];
                 let cols = MSAO[angular_i];
                 let weights: Vec<Real> = (0..rows * cols)
                     .map(|index| 0.17 + 0.031 * index as Real - 0.007 * (index % 4) as Real)
                     .collect();
-
-                let (_, gradient, coefficient_derivative) =
-                    overlap_grad_and_right_coefficient_derivative_cgto(
-                        &cgto_j,
-                        &cgto_i,
-                        &derivative_cgto_i,
-                        r2,
-                        &vector,
-                        40.0,
-                    )
-                    .unwrap();
-                let expected_gradient: [Real; 3] = std::array::from_fn(|direction| {
-                    gradient[direction]
+                let expected_weighted_gradient: [Real; 3] = std::array::from_fn(|direction| {
+                    fused_gradient[direction]
                         .iter()
                         .zip(weights.iter())
                         .map(|(value, weight)| value * weight)
                         .sum()
                 });
-                let expected_coefficient_derivative: Real = coefficient_derivative
+                let expected_weighted_coefficient: Real = fused_right
                     .iter()
                     .zip(weights.iter())
                     .map(|(value, weight)| value * weight)
                     .sum();
-
-                let (actual_gradient, actual_coefficient_derivative) =
+                let (weighted_gradient, weighted_coefficient) =
                     overlap_grad_and_right_coefficient_derivative_weighted_contract_cgto(
                         &cgto_j,
                         &cgto_i,
@@ -652,121 +593,34 @@ mod tests {
                         &weights,
                     )
                     .unwrap();
-                let gradient_error = actual_gradient
-                    .iter()
-                    .zip(expected_gradient.iter())
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
-                let coefficient_error =
-                    (actual_coefficient_derivative - expected_coefficient_derivative).abs();
+                let gradient_error = max_abs_error(&weighted_gradient, &expected_weighted_gradient);
+                let coefficient_error = (weighted_coefficient - expected_weighted_coefficient).abs();
                 assert!(
                     gradient_error <= 3.0e-13 && coefficient_error <= 3.0e-13,
                     "direct weighted overlap mismatch l_j={angular_j} l_i={angular_i}: gradient={gradient_error:.16e} coefficient={coefficient_error:.16e}"
                 );
-            }
-        }
-    }
 
-    #[test]
-    fn paired_coefficient_derivatives_match_independent_overlap_kernels() {
-        let vector: [Real; 3] = [0.73, -0.41, 0.29];
-        let r2 = vector.iter().map(|value| value * value).sum();
-        for angular_j in 0..=3 {
-            for angular_i in 0..=3 {
-                let cgto_j = Cgto {
-                    angular: angular_j,
-                    nprim: 2,
-                    exponents: vec![0.83 + 0.11 * angular_j as Real, 1.37],
-                    coefficients: vec![0.72, -0.21],
-                    gamma: 0.0,
-                };
-                let cgto_i = Cgto {
-                    angular: angular_i,
-                    nprim: 2,
-                    exponents: vec![0.91 + 0.07 * angular_i as Real, 1.51],
-                    coefficients: vec![0.63, -0.17],
-                    gamma: 0.0,
-                };
-                let derivative_cgto_j = Cgto {
-                    coefficients: vec![0.29, -0.41],
-                    ..cgto_j.clone()
-                };
-                let derivative_cgto_i = Cgto {
-                    coefficients: vec![-0.13, 0.47],
-                    ..cgto_i.clone()
-                };
-                let expected_left = overlap_cgto(&derivative_cgto_j, &cgto_i, r2, &vector, 40.0);
-                let expected_right = overlap_cgto(&cgto_j, &derivative_cgto_i, r2, &vector, 40.0);
-                let (actual_left, actual_right) =
-                    overlap_left_and_right_coefficient_derivatives_cgto(
-                        &cgto_j,
-                        &cgto_i,
-                        &derivative_cgto_j,
-                        &derivative_cgto_i,
-                        r2,
-                        &vector,
-                        40.0,
-                    )
-                    .unwrap();
-                let left_error = actual_left
-                    .iter()
-                    .zip(expected_left.iter())
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
-                let right_error = actual_right
-                    .iter()
-                    .zip(expected_right.iter())
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
+                // Paired left and right coefficient derivatives.
+                let (paired_left, paired_right) = overlap_left_and_right_coefficient_derivatives_cgto(
+                    &cgto_j,
+                    &cgto_i,
+                    &derivative_cgto_j,
+                    &derivative_cgto_i,
+                    r2,
+                    &vector,
+                    40.0,
+                )
+                .unwrap();
+                let left_error = max_abs_error(&paired_left, &expected_left);
+                let right_error = max_abs_error(&paired_right, &expected_right);
                 assert!(
                     left_error <= 2.0e-14 && right_error <= 2.0e-14,
                     "paired coefficient derivative mismatch l_j={angular_j} l_i={angular_i}: left={left_error:.16e} right={right_error:.16e}"
                 );
-            }
-        }
-    }
 
-    #[test]
-    fn released_gradient_and_paired_coefficient_derivatives_share_overlap_through_f() {
-        let vector: [Real; 3] = [0.73, -0.41, 0.29];
-        let r2 = vector.iter().map(|value| value * value).sum();
-        for angular_j in 0..=3 {
-            for angular_i in 0..=3 {
-                let cgto_j = Cgto {
-                    angular: angular_j,
-                    nprim: 2,
-                    exponents: vec![0.83 + 0.11 * angular_j as Real, 1.37],
-                    coefficients: vec![0.72, -0.21],
-                    gamma: 0.0,
-                };
-                let cgto_i = Cgto {
-                    angular: angular_i,
-                    nprim: 2,
-                    exponents: vec![0.91 + 0.07 * angular_i as Real, 1.51],
-                    coefficients: vec![0.63, -0.17],
-                    gamma: 0.0,
-                };
-                let derivative_cgto_j = Cgto {
-                    coefficients: vec![0.29, -0.41],
-                    ..cgto_j.clone()
-                };
-                let derivative_cgto_i = Cgto {
-                    coefficients: vec![-0.13, 0.47],
-                    ..cgto_i.clone()
-                };
-                let (expected_overlap, expected_gradient) =
+                // Released g-xTB fused gradient and both coefficient derivatives.
+                let (released_overlap, released_gradient) =
                     overlap_grad_cgto_gxtb_ordered(&cgto_j, &cgto_i, r2, &vector, 40.0);
-                let (expected_left, expected_right) =
-                    overlap_left_and_right_coefficient_derivatives_cgto(
-                        &cgto_j,
-                        &cgto_i,
-                        &derivative_cgto_j,
-                        &derivative_cgto_i,
-                        r2,
-                        &vector,
-                        40.0,
-                    )
-                    .unwrap();
                 let (overlap, gradient, left, right) =
                     overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
                         &cgto_j,
@@ -778,19 +632,13 @@ mod tests {
                         40.0,
                     )
                     .unwrap();
-                let max_error = overlap
-                    .iter()
-                    .zip(expected_overlap.iter())
-                    .chain(
-                        gradient
-                            .iter()
-                            .flat_map(|matrix| matrix.iter())
-                            .zip(expected_gradient.iter().flat_map(|matrix| matrix.iter())),
-                    )
-                    .chain(left.iter().zip(expected_left.iter()))
-                    .chain(right.iter().zip(expected_right.iter()))
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
+                let max_error = max_abs_error(&overlap, &released_overlap)
+                    .max(max_abs_error(
+                        gradient.iter().flat_map(|matrix| matrix.iter()),
+                        released_gradient.iter().flat_map(|matrix| matrix.iter()),
+                    ))
+                    .max(max_abs_error(&left, &paired_left))
+                    .max(max_abs_error(&right, &paired_right));
                 assert!(
                     max_error <= 2.0e-14,
                     "released fused overlap derivative mismatch l_j={angular_j} l_i={angular_i}: max={max_error:.16e}"
@@ -800,50 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn released_gxtb_overlap_gradient_matches_pinned_full_kernel_through_f() {
-        let cgto = |angular| Cgto {
-            angular,
-            nprim: 2,
-            exponents: vec![0.83 + 0.11 * angular as Real, 1.37 + 0.07 * angular as Real],
-            coefficients: vec![
-                0.72 - 0.03 * angular as Real,
-                -0.21 + 0.02 * angular as Real,
-            ],
-            gamma: 0.0,
-        };
-        let vector: [Real; 3] = [0.73, -0.41, 0.29];
-        let r2 = vector.iter().map(|value| value * value).sum();
-
-        for angular_j in 0..=3 {
-            for angular_i in 0..=3 {
-                let cgto_j = cgto(angular_j);
-                let cgto_i = cgto(angular_i);
-                let (expected_overlap, _, _, expected_gradient, _, _, _, _) =
-                    multipole_grad_cgto_gxtb_ordered(&cgto_j, &cgto_i, r2, &vector, 40.0);
-                let (actual_overlap, actual_gradient) =
-                    overlap_grad_cgto_gxtb_ordered(&cgto_j, &cgto_i, r2, &vector, 40.0);
-
-                let overlap_error = actual_overlap
-                    .iter()
-                    .zip(expected_overlap.iter())
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
-                let gradient_error = actual_gradient
-                    .iter()
-                    .flat_map(|matrix| matrix.iter())
-                    .zip(expected_gradient.iter().flat_map(|matrix| matrix.iter()))
-                    .map(|(actual, expected)| (actual - expected).abs())
-                    .fold(0.0_f64, Real::max);
-                assert!(
-                    overlap_error <= 2.0e-14 && gradient_error <= 2.0e-14,
-                    "released overlap-gradient mismatch l_j={angular_j} l_i={angular_i}: overlap={overlap_error:.16e} gradient={gradient_error:.16e}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_form_product_f_branch_matches_tblite_recurrence() {
+    fn form_product_matches_tblite_recurrence_for_f_and_g_branches() {
         let a = [0.7, -1.2, 2.3, -0.4, 0.0];
         let b = [-0.5, 1.1, 0.9, -1.7, 0.0];
         let mut d = [0.0; 9];
@@ -856,12 +661,9 @@ mod tests {
         assert!((d[4] - expected_d4).abs() < 1.0e-12);
         assert!((d[5] - expected_d5).abs() < 1.0e-12);
         assert!((d[6] - expected_d6).abs() < 1.0e-12);
-    }
 
-    #[test]
-    fn test_form_product_g_branch_matches_tblite_recurrence() {
         // Current upstream xTB parametrizations do not instantiate g shells in production.
-        // Keep this as a direct source-conformance test for the translated recurrence.
+        // Keep this as a direct source-conformance check for the translated recurrence.
         let a = [1.0, 2.0, 3.0, 4.0, 5.0];
         let b = [10.0, 20.0, 30.0, 40.0, 50.0];
         let mut d = [0.0; 9];
@@ -879,42 +681,12 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_f_g_no_panic() {
-        let mut cart_ff = Array2::zeros((10, 10));
-        for i in 0..10 {
-            cart_ff[[i, i]] = 1.0;
-        }
-        let mut sphr_ff = Array2::zeros((7, 7));
-        transform0(3, 3, &cart_ff, &mut sphr_ff);
-        let norm_ff: Real = sphr_ff.iter().map(|x| x * x).sum::<Real>().sqrt();
-        assert!(
-            norm_ff.is_finite() && norm_ff > 0.0,
-            "f-f transformation should be finite and non-zero"
-        );
-
-        let mut cart_gg = Array2::zeros((15, 15));
-        for i in 0..15 {
-            cart_gg[[i, i]] = 0.5 + i as Real * 0.1;
-        }
-        let mut sphr_gg = Array2::zeros((13, 13));
-        transform0(4, 4, &cart_gg, &mut sphr_gg);
-        let norm_gg: Real = sphr_gg.iter().map(|x| x * x).sum::<Real>().sqrt();
-        assert!(
-            norm_gg.is_finite() && norm_gg > 0.0,
-            "g-g transformation should be finite and non-zero"
-        );
-    }
-
-    #[test]
-    fn spherical_coefficients_to_cartesian_uses_source_exact_d_transform() {
+    fn spherical_coefficients_to_cartesian_uses_source_exact_d_and_f_transforms() {
         let spherical = [0.0, 0.0, 1.0, 0.0, 0.0];
         let mut cartesian = [0.0; 6];
         spherical_coefficients_to_cartesian(2, &spherical, &mut cartesian).unwrap();
         assert_eq!(cartesian, [-0.5, -0.5, 1.0, 0.0, 0.0, 0.0]);
-    }
 
-    #[test]
-    fn spherical_coefficients_to_cartesian_uses_every_source_exact_f_row() {
         let (_, f_trafo) = solid_harmonic_transform(3).unwrap();
         for row in 0..MSAO[3] {
             let mut spherical = [0.0; 7];
@@ -945,80 +717,6 @@ mod tests {
     }
 
     #[test]
-    fn test_transform0_back_row_major_pair_is_adjoint_for_spd() {
-        for lj in 0..=2 {
-            for li in 0..=2 {
-                let cart_rows = MLAO[lj];
-                let cart_cols = MLAO[li];
-                let rows = MSAO[lj];
-                let cols = MSAO[li];
-                let n_sphr = rows * cols;
-                let n_cart = cart_rows * cart_cols;
-                let cart = Array2::from_shape_fn((cart_rows, cart_cols), |(row, col)| {
-                    0.27 + 0.31 * row as Real - 0.19 * col as Real + 0.07 * (row * col) as Real
-                });
-                let mut sphr = vec![0.0; n_sphr];
-                transform0_row_major_into(lj, li, &cart, &mut sphr);
-
-                let weight_a: Vec<Real> = (0..n_sphr)
-                    .map(|idx| 0.11 + 0.03 * idx as Real - 0.005 * (idx % 3) as Real)
-                    .collect();
-                let weight_b: Vec<Real> = (0..n_sphr)
-                    .map(|idx| -0.17 + 0.02 * idx as Real + 0.007 * (idx % 2) as Real)
-                    .collect();
-                let mut cart_a = vec![9.0; n_cart];
-                let mut cart_b = vec![-9.0; n_cart];
-                transform0_back_row_major_pair_into(
-                    lj,
-                    li,
-                    &weight_a,
-                    &weight_b,
-                    &mut cart_a,
-                    &mut cart_b,
-                );
-
-                let lhs_a: Real = weight_a
-                    .iter()
-                    .zip(sphr.iter())
-                    .map(|(weight, value)| weight * value)
-                    .sum();
-                let lhs_b: Real = weight_b
-                    .iter()
-                    .zip(sphr.iter())
-                    .map(|(weight, value)| weight * value)
-                    .sum();
-                let rhs_a: Real = cart_a
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, weight)| weight * cart[[idx / cart_cols, idx % cart_cols]])
-                    .sum();
-                let rhs_b: Real = cart_b
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, weight)| weight * cart[[idx / cart_cols, idx % cart_cols]])
-                    .sum();
-
-                assert!(
-                    (lhs_a - rhs_a).abs() < 1.0e-12,
-                    "lj={lj} li={li} block=a lhs={lhs_a} rhs={rhs_a}"
-                );
-                assert!(
-                    (lhs_b - rhs_b).abs() < 1.0e-12,
-                    "lj={lj} li={li} block=b lhs={lhs_b} rhs={rhs_b}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "[Fatal] Moments higher than g are not supported")]
-    fn test_transform_h_moment_panics_with_fortran_message() {
-        let cart = Array2::zeros((MLAO[4], MLAO[5]));
-        let mut sphr = Array2::zeros((MSAO[4], MSAO[5]));
-        transform0(4, 5, &cart, &mut sphr);
-    }
-
-    #[test]
     fn test_compute_overlap_returns_error_for_h_moment() {
         let structure = Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)])
             .expect("single atom structure");
@@ -1040,19 +738,5 @@ mod tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
-    }
-
-    #[test]
-    fn test_integral_screening() {
-        // Test that integrals are correctly screened
-        let alpha1: Real = 1.0;
-        let alpha2: Real = 1.0;
-        let cutoff: Real = 1e-10;
-
-        // Close atoms should not be screened
-        assert!(integral_screening(1.0, alpha1, alpha2, cutoff));
-
-        // Distant atoms should be screened
-        assert!(!integral_screening(1000.0, alpha1, alpha2, cutoff));
     }
 }

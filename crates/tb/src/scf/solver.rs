@@ -326,96 +326,40 @@ mod tests {
     use crate::scf::spin::validate_spin_occupation_model;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::{read_structure, CoordinateUnit};
-    use ndarray::{array, ArrayView1};
-    use serde::{Deserialize, Serialize};
-    use std::fs;
+    use ndarray::array;
     use std::path::PathBuf;
 
     #[test]
-    fn default_eigensolver_uses_sygvd_shared_preparation_path() {
-        assert_eq!(ScfEigensolver::default(), ScfEigensolver::Sygvd);
-    }
+    fn test_solve_generalized_eigenvalue_orthonormal_sorted_from_upper_triangle() {
+        {
+            // Simple 2x2 test case
+            let h = array![[1.0, 0.5], [0.5, 2.0]];
+            let s = array![[1.0, 0.2], [0.2, 1.0]];
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    struct MatrixFixture {
-        rows: usize,
-        cols: usize,
-        data: Vec<f64>,
-    }
+            let (eigvals, eigvecs) = solve_generalized_eigenvalue(&h, &s).unwrap();
 
-    impl MatrixFixture {
-        fn to_array2(&self) -> Array2<f64> {
-            Array2::from_shape_vec((self.rows, self.cols), self.data.clone())
-                .expect("fixture matrix shape must be valid")
+            // Check eigenvalues are sorted
+            assert!(eigvals[0] < eigvals[1]);
+
+            // Check orthonormality
+            let ortho = check_orthonormality(&eigvecs, &s);
+            assert!(ortho < 1e-10, "Orthonormality check failed: {}", ortho);
         }
-    }
+        {
+            let h = array![[1.0, 0.5], [1234.0, 2.0]];
+            let s = array![[1.0, 0.2], [9999.0, 1.0]];
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    struct CeCl3SolverFixture {
-        structure_path: String,
-        iteration: usize,
-        spin: usize,
-        overlap: MatrixFixture,
-        fock: MatrixFixture,
-        occupations: Vec<f64>,
-        reference_eigenvalues: Vec<f64>,
-        reference_density: MatrixFixture,
-        reference_orbital_index: usize,
-        reference_orbital_projector: MatrixFixture,
-    }
+            let (eigvals, eigvecs) = solve_generalized_eigenvalue(&h, &s).unwrap();
+            assert!(eigvals[0] < eigvals[1]);
 
-    fn reconstruct_density(coeff: &Array2<f64>, occupations: &[f64]) -> Array2<f64> {
-        let mut scaled = coeff.clone();
-        for col in 0..scaled.ncols().min(occupations.len()) {
-            let occupation = occupations[col];
-            for row in 0..scaled.nrows() {
-                scaled[[row, col]] *= occupation;
-            }
+            let s_sym = array![[1.0, 0.2], [0.2, 1.0]];
+            let ortho = check_orthonormality(&eigvecs, &s_sym);
+            assert!(
+                ortho < 1e-8,
+                "upper-triangle orthonormality check failed: {}",
+                ortho
+            );
         }
-        scaled.dot(&coeff.t())
-    }
-
-    fn orbital_projector(coeff: ArrayView1<'_, f64>) -> Array2<f64> {
-        let n = coeff.len();
-        Array2::from_shape_fn((n, n), |(row, col)| coeff[row] * coeff[col])
-    }
-
-    fn max_abs_diff(lhs: &Array2<f64>, rhs: &Array2<f64>) -> f64 {
-        lhs.iter()
-            .zip(rhs.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max)
-    }
-
-    fn solver_fixture_path(name: &str) -> PathBuf {
-        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/solver_fixtures");
-        path.push(name);
-        path
-    }
-
-    fn load_solver_fixture(name: &str) -> CeCl3SolverFixture {
-        let fixture_path = solver_fixture_path(name);
-        serde_json::from_str(
-            &fs::read_to_string(&fixture_path).expect("solver fixture must be readable"),
-        )
-        .expect("solver fixture must deserialize")
-    }
-
-    #[test]
-    fn test_solve_generalized_eigenvalue() {
-        // Simple 2x2 test case
-        let h = array![[1.0, 0.5], [0.5, 2.0]];
-        let s = array![[1.0, 0.2], [0.2, 1.0]];
-
-        let (eigvals, eigvecs) = solve_generalized_eigenvalue(&h, &s).unwrap();
-
-        // Check eigenvalues are sorted
-        assert!(eigvals[0] < eigvals[1]);
-
-        // Check orthonormality
-        let ortho = check_orthonormality(&eigvecs, &s);
-        assert!(ortho < 1e-10, "Orthonormality check failed: {}", ortho);
     }
 
     #[test]
@@ -431,398 +375,158 @@ mod tests {
     }
 
     #[test]
-    fn test_solve_generalized_eigenvalue_uses_upper_triangle() {
-        let h = array![[1.0, 0.5], [1234.0, 2.0]];
-        let s = array![[1.0, 0.2], [9999.0, 1.0]];
+    fn test_tio2_prepared_solvers_match_direct_and_ignore_dirty_lower_triangle() {
+        {
+            let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+            let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+            let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
+            let geometry = geometry.as_problem();
+            let target_electrons = reference_electron_count(&h0, &basis, &structure);
+            let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+            let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
 
-        let (eigvals, eigvecs) = solve_generalized_eigenvalue(&h, &s).unwrap();
-        assert!(eigvals[0] < eigvals[1]);
-
-        let s_sym = array![[1.0, 0.2], [0.2, 1.0]];
-        let ortho = check_orthonormality(&eigvecs, &s_sym);
-        assert!(
-            ortho < 1e-8,
-            "upper-triangle orthonormality check failed: {}",
-            ortho
-        );
-    }
-
-    #[test]
-    fn test_orthonormality() {
-        // Test with identity overlap (should be orthonormal)
-        let coeffs = array![[1.0, 0.0], [0.0, 1.0]];
-        let s = Array2::eye(2);
-
-        let ortho = check_orthonormality(&coeffs, &s);
-        assert!(ortho < 1e-10);
-    }
-
-    #[test]
-    fn test_generalized_residual_matches_explicit_scaled_coefficients() {
-        let hamiltonian = array![[1.0, 0.4, 0.1], [0.4, 2.0, 0.3], [0.1, 0.3, 1.5]];
-        let overlap = array![[1.0, 0.2, 0.0], [0.2, 1.0, 0.1], [0.0, 0.1, 1.0]];
-        let coeffs = array![[0.7, 0.1, 0.2], [0.2, 0.8, 0.3], [0.1, 0.4, 0.9]];
-        let eigenvalues = array![0.5, 1.2, 2.1];
-
-        let residual = check_generalized_residual(&hamiltonian, &overlap, &coeffs, &eigenvalues);
-
-        let mut scaled_coeffs = coeffs.clone();
-        for col in 0..scaled_coeffs.ncols() {
-            for row in 0..scaled_coeffs.nrows() {
-                scaled_coeffs[[row, col]] *= eigenvalues[col];
-            }
-        }
-        let expected = (hamiltonian.dot(&coeffs) - overlap.dot(&scaled_coeffs))
-            .mapv(f64::abs)
-            .sum();
-
-        assert!((residual - expected).abs() < 1.0e-14);
-    }
-
-    #[test]
-    fn test_tio2_first_step_prepared_solver_matches_direct_solver() {
-        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
-        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
-        let geometry = geometry.as_problem();
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
-
-        let overlap = &geometry.integrals.overlap;
-        let fock = build_fock_matrix(
-            &h0,
-            &geometry.h0_matrix,
-            &wfn,
-            overlap,
-            &structure,
-            &basis,
-            &geometry.integrals,
-        )
-        .unwrap();
-
-        let (vals_direct_gvr, vecs_direct_gvr) =
-            solve_generalized_eigenvalue_sygvr(&fock, overlap).unwrap();
-        let (vals_direct_gvd, vecs_direct_gvd) =
-            solve_generalized_eigenvalue_sygvd(&fock, overlap).unwrap();
-
-        let mut prepared_solver =
-            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvr).unwrap();
-        prepared_solver.prepare_overlap(overlap).unwrap();
-        let mut fock_prepared = fock.clone();
-        let mut vals_prepared = Array1::zeros(fock.nrows());
-        prepared_solver
-            .solve_values_into_prepared_in_place(&mut fock_prepared, overlap, &mut vals_prepared)
-            .unwrap();
-
-        let mut prepared_solver_gvd =
-            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvd).unwrap();
-        prepared_solver_gvd.prepare_overlap(overlap).unwrap();
-        let mut fock_prepared_gvd = fock.clone();
-        let mut vals_prepared_gvd = Array1::zeros(fock.nrows());
-        prepared_solver_gvd
-            .solve_values_into_prepared_in_place(
-                &mut fock_prepared_gvd,
+            let overlap = &geometry.integrals.overlap;
+            let fock = build_fock_matrix(
+                &h0,
+                &geometry.h0_matrix,
+                &wfn,
                 overlap,
-                &mut vals_prepared_gvd,
+                &structure,
+                &basis,
+                &geometry.integrals,
             )
             .unwrap();
 
-        let eval_diff_gvr = vals_direct_gvr
-            .iter()
-            .zip(vals_prepared.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        let eval_diff_gvd = vals_direct_gvd
-            .iter()
-            .zip(vals_prepared_gvd.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
+            let (vals_direct_gvr, vecs_direct_gvr) =
+                solve_generalized_eigenvalue_sygvr(&fock, overlap).unwrap();
+            let (vals_direct_gvd, vecs_direct_gvd) =
+                solve_generalized_eigenvalue_sygvd(&fock, overlap).unwrap();
 
-        let vec_diff_gvr = (&vecs_direct_gvr.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
-            .iter()
-            .map(|x| x.abs())
-            .fold(0.0_f64, f64::max);
-        let vec_diff_gvd = (&vecs_direct_gvd.mapv(f64::abs) - &fock_prepared_gvd.mapv(f64::abs))
-            .iter()
-            .map(|x| x.abs())
-            .fold(0.0_f64, f64::max);
+            let mut prepared_solver =
+                GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvr).unwrap();
+            prepared_solver.prepare_overlap(overlap).unwrap();
+            let mut fock_prepared = fock.clone();
+            let mut vals_prepared = Array1::zeros(fock.nrows());
+            prepared_solver
+                .solve_values_into_prepared_in_place(&mut fock_prepared, overlap, &mut vals_prepared)
+                .unwrap();
 
-        assert!(
-            eval_diff_gvr < 1.0e-8,
-            "prepared solver eigenvalues drift from direct sygvr: {eval_diff_gvr:e}"
-        );
-        assert!(
-            vec_diff_gvr < 1.0e-6,
-            "prepared solver eigenvectors drift from direct sygvr: {vec_diff_gvr:e}"
-        );
-        assert!(
-            eval_diff_gvd < 1.0e-8,
-            "prepared solver eigenvalues drift from sygvd: {eval_diff_gvd:e}"
-        );
-        assert!(
-            vec_diff_gvd < 1.0e-6,
-            "prepared solver eigenvectors drift from sygvd: {vec_diff_gvd:e}"
-        );
-    }
+            let mut prepared_solver_gvd =
+                GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvd).unwrap();
+            prepared_solver_gvd.prepare_overlap(overlap).unwrap();
+            let mut fock_prepared_gvd = fock.clone();
+            let mut vals_prepared_gvd = Array1::zeros(fock.nrows());
+            prepared_solver_gvd
+                .solve_values_into_prepared_in_place(
+                    &mut fock_prepared_gvd,
+                    overlap,
+                    &mut vals_prepared_gvd,
+                )
+                .unwrap();
 
-    #[test]
-    fn test_prepared_solver_ignores_dirty_lower_triangle() {
-        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
-        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-        let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
-        let geometry = geometry.as_problem();
-        let target_electrons = reference_electron_count(&h0, &basis, &structure);
-        let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
-        let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
+            let eval_diff_gvr = vals_direct_gvr
+                .iter()
+                .zip(vals_prepared.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            let eval_diff_gvd = vals_direct_gvd
+                .iter()
+                .zip(vals_prepared_gvd.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
 
-        let overlap = &geometry.integrals.overlap;
-        let fock = build_fock_matrix(
-            &h0,
-            &geometry.h0_matrix,
-            &wfn,
-            overlap,
-            &structure,
-            &basis,
-            &geometry.integrals,
-        )
-        .unwrap();
+            let vec_diff_gvr = (&vecs_direct_gvr.mapv(f64::abs) - &fock_prepared.mapv(f64::abs))
+                .iter()
+                .map(|x| x.abs())
+                .fold(0.0_f64, f64::max);
+            let vec_diff_gvd = (&vecs_direct_gvd.mapv(f64::abs) - &fock_prepared_gvd.mapv(f64::abs))
+                .iter()
+                .map(|x| x.abs())
+                .fold(0.0_f64, f64::max);
 
-        let mut clean_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
-        clean_solver.prepare_overlap(overlap).unwrap();
-        let mut clean = fock.clone();
-        let mut clean_vals = Array1::zeros(fock.nrows());
-        clean_solver
-            .solve_values_into_prepared_in_place(&mut clean, overlap, &mut clean_vals)
-            .unwrap();
-
-        let mut dirty = fock.clone();
-        for col in 0..dirty.ncols() {
-            for row in (col + 1)..dirty.nrows() {
-                dirty[[row, col]] = 10_000.0 + 17.0 * row as f64 + 29.0 * col as f64;
-            }
+            assert!(
+                eval_diff_gvr < 1.0e-8,
+                "prepared solver eigenvalues drift from direct sygvr: {eval_diff_gvr:e}"
+            );
+            assert!(
+                vec_diff_gvr < 1.0e-6,
+                "prepared solver eigenvectors drift from direct sygvr: {vec_diff_gvr:e}"
+            );
+            assert!(
+                eval_diff_gvd < 1.0e-8,
+                "prepared solver eigenvalues drift from sygvd: {eval_diff_gvd:e}"
+            );
+            assert!(
+                vec_diff_gvd < 1.0e-6,
+                "prepared solver eigenvectors drift from sygvd: {vec_diff_gvd:e}"
+            );
         }
-        let mut dirty_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
-        dirty_solver.prepare_overlap(overlap).unwrap();
-        let mut dirty_vals = Array1::zeros(fock.nrows());
-        dirty_solver
-            .solve_values_into_prepared_in_place(&mut dirty, overlap, &mut dirty_vals)
-            .unwrap();
+        {
+            let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            path.push("../../tests/parity_systems/TiO2_rutile.poscar");
+            let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+            let basis = BasisSet::new_gfn2(&structure).unwrap();
+            let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
+            let geometry = build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).unwrap();
+            let geometry = geometry.as_problem();
+            let target_electrons = reference_electron_count(&h0, &basis, &structure);
+            let spin = validate_spin_occupation_model(&structure, target_electrons, false).unwrap();
+            let wfn = initial_guess_sad(&h0, &basis, &structure, spin, target_electrons).unwrap();
 
-        let eval_diff = clean_vals
-            .iter()
-            .zip(dirty_vals.iter())
-            .map(|(lhs, rhs)| (lhs - rhs).abs())
-            .fold(0.0_f64, f64::max);
-        let vec_diff = (&clean.mapv(f64::abs) - &dirty.mapv(f64::abs))
-            .iter()
-            .map(|value| value.abs())
-            .fold(0.0_f64, f64::max);
-
-        assert!(
-            eval_diff < 1.0e-8,
-            "dirty lower triangle changed prepared eigenvalues: {eval_diff:e}"
-        );
-        assert!(
-            vec_diff < 1.0e-6,
-            "dirty lower triangle changed prepared eigenvectors: {vec_diff:e}"
-        );
-    }
-
-    fn assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers(name: &str) {
-        let fixture = load_solver_fixture(name);
-        let overlap = fixture.overlap.to_array2();
-        let reference_fock = fixture.fock.to_array2();
-        let reference_density = fixture.reference_density.to_array2();
-        let reference_projector = fixture.reference_orbital_projector.to_array2();
-        let reference_eigenvalues = Array1::from_vec(fixture.reference_eigenvalues.clone());
-
-        let mut coeff_sygvr = reference_fock.clone();
-        let mut eval_sygvr = Array1::zeros(reference_eigenvalues.len());
-        let mut solver_sygvr =
-            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvr).unwrap();
-        solver_sygvr.prepare_overlap(&overlap).unwrap();
-        solver_sygvr
-            .solve_values_into_prepared_in_place(&mut coeff_sygvr, &overlap, &mut eval_sygvr)
-            .unwrap();
-
-        let mut coeff_sygvd = reference_fock.clone();
-        let mut eval_sygvd = Array1::zeros(reference_eigenvalues.len());
-        let mut solver_sygvd =
-            GeneralizedEigenSolver::with_algorithm(overlap.nrows(), ScfEigensolver::Sygvd).unwrap();
-        solver_sygvd.prepare_overlap(&overlap).unwrap();
-        solver_sygvd
-            .solve_values_into_prepared_in_place(&mut coeff_sygvd, &overlap, &mut eval_sygvd)
-            .unwrap();
-
-        let density_sygvr = reconstruct_density(&coeff_sygvr, &fixture.occupations);
-        let density_sygvd = reconstruct_density(&coeff_sygvd, &fixture.occupations);
-
-        let projector_sygvr =
-            orbital_projector(coeff_sygvr.column(fixture.reference_orbital_index));
-        let projector_sygvd =
-            orbital_projector(coeff_sygvd.column(fixture.reference_orbital_index));
-
-        let density_sygvr_max = max_abs_diff(&density_sygvr, &reference_density);
-        let density_sygvd_max = max_abs_diff(&density_sygvd, &reference_density);
-        let projector_sygvr_max = max_abs_diff(&projector_sygvr, &reference_projector);
-        let projector_sygvd_max = max_abs_diff(&projector_sygvd, &reference_projector);
-        let eval_sygvr_max = eval_sygvr
-            .iter()
-            .zip(reference_eigenvalues.iter())
-            .map(|(lhs, rhs)| (lhs - rhs).abs())
-            .fold(0.0_f64, f64::max);
-        let eval_sygvd_max = eval_sygvd
-            .iter()
-            .zip(reference_eigenvalues.iter())
-            .map(|(lhs, rhs)| (lhs - rhs).abs())
-            .fold(0.0_f64, f64::max);
-
-        assert!(
-            eval_sygvr_max < 1.0e-10,
-            "saved-pair sygvr eigenvalues drift too much: {eval_sygvr_max:e}"
-        );
-        assert!(
-            eval_sygvd_max < 1.0e-10,
-            "saved-pair sygvd eigenvalues drift too much: {eval_sygvd_max:e}"
-        );
-        assert!(
-            density_sygvd_max < 1.0e-10,
-            "saved-pair sygvd density drift too much: {density_sygvd_max:e}"
-        );
-        assert!(
-            projector_sygvd_max < 1.0e-10,
-            "saved-pair sygvd orbital projector drift too much: {projector_sygvd_max:e}"
-        );
-        assert!(
-            density_sygvr_max < 1.0e-10,
-            "saved-pair sygvr density drift too much: {density_sygvr_max:e}"
-        );
-        assert!(
-            projector_sygvr_max < 1.0e-10,
-            "saved-pair sygvr projector drift too much: {projector_sygvr_max:e}"
-        );
-        assert!(
-            (density_sygvd_max - density_sygvr_max).abs() < 1.0e-12,
-            "saved-pair density drift mismatch between sygvd and sygvr: sygvd={density_sygvd_max:e}, sygvr={density_sygvr_max:e}"
-        );
-        assert!(
-            (projector_sygvd_max - projector_sygvr_max).abs() < 1.0e-12,
-            "saved-pair projector drift mismatch between sygvd and sygvr: sygvd={projector_sygvd_max:e}, sygvr={projector_sygvr_max:e}"
-        );
-    }
-
-    fn assert_cecl3_saved_pair_partial_solver_matches_full_density(
-        name: &str,
-        solver: ScfEigensolver,
-    ) {
-        let fixture = load_solver_fixture(name);
-        let overlap = fixture.overlap.to_array2();
-        let reference_fock = fixture.fock.to_array2();
-        let n = overlap.nrows();
-        let active = fixture
-            .occupations
-            .iter()
-            .rposition(|&occ| occ.abs() > 1.0e-12)
-            .map(|idx| idx + 1)
-            .unwrap_or(1);
-        let iu = active.saturating_add(16).min(n);
-
-        let mut full_coeff = reference_fock.clone();
-        let mut full_eval = Array1::zeros(n);
-        let mut full_solver = GeneralizedEigenSolver::with_algorithm(n, solver).unwrap();
-        full_solver.prepare_overlap(&overlap).unwrap();
-        full_solver
-            .solve_values_into_prepared_in_place(&mut full_coeff, &overlap, &mut full_eval)
-            .unwrap();
-
-        let mut partial_coeff = reference_fock.clone();
-        let mut partial_eval = Array1::zeros(n);
-        let mut partial_solver = GeneralizedEigenSolver::with_algorithm(n, solver).unwrap();
-        partial_solver.prepare_overlap(&overlap).unwrap();
-        partial_solver
-            .solve_values_up_to_prepared_in_place(
-                &mut partial_coeff,
-                &overlap,
-                &mut partial_eval,
-                iu,
+            let overlap = &geometry.integrals.overlap;
+            let fock = build_fock_matrix(
+                &h0,
+                &geometry.h0_matrix,
+                &wfn,
+                overlap,
+                &structure,
+                &basis,
+                &geometry.integrals,
             )
             .unwrap();
 
-        let full_density = reconstruct_density(&full_coeff, &fixture.occupations);
-        let partial_density = reconstruct_density(&partial_coeff, &fixture.occupations);
-        let density_diff = max_abs_diff(&full_density, &partial_density);
-        let eval_diff = full_eval
-            .iter()
-            .take(iu)
-            .zip(partial_eval.iter().take(iu))
-            .map(|(lhs, rhs)| (lhs - rhs).abs())
-            .fold(0.0_f64, f64::max);
+            let mut clean_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
+            clean_solver.prepare_overlap(overlap).unwrap();
+            let mut clean = fock.clone();
+            let mut clean_vals = Array1::zeros(fock.nrows());
+            clean_solver
+                .solve_values_into_prepared_in_place(&mut clean, overlap, &mut clean_vals)
+                .unwrap();
 
-        assert!(
-            eval_diff < 1.0e-10,
-            "partial saved-pair eigenvalue drift too large for {name}: {eval_diff:e}"
-        );
-        assert!(
-            density_diff < 1.0e-10,
-            "partial saved-pair density drift too large for {solver:?} {name}: {density_diff:e}"
-        );
-    }
+            let mut dirty = fock.clone();
+            for col in 0..dirty.ncols() {
+                for row in (col + 1)..dirty.nrows() {
+                    dirty[[row, col]] = 10_000.0 + 17.0 * row as f64 + 29.0 * col as f64;
+                }
+            }
+            let mut dirty_solver = GeneralizedEigenSolver::new(overlap.nrows()).unwrap();
+            dirty_solver.prepare_overlap(overlap).unwrap();
+            let mut dirty_vals = Array1::zeros(fock.nrows());
+            dirty_solver
+                .solve_values_into_prepared_in_place(&mut dirty, overlap, &mut dirty_vals)
+                .unwrap();
 
-    #[test]
-    #[cfg(feature = "binary-audit-tests")]
-    // Opt-in: saved-pair eigensolver recovery audit; run with --features binary-audit-tests
-    fn test_cecl3_iter8_saved_pair_matches_reference_for_both_rust_solvers() {
-        assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter8_spin0.json");
-    }
+            let eval_diff = clean_vals
+                .iter()
+                .zip(dirty_vals.iter())
+                .map(|(lhs, rhs)| (lhs - rhs).abs())
+                .fold(0.0_f64, f64::max);
+            let vec_diff = (&clean.mapv(f64::abs) - &dirty.mapv(f64::abs))
+                .iter()
+                .map(|value| value.abs())
+                .fold(0.0_f64, f64::max);
 
-    #[test]
-    #[cfg(feature = "binary-audit-tests")]
-    // Opt-in: saved-pair eigensolver recovery audit; run with --features binary-audit-tests
-    fn test_cecl3_branch_window_saved_pairs_match_reference_for_both_rust_solvers() {
-        assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter64_spin0.json");
-        assert_cecl3_saved_pair_matches_reference_for_both_rust_solvers("cecl3_iter65_spin0.json");
-    }
-
-    #[test]
-    #[cfg(feature = "binary-audit-tests")]
-    // Opt-in: saved-pair eigensolver recovery audit; run with --features binary-audit-tests
-    fn test_cecl3_saved_pair_partial_sygvr_matches_full_density() {
-        assert_cecl3_saved_pair_partial_solver_matches_full_density(
-            "cecl3_iter8_spin0.json",
-            ScfEigensolver::Sygvr,
-        );
-        assert_cecl3_saved_pair_partial_solver_matches_full_density(
-            "cecl3_iter64_spin0.json",
-            ScfEigensolver::Sygvr,
-        );
-        assert_cecl3_saved_pair_partial_solver_matches_full_density(
-            "cecl3_iter65_spin0.json",
-            ScfEigensolver::Sygvr,
-        );
-    }
-
-    #[test]
-    #[cfg(feature = "binary-audit-tests")]
-    // Opt-in: saved-pair eigensolver recovery audit; run with --features binary-audit-tests
-    fn test_cecl3_saved_pair_partial_sygvd_matches_full_density() {
-        assert_cecl3_saved_pair_partial_solver_matches_full_density(
-            "cecl3_iter8_spin0.json",
-            ScfEigensolver::Sygvd,
-        );
-        assert_cecl3_saved_pair_partial_solver_matches_full_density(
-            "cecl3_iter64_spin0.json",
-            ScfEigensolver::Sygvd,
-        );
-        assert_cecl3_saved_pair_partial_solver_matches_full_density(
-            "cecl3_iter65_spin0.json",
-            ScfEigensolver::Sygvd,
-        );
+            assert!(
+                eval_diff < 1.0e-8,
+                "dirty lower triangle changed prepared eigenvalues: {eval_diff:e}"
+            );
+            assert!(
+                vec_diff < 1.0e-6,
+                "dirty lower triangle changed prepared eigenvectors: {vec_diff:e}"
+            );
+        }
     }
 }

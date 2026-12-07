@@ -10,10 +10,6 @@ thread_local! {
     static REPLAY_BATCH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-#[path = "replay_tests.rs"]
-mod tests;
-
 impl<'b> Eri3cBuilder<'b> {
     /// Build caller-bounded AO-pair panels for repeated streamed RI-J passes.
     ///

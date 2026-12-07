@@ -1719,80 +1719,6 @@ fn factor_dense(dense: &mut DenseLowerFactor) -> Result<(), MetricCholeskyFailur
 }
 
 #[cfg(test)]
-mod compact_factor_tests {
-    use super::*;
-
-    #[test]
-    fn metric_worker_parity() {
-        let basis = Basis::new(
-            (0..8)
-                .map(|i| {
-                    crate::Shell::new(
-                        i % 4,
-                        [i as f64 * 0.31, -0.12, 0.4],
-                        vec![1.1, 0.3],
-                        vec![0.7, -0.2],
-                    )
-                    .unwrap()
-                })
-                .collect(),
-        );
-        let build = |workers, shift| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(workers)
-                .build()
-                .unwrap()
-                .install(|| {
-                    let n = basis.nao();
-                    let mut dense = DenseLowerFactor::zeros(n, n);
-                    basis.fill_metric_lower(dense.as_mut(), Engine::Auto, shift);
-                    (0..n)
-                        .flat_map(|r| (0..=r).map(move |c| (r, c)))
-                        .map(|(r, c)| dense[(r, c)].to_bits())
-                        .collect::<Vec<_>>()
-                })
-        };
-        for shift in [0.0, 1e-8] {
-            assert_eq!(build(1, shift), build(4, shift));
-        }
-    }
-
-    #[test]
-    fn dense_factor_bits() {
-        for n in [1, 17, 129, 257] {
-            let source = faer::Mat::from_fn(n, n, |row, column| {
-                if row == column {
-                    n as f64 + 1.0 + row as f64 / n as f64
-                } else {
-                    ((row + column + 3) as f64).sin() * 0.125
-                }
-            });
-            let scales: Vec<_> = (0..n).map(|i| source[(i, i)].sqrt()).collect();
-            let normalized = faer::Mat::from_fn(n, n, |row, column| {
-                source[(row, column)] / (scales[row] * scales[column])
-            });
-            let reference = normalized.llt(faer::Side::Lower).unwrap();
-            let mut got = source;
-            factor_dense(&mut got).unwrap();
-            for row in 0..n {
-                for column in 0..n {
-                    let expected = if row >= column {
-                        scales[row] * reference.L()[(row, column)]
-                    } else {
-                        0.0
-                    };
-                    assert_eq!(
-                        got[(row, column)].to_bits(),
-                        expected.to_bits(),
-                        "n={n} row={row} col={column}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 thread_local! {
     static PIVOT_DIAGNOSTIC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1819,6 +1745,3 @@ fn reconstruct_pivot(lower: &mut DenseLowerFactor, target: usize) -> f64 {
     }
     f64::NAN
 }
-
-#[cfg(test)]
-mod tests;

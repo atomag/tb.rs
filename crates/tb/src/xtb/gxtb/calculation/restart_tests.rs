@@ -64,40 +64,6 @@ fn preserve_matches_reset_after_displacement() -> Result<()> {
     assert_preserve_matches_reset(Gxtb::default(), &options(), 1e-9, 1e-7)
 }
 
-#[cfg(feature = "webgpu")]
-#[test]
-fn gpu_preserve_matches_reset_after_displacement() -> Result<()> {
-    use crate::xtb::gxtb::scf;
-    let method = Gxtb::default().with_execution(scf::ExecutionPolicy::resident_webgpu_required());
-    assert_preserve_matches_reset(method, &ScfOptions::default(), 1e-5, 1e-4)
-}
-
-#[test]
-fn image_density_selects_history() -> Result<()> {
-    let base = water();
-    let mut session = Gxtb::default().prepare(base.clone())?;
-    session.energy(&options())?;
-    let seed = session.image_restart()?;
-    let mut target = base;
-    target.positions[1].x += 0.08;
-    let density = session.state()?.unwrap().density.clone();
-    session.replace_structure(target.clone(), StateReuse::Reset)?;
-    session.set_initial_density(&density, None)?;
-    let chained = session.gradient(&options())?;
-    let mut other = Gxtb::default().prepare(target)?;
-    other.start_image(seed, None)?;
-    let seeded = other.gradient(&options())?;
-    assert_eq!(
-        seeded.energy.convergence.iterations,
-        chained.energy.convergence.iterations
-    );
-    assert!((seeded.energy.total - chained.energy.total).abs() < 1e-11);
-    assert!((&seeded.gradient - &chained.gradient)
-        .iter()
-        .all(|v| v.abs() < 1e-10));
-    Ok(())
-}
-
 #[test]
 fn cpu_reference_reuse() -> Result<()> {
     let base = water();

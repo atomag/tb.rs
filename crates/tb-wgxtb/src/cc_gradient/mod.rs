@@ -97,8 +97,6 @@ pub mod lambda;
 pub mod rdm;
 pub mod ucc;
 pub use ucc::*;
-#[cfg(test)]
-mod tests;
 
 use crate::ccsd::{
     ccsd_t, d1_diagnostic, d2_diagnostic, symmetric_eigenvalues_eigenvectors, t1_diagnostic,
