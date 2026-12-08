@@ -5,39 +5,29 @@
 use super::{atm, geometry, D3Cutoff, D3Dispersion, D3Parameters, Error, Result};
 use mctc::hyperdual::HyperDual;
 use mctc::io::Structure;
-use nalgebra::{Complex, Vector3};
-use ndarray::{Array2, Array4, LinalgScalar};
+use nalgebra::{Complex, Matrix3, Vector3};
+use ndarray::{Array2, Array4};
+use rayon::prelude::*;
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
-use std::ops::{AddAssign, Mul};
 
 #[cfg(test)]
 mod tests;
 
-trait Scalar: LinalgScalar + AddAssign + Mul<f64, Output = Self> {
-    fn phase(angle: f64) -> Self;
-    fn conjugate(self) -> Self;
+type Image = [i64; 3];
+type ImageRow<T> = BTreeMap<(usize, Image), T>;
+
+fn offset(a: Image, b: Image) -> Image {
+    std::array::from_fn(|i| b[i] - a[i])
 }
-impl Scalar for f64 {
-    fn phase(_: f64) -> Self {
-        1.0
-    }
-    fn conjugate(self) -> Self {
-        self
-    }
-}
-impl Scalar for Complex<f64> {
-    fn phase(angle: f64) -> Self {
-        Self::from_polar(1.0, angle)
-    }
-    fn conjugate(self) -> Self {
-        self.conj()
-    }
+fn translate(a: Image, b: Image) -> Image {
+    std::array::from_fn(|i| a[i] + b[i])
 }
 
 #[derive(Clone, Copy)]
-struct Site<T> {
+struct Site {
     atom: usize,
-    phase: T,
+    image: Image,
 }
 
 #[derive(Clone, Copy)]
@@ -56,64 +46,66 @@ impl Edge {
     }
 }
 
-struct Partials<T> {
-    xx: Array2<T>,
-    cx: Array2<T>,
-    cc: Array2<T>,
-    jac: Array2<T>,
+#[derive(Default)]
+struct Partial {
+    xx: Matrix3<f64>,
+    cx: Vector3<f64>,
+    cc: f64,
+    jac: Vector3<f64>,
 }
+type Partials = Vec<ImageRow<Partial>>;
 
-impl<T: Scalar> Partials<T> {
-    fn new(n: usize) -> Self {
-        Self {
-            xx: Array2::zeros((3 * n, 3 * n)),
-            cx: Array2::zeros((n, 3 * n)),
-            cc: Array2::zeros((n, n)),
-            jac: Array2::zeros((n, 3 * n)),
+// H = E_xx + J† E_cx + E_cx† J + J† E_cc J. Products add signed image offsets.
+fn finish(partials: Partials) -> Vec<ImageRow<Matrix3<f64>>> {
+    let mut incoming = vec![Vec::new(); partials.len()];
+    for (a, row) in partials.iter().enumerate() {
+        for (&(i, r), p) in row {
+            if p.jac != Vector3::zeros() || p.cx != Vector3::zeros() {
+                incoming[i].push((a, r.map(|x| -x), p));
+            }
         }
     }
-
-    fn finish(mut self) -> Array2<T> {
-        let jh = self.jac.t().mapv(Scalar::conjugate);
-        let mixed = jh.dot(&self.cx);
-        for ((i, j), v) in self.xx.indexed_iter_mut() {
-            *v += mixed[(i, j)] + mixed[(j, i)].conjugate();
-        }
-        drop(mixed);
-        drop(self.cx);
-        let cj = self.cc.dot(&self.jac);
-        ndarray::linalg::general_mat_mul(T::one(), &jh, &cj, T::one(), &mut self.xx);
-        self.xx
-    }
-
-    fn panel(self, v: &Array2<T>) -> Array2<T> {
-        let jc = self.jac.dot(v);
-        let mut y = self.xx.dot(v);
-        let k = self.cc.dot(&jc) + self.cx.dot(v);
-        ndarray::linalg::general_mat_mul(
-            T::one(),
-            &self.jac.t().mapv(Scalar::conjugate),
-            &k,
-            T::one(),
-            &mut y,
-        );
-        ndarray::linalg::general_mat_mul(
-            T::one(),
-            &self.cx.t().mapv(Scalar::conjugate),
-            &jc,
-            T::one(),
-            &mut y,
-        );
-        y
-    }
+    partials
+        .par_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut output = ImageRow::new();
+            for (&key, p) in row {
+                if p.xx != Matrix3::zeros() {
+                    output.insert(key, p.xx);
+                }
+            }
+            let mut jc: ImageRow<Vector3<f64>> = ImageRow::new();
+            for &(a, r, pa) in &incoming[i] {
+                for (&(b, s), pb) in &partials[a] {
+                    let key = (b, translate(r, s));
+                    let mixed = pa.jac * pb.cx.transpose() + pa.cx * pb.jac.transpose();
+                    if mixed != Matrix3::zeros() {
+                        *output.entry(key).or_default() += mixed;
+                    }
+                    if pb.cc != 0. && pa.jac != Vector3::zeros() {
+                        *jc.entry(key).or_default() += pa.jac * pb.cc;
+                    }
+                }
+            }
+            for ((b, r), v) in jc {
+                for (&(j, s), p) in &partials[b] {
+                    if p.jac != Vector3::zeros() {
+                        *output.entry((j, translate(r, s))).or_default() += v * p.jac.transpose();
+                    }
+                }
+            }
+            output
+        })
+        .collect()
 }
 
 // The Cartesian part of one term is d²E/dr² projected along the edges,
 // plus (dE/dr)/r times the transverse projector of each edge.
-fn scatter<T: Scalar, const N: usize, const E: usize>(
-    out: &mut Partials<T>,
+fn scatter<const N: usize, const E: usize>(
+    out: &mut Partials,
     mu: &mut [f64],
-    sites: [Site<T>; N],
+    sites: [Site; N],
     ends: [(usize, usize); E],
     edges: [Edge; E],
     first: [f64; E],
@@ -142,8 +134,10 @@ fn scatter<T: Scalar, const N: usize, const E: usize>(
     for (a, i) in sites.iter().enumerate() {
         mu[i.atom] += cn_first[a];
         for (b, j) in sites.iter().enumerate() {
-            let phase = i.phase.conjugate() * j.phase;
-            out.cc[(i.atom, j.atom)] += phase * cn_second[a][b];
+            let block = out[i.atom]
+                .entry((j.atom, offset(i.image, j.image)))
+                .or_default();
+            block.cc += cn_second[a][b];
             for u in 0..3 {
                 let mut cross = 0.0;
                 for (e, &(l, r)) in ends.iter().enumerate() {
@@ -154,9 +148,9 @@ fn scatter<T: Scalar, const N: usize, const E: usize>(
                         cross += mixed[a][e] * edges[e].unit[u];
                     }
                 }
-                out.cx[(i.atom, 3 * j.atom + u)] += phase * cross;
+                block.cx[u] += cross;
                 for v in 0..3 {
-                    out.xx[(3 * i.atom + u, 3 * j.atom + v)] += phase * local[a][b][u][v];
+                    block.xx[(u, v)] += local[a][b][u][v];
                 }
             }
         }
@@ -186,10 +180,10 @@ fn bj_radial(r: f64, ratio: f64, p: D3Parameters) -> HyperDual {
 
 const TRIANGLE: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
 
-fn atm_term<T: Scalar>(
-    out: &mut Partials<T>,
+fn atm_term(
+    out: &mut Partials,
     mu: &mut [f64],
-    sites: [Site<T>; 3],
+    sites: [Site; 3],
     edges: [Edge; 3],
     pairs: [[f64; 6]; 3],
     radius: f64,
@@ -239,13 +233,19 @@ fn atm_term<T: Scalar>(
     );
 }
 
-/// Prepared coordination numbers and coefficient derivatives at one geometry.
-pub struct D3AnalyticalHessian {
+struct Geometry {
     structure: Structure,
     model: D3Dispersion,
     pairs: Vec<[f64; 6]>,
     wraps: Vec<Vector3<f64>>,
+}
+
+/// Image-resolved Cartesian force constants at one fixed geometry.
+pub struct D3AnalyticalHessian {
+    natoms: usize,
+    periodic: mctc::io::PeriodicBoundary,
     image_bytes: u128,
+    blocks: Vec<Vec<((usize, Image), Matrix3<f64>)>>,
 }
 
 fn admit(n: usize, bytes: usize, extra: u128) -> Result<()> {
@@ -280,7 +280,7 @@ impl D3AnalyticalHessian {
         } else {
             0
         };
-        let row_bytes = std::mem::size_of::<(Site<Complex<f64>>, Vector3<f64>, Edge)>() as u128;
+        let row_bytes = std::mem::size_of::<(Site, Vector3<f64>, Edge)>() as u128;
         let image_bytes = images.saturating_mul(96).saturating_add(
             atm_images
                 .saturating_mul(structure.natoms as u128)
@@ -311,19 +311,37 @@ impl D3AnalyticalHessian {
                 }
             }
         }
-        Ok(Self {
+        let partials = Geometry {
             structure: canonical,
             model,
             pairs,
             wraps,
+        }
+        .partials()?;
+        let blocks: Vec<Vec<_>> = finish(partials)
+            .into_iter()
+            .map(|row| row.into_iter().collect())
+            .collect();
+        let image_bytes = blocks
+            .iter()
+            .map(|row| {
+                row.capacity() as u128
+                    * std::mem::size_of::<((usize, Image), Matrix3<f64>)>() as u128
+            })
+            .sum();
+        Ok(Self {
+            natoms: structure.natoms,
+            periodic: structure.periodic,
+            blocks,
             image_bytes,
         })
     }
+}
 
-    fn partials<T: Scalar>(&self, q: [f64; 3]) -> Result<Partials<T>> {
+impl Geometry {
+    fn partials(&self) -> Result<Partials> {
         let s = &self.structure;
         let n = s.natoms;
-        admit(n, std::mem::size_of::<T>(), self.image_bytes)?;
         let p = self.model.parameters();
         let cutoff = self.model.cutoff();
         let max = cutoff
@@ -336,28 +354,22 @@ impl D3AnalyticalHessian {
             });
         let tr =
             geometry::lattice_translations_with_indices(s, max).map_err(Error::InvalidInput)?;
-        let q = Vector3::from(q);
         let translations: Vec<_> = tr
             .into_iter()
-            .map(|(shift, xyz)| {
-                (
-                    T::phase(-TAU * q.dot(&Vector3::from(shift.map(f64::from)))),
-                    Vector3::from(xyz),
-                )
-            })
+            .map(|(r, v)| (r.map(i64::from), Vector3::from(v)))
             .collect();
-        let phases: Vec<_> = self
+        let base_images: Vec<_> = self
             .wraps
             .iter()
-            .map(|w| T::phase(TAU * q.dot(w)))
+            .map(|w| std::array::from_fn(|i| -w[i] as i64))
             .collect();
-        let mut out = Partials::new(n);
+        let mut out: Partials = (0..n).map(|_| ImageRow::new()).collect();
         let mut mu = vec![0.; n];
         let data = &self.model.model;
         for i in 0..n {
             let one = Site {
                 atom: i,
-                phase: phases[i],
+                image: base_images[i],
             };
             let mut neighbors = Vec::new();
             for j in 0..=i {
@@ -372,18 +384,18 @@ impl D3AnalyticalHessian {
                     let edge = Edge::new(v, sq);
                     let two = Site {
                         atom: j,
-                        phase: phases[j] * phase,
+                        image: translate(base_images[j], phase),
                     };
                     if sq <= cutoff.coordination.powi(2) && sq >= 1e-12 {
                         let (d, _) =
                             cn_radial(edge.length, data.covalent_radii[i] + data.covalent_radii[j]);
                         for site in [one, two] {
-                            let l = site.phase.conjugate() * one.phase;
-                            let r = site.phase.conjugate() * two.phase;
+                            let l = offset(site.image, one.image);
+                            let r = offset(site.image, two.image);
                             for a in 0..3 {
                                 let g = w * d * edge.unit[a];
-                                out.jac[(site.atom, 3 * i + a)] += l * (-g);
-                                out.jac[(site.atom, 3 * j + a)] += r * g;
+                                out[site.atom].entry((i, l)).or_default().jac[a] -= g;
+                                out[site.atom].entry((j, r)).or_default().jac[a] += g;
                             }
                         }
                     }
@@ -460,15 +472,15 @@ impl D3AnalyticalHessian {
                     let (d, dd) =
                         cn_radial(e.length, data.covalent_radii[i] + data.covalent_radii[j]);
                     let t = d / e.length;
-                    let cross = phases[i].conjugate() * phases[j] * phase;
+                    let cross = offset(base_images[i], translate(base_images[j], phase));
                     for a in 0..3 {
                         for b in 0..3 {
                             let h = w
                                 * ((dd - t) * e.unit[a] * e.unit[b] + if a == b { t } else { 0. });
-                            out.xx[(3 * i + a, 3 * i + b)] += T::one() * h;
-                            out.xx[(3 * j + a, 3 * j + b)] += T::one() * h;
-                            out.xx[(3 * i + a, 3 * j + b)] += cross * (-h);
-                            out.xx[(3 * j + a, 3 * i + b)] += cross.conjugate() * (-h);
+                            out[i].entry((i, [0; 3])).or_default().xx[(a, b)] += h;
+                            out[j].entry((j, [0; 3])).or_default().xx[(a, b)] += h;
+                            out[i].entry((j, cross)).or_default().xx[(a, b)] -= h;
+                            out[j].entry((i, cross.map(|v| -v))).or_default().xx[(a, b)] -= h;
                         }
                     }
                 }
@@ -476,33 +488,51 @@ impl D3AnalyticalHessian {
         }
         Ok(out)
     }
+}
 
+impl D3AnalyticalHessian {
     /// Gamma Hessian with axes (atom, atom, Cartesian, Cartesian).
     pub fn hessian(&self) -> Result<Array4<f64>> {
-        let n = self.structure.natoms;
-        Ok(self
-            .partials::<f64>([0.; 3])?
-            .finish()
-            .into_shape_with_order((n, 3, n, 3))?
-            .permuted_axes([0, 2, 1, 3]))
+        let n = self.natoms;
+        admit(n, 8, self.image_bytes)?;
+        let mut h = Array4::zeros((n, n, 3, 3));
+        for (i, row) in self.blocks.iter().enumerate() {
+            for &((j, _), ref block) in row {
+                for a in 0..3 {
+                    for b in 0..3 {
+                        h[[i, j, a, b]] += block[(a, b)];
+                    }
+                }
+            }
+        }
+        Ok(h)
     }
 
     /// Apply the Gamma Hessian to rows of Cartesian directions.
     pub fn hessian_block(&self, directions: &Array2<f64>) -> Result<Array2<f64>> {
-        let n = self.structure.natoms;
+        let n = self.natoms;
         if directions.ncols() != 3 * n || directions.iter().any(|x| !x.is_finite()) {
             return Err(Error::InvalidInput("invalid D3 Hessian panel".into()));
         }
         admit(n, 8, self.image_bytes + 8 * directions.len() as u128 * 5)?;
-        Ok(self
-            .partials::<f64>([0.; 3])?
-            .panel(&directions.t().to_owned())
-            .reversed_axes())
+        let mut out = Array2::zeros(directions.dim());
+        for (i, row) in self.blocks.iter().enumerate() {
+            for &((j, _), ref block) in row {
+                for k in 0..directions.nrows() {
+                    let v = Vector3::from_fn(|b, _| directions[[k, 3 * j + b]]);
+                    let w = block * v;
+                    for a in 0..3 {
+                        out[[k, 3 * i + a]] += w[a];
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Apply the Gamma Hessian to one (atom, Cartesian) direction.
     pub fn hessian_vector(&self, direction: &Array2<f64>) -> Result<Array2<f64>> {
-        let n = self.structure.natoms;
+        let n = self.natoms;
         if direction.dim() != (n, 3) {
             return Err(Error::InvalidInput("invalid D3 Hessian direction".into()));
         }
@@ -512,20 +542,66 @@ impl D3AnalyticalHessian {
 
     /// Bloch force matrix for a fractional reciprocal coordinate.
     pub fn force_matrix_at_q(&self, q: [f64; 3]) -> Result<Array2<Complex<f64>>> {
-        let flags = mctc::lattice::periodic_flags(self.structure.periodic);
+        let dofs: Vec<_> = (0..3 * self.natoms).collect();
+        self.force_matrix_block_at_q(q, &dofs, &dofs)
+    }
+
+    /// Fourier sum for an ordered selection of Cartesian rows and columns.
+    pub fn force_matrix_block_at_q(
+        &self,
+        q: [f64; 3],
+        rows: &[usize],
+        columns: &[usize],
+    ) -> Result<Array2<Complex<f64>>> {
+        let flags = mctc::lattice::periodic_flags(self.periodic);
         if (0..3).any(|a| !q[a].is_finite() || (!flags[a] && q[a] != 0.)) {
             return Err(Error::InvalidInput("invalid D3 Bloch wave vector".into()));
         }
-        if q.iter().all(|v| *v == v.round()) {
-            let n = self.structure.natoms;
-            admit(n, 8, self.image_bytes + 16 * (3 * n as u128).pow(2))?;
-            return Ok(self
-                .partials::<f64>([0.; 3])?
-                .finish()
-                .mapv(|v| Complex::new(v, 0.)));
+        let n = self.natoms;
+        if rows.iter().chain(columns).any(|&i| i >= 3 * n) {
+            return Err(Error::InvalidInput(
+                "D3 Cartesian index out of range".into(),
+            ));
         }
-        Ok(self
-            .partials::<Complex<f64>>(q.map(|v| v - v.round()))?
-            .finish())
+        admit(
+            n,
+            0,
+            self.image_bytes + 16 * rows.len() as u128 * columns.len() as u128,
+        )?;
+        let index = |dofs: &[usize]| {
+            let mut slots = vec![Vec::new(); n];
+            for (slot, &d) in dofs.iter().enumerate() {
+                slots[d / 3].push((slot, d % 3));
+            }
+            slots
+        };
+        let rslots = index(rows);
+        let cslots = index(columns);
+        let mut phases = BTreeMap::new();
+        let mut h = Array2::zeros((rows.len(), columns.len()));
+        for (i, row) in self.blocks.iter().enumerate() {
+            if rslots[i].is_empty() {
+                continue;
+            }
+            for &((j, r), ref block) in row {
+                if cslots[j].is_empty() {
+                    continue;
+                }
+                let phase = *phases.entry(r).or_insert_with(|| {
+                    Complex::from_polar(
+                        1.,
+                        -TAU * (0..3)
+                            .map(|a| r[a] as f64 * (q[a] - q[a].round()))
+                            .sum::<f64>(),
+                    )
+                });
+                for &(x, a) in &rslots[i] {
+                    for &(y, b) in &cslots[j] {
+                        h[[x, y]] += phase * block[(a, b)];
+                    }
+                }
+            }
+        }
+        Ok(h)
     }
 }
