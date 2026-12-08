@@ -6,6 +6,38 @@ use nalgebra::Vector3;
 
 pub use crate::atm::triple_scale;
 
+/// Fixed elemental inputs for analytic BJ energy derivatives, in atomic units.
+pub struct BjReferenceData {
+    /// Reference coordination numbers in the first element's reference order.
+    pub cn: Vec<f64>,
+    /// Coordination counting radius of the first element.
+    pub covalent_radius: f64,
+    /// C8/C6 ratio of the element pair.
+    pub c8_over_c6: f64,
+    /// Pair radius used by the ATM damping function.
+    pub vdw_radius: f64,
+    /// C6 reference coefficients, first element as rows and second as columns.
+    pub c6: Vec<Vec<f64>>,
+}
+
+/// Return the same reference values used by the D3 energy and Hessian.
+pub fn bj_reference_data(a: usize, b: usize) -> Option<BjReferenceData> {
+    use crate::reference_data as t;
+    let (n, m) = (t::reference_count(a), t::reference_count(b));
+    if n == 0 || m == 0 {
+        return None;
+    }
+    Some(BjReferenceData {
+        cn: (0..n).map(|i| t::reference_cn(a, i)).collect(),
+        covalent_radius: t::covalent_radius(a),
+        c8_over_c6: 3. * t::r4r2(a) * t::r4r2(b),
+        vdw_radius: t::vdw_radius(a, b),
+        c6: (0..n)
+            .map(|i| (0..m).map(|j| t::reference_c6(a, b, i, j)).collect())
+            .collect(),
+    })
+}
+
 fn repetitions(structure: &Structure, cutoff: f64) -> Result<[isize; 3], String> {
     if structure.periodic == PeriodicBoundary::None {
         return Ok([0; 3]);
