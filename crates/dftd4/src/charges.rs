@@ -9,17 +9,17 @@ use mctc::io::{PeriodicBoundary, Structure};
 use nalgebra::{distance, DMatrix, DVector, Vector3};
 
 #[path = "charges/periodic.rs"]
-mod periodic;
+pub(crate) mod periodic;
 mod projected;
-mod schur;
 mod response;
+mod schur;
 pub use response::{Eeq2019State, EeqChargeResponse};
 
-const EEQ_CUTOFF: f64 = 25.0;
-const EEQ_KCN: f64 = 7.5;
-const EEQ_CN_MAX: f64 = 8.0;
-const EEQ_REG: f64 = 1.0e-14;
-const SQRT_2_OVER_PI: f64 = 0.7978845608028654;
+pub(crate) const EEQ_CUTOFF: f64 = 25.0;
+pub(crate) const EEQ_KCN: f64 = 7.5;
+pub(crate) const EEQ_CN_MAX: f64 = 8.0;
+pub(crate) const EEQ_REG: f64 = 1.0e-14;
+pub(crate) const SQRT_2_OVER_PI: f64 = 0.7978845608028654;
 
 const EEQ_CHI: &[f64] = &[
     0.0, 1.23695041, 1.26590957, 0.54341808, 0.99666991, 1.26691604, 1.40028282, 1.55819364,
@@ -362,15 +362,15 @@ fn eeq2019_system(
         a[(i, i)] = eta_i + SQRT_2_OVER_PI / rad_i;
 
         if structure.periodic == PeriodicBoundary::None {
-        for j in (i + 1)..nat {
-            let zj = structure.elements[j].atomic_number();
-            let rad_j = get_eeq_rad(zj);
+            for j in (i + 1)..nat {
+                let zj = structure.elements[j].atomic_number();
+                let rad_j = get_eeq_rad(zj);
 
-            let r = distance(&structure.positions[i], &structure.positions[j]);
-            let value = gaussian_coulomb_kernel(r, rad_i, rad_j);
-            a[(i, j)] = value;
-            a[(j, i)] = value;
-        }
+                let r = distance(&structure.positions[i], &structure.positions[j]);
+                let value = gaussian_coulomb_kernel(r, rad_i, rad_j);
+                a[(i, j)] = value;
+                a[(j, i)] = value;
+            }
         }
     }
 

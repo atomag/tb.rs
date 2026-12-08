@@ -324,16 +324,27 @@ impl DispersionModel for D4Model {
             for iat in 0..nat {
                 let izp = element_indices[iat];
 
+                let mut max_arg = f64::NEG_INFINITY;
+                let nref_i = self.ref_count[izp];
+                for iref in 0..nref_i {
+                    let ngw_i = self.ngw[izp][iref];
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let diff = cn[iat] - self.cn[iref][izp];
+                        max_arg = max_arg.max(-wf * diff * diff);
+                    }
+                }
+
                 let mut norm = 0.0;
                 let mut dnorm = 0.0;
-                let nref_i = self.ref_count[izp];
 
                 for iref in 0..nref_i {
                     let ngw_i = self.ngw[izp][iref];
                     for igw in 1..=ngw_i {
                         let wf = (igw as Real) * self.wf;
                         let cn_ref = self.cn[iref][izp];
-                        let gw = weight_cn(wf, cn[iat], cn_ref);
+                        let diff = cn[iat] - cn_ref;
+                        let gw = (-wf * diff * diff - max_arg).exp();
                         norm += gw;
                         dnorm += 2.0 * wf * (cn_ref - cn[iat]) * gw;
                     }
@@ -349,7 +360,8 @@ impl DispersionModel for D4Model {
                     for igw in 1..=ngw_i {
                         let wf = (igw as Real) * self.wf;
                         let cn_ref = self.cn[iref][izp];
-                        let gw = weight_cn(wf, cn[iat], cn_ref);
+                        let diff = cn[iat] - cn_ref;
+                        let gw = (-wf * diff * diff - max_arg).exp();
                         expw += gw;
                         expd += 2.0 * wf * (cn_ref - cn[iat]) * gw;
                     }
@@ -372,7 +384,7 @@ impl DispersionModel for D4Model {
                     gwvec[[iref, iat, 0]] = gwk * z;
                     gwdq[[iref, iat, 0]] = gwk * dz;
 
-                    let mut dgwk = norm * (expd - expw * dnorm * norm);
+                    let mut dgwk = norm * (expd - gwk * dnorm);
                     if !dgwk.is_finite() {
                         dgwk = 0.0;
                     }
@@ -385,15 +397,25 @@ impl DispersionModel for D4Model {
             for iat in 0..nat {
                 let izp = element_indices[iat];
 
-                let mut norm = 0.0;
+                let mut max_arg = f64::NEG_INFINITY;
                 let nref_i = self.ref_count[izp];
+                for iref in 0..nref_i {
+                    let ngw_i = self.ngw[izp][iref];
+                    for igw in 1..=ngw_i {
+                        let wf = (igw as Real) * self.wf;
+                        let diff = cn[iat] - self.cn[iref][izp];
+                        max_arg = max_arg.max(-wf * diff * diff);
+                    }
+                }
+
+                let mut norm = 0.0;
 
                 for iref in 0..nref_i {
                     let ngw_i = self.ngw[izp][iref];
                     for igw in 1..=ngw_i {
                         let wf = (igw as Real) * self.wf;
-                        let cn_ref = self.cn[iref][izp];
-                        norm += weight_cn(wf, cn[iat], cn_ref);
+                        let diff = cn[iat] - self.cn[iref][izp];
+                        norm += (-wf * diff * diff - max_arg).exp();
                     }
                 }
 
@@ -405,8 +427,8 @@ impl DispersionModel for D4Model {
 
                     for igw in 1..=ngw_i {
                         let wf = (igw as Real) * self.wf;
-                        let cn_ref = self.cn[iref][izp];
-                        expw += weight_cn(wf, cn[iat], cn_ref);
+                        let diff = cn[iat] - self.cn[iref][izp];
+                        expw += (-wf * diff * diff - max_arg).exp();
                     }
 
                     let mut gwk = expw * norm;

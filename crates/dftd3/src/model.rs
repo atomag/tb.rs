@@ -15,7 +15,6 @@ const REFERENCE_BLOCK_SIZE: usize = reference_data::MAX_REFERENCE * reference_da
 #[derive(Debug, Clone)]
 struct ReferenceSpecies {
     count: usize,
-    highest_reference: usize,
     coordination: [Real; reference_data::MAX_REFERENCE],
 }
 
@@ -38,6 +37,51 @@ pub(super) struct AtomicC6 {
 }
 
 impl D3Model {
+    /// Value, two first partials, and three second partials in (CN_i, CN_j).
+    pub(super) fn c6_curvature(&self, cn: &[Real]) -> Vec<[Real; 6]> {
+        let n = cn.len();
+        let (w, dw) = self.reference_weights_with_derivatives(cn);
+        let mut ddw = vec![[0.0; reference_data::MAX_REFERENCE]; n];
+        for i in 0..n {
+            let species = &self.reference_species[self.atom_species[i]];
+            let mean: f64 = (0..species.count)
+                .map(|a| w[i][a] * species.coordination[a])
+                .sum();
+            let mut variance = 0.0;
+            for a in 0..species.count {
+                let slope = 2.0 * WEIGHTING_FACTOR * (species.coordination[a] - mean);
+                ddw[i][a] = slope * slope;
+                variance += w[i][a] * ddw[i][a];
+            }
+            for a in 0..species.count {
+                ddw[i][a] = w[i][a] * (ddw[i][a] - variance);
+            }
+        }
+        let mut pairs = vec![[0.0; 6]; n * n];
+        for i in 0..n {
+            let si = self.atom_species[i];
+            for j in 0..=i {
+                let sj = self.atom_species[j];
+                let block = self.c6_block(si, sj);
+                let mut p = [0.0; 6];
+                for a in 0..self.reference_species[si].count {
+                    for b in 0..self.reference_species[sj].count {
+                        let v = block[a * reference_data::MAX_REFERENCE + b];
+                        p[0] += v * w[i][a] * w[j][b];
+                        p[1] += v * dw[i][a] * w[j][b];
+                        p[2] += v * w[i][a] * dw[j][b];
+                        p[3] += v * ddw[i][a] * w[j][b];
+                        p[4] += v * dw[i][a] * dw[j][b];
+                        p[5] += v * w[i][a] * ddw[j][b];
+                    }
+                }
+                pairs[i * n + j] = p;
+                pairs[j * n + i] = [p[0], p[2], p[1], p[5], p[4], p[3]];
+            }
+        }
+        pairs
+    }
+
     pub(super) fn new(structure: &Structure) -> Result<Self, String> {
         let atomic_numbers = structure
             .elements
@@ -79,19 +123,12 @@ impl D3Model {
 
                 let count = reference_data::reference_count(atomic_number);
                 let mut coordination = [0.0; reference_data::MAX_REFERENCE];
-                let mut highest_reference = 0;
-                let mut highest_cn = Real::NEG_INFINITY;
                 for reference in 0..count {
                     let reference_cn = reference_data::reference_cn(atomic_number, reference);
                     coordination[reference] = reference_cn;
-                    if reference_cn > highest_cn {
-                        highest_cn = reference_cn;
-                        highest_reference = reference;
-                    }
                 }
                 reference_species.push(ReferenceSpecies {
                     count,
-                    highest_reference,
                     coordination,
                 });
             }
@@ -180,29 +217,21 @@ impl D3Model {
 
         for atom in 0..natoms {
             let species = &self.reference_species[self.atom_species[atom]];
-            let atom_coordination = coordination[atom];
-            let mut normalization = 0.0;
-            for reference in 0..species.count {
-                let delta = atom_coordination - species.coordination[reference];
-                let exponential = (-WEIGHTING_FACTOR * delta * delta).exp();
-                weights[atom][reference] = exponential;
-                normalization += exponential;
+            let row = &mut weights[atom][..species.count];
+            let mut largest = Real::NEG_INFINITY;
+            for (weight, reference) in row.iter_mut().zip(species.coordination) {
+                let delta = coordination[atom] - reference;
+                *weight = -WEIGHTING_FACTOR * delta * delta;
+                largest = largest.max(*weight);
             }
-
-            if normalization == 0.0 || !normalization.is_finite() {
-                weights[atom].fill(0.0);
-                weights[atom][species.highest_reference] = 1.0;
-                continue;
+            // Subtract a common log weight. The largest exponential is exactly one.
+            let mut sum = 0.0;
+            for weight in row.iter_mut() {
+                *weight = (*weight - largest).exp();
+                sum += *weight;
             }
-
-            let inverse_normalization = normalization.recip();
-            for reference in 0..species.count {
-                let normalized = weights[atom][reference] * inverse_normalization;
-                weights[atom][reference] = if normalized.is_finite() {
-                    normalized
-                } else {
-                    0.0
-                };
+            for weight in row {
+                *weight /= sum;
             }
         }
 
@@ -216,56 +245,22 @@ impl D3Model {
         Vec<[Real; reference_data::MAX_REFERENCE]>,
         Vec<[Real; reference_data::MAX_REFERENCE]>,
     ) {
-        let natoms = self.atomic_numbers.len();
-        let mut weights = vec![[0.0; reference_data::MAX_REFERENCE]; natoms];
-        let mut derivatives = vec![[0.0; reference_data::MAX_REFERENCE]; natoms];
-
-        for atom in 0..natoms {
+        let weights = self.reference_weights(coordination);
+        let mut derivatives = vec![[0.0; reference_data::MAX_REFERENCE]; weights.len()];
+        for (atom, row) in weights.iter().enumerate() {
             let species = &self.reference_species[self.atom_species[atom]];
-            let atom_coordination = coordination[atom];
-            let mut normalization = 0.0;
-            let mut normalization_derivative = 0.0;
+            let mean: f64 = row
+                .iter()
+                .zip(species.coordination)
+                .map(|(w, cn)| w * cn)
+                .sum();
             for reference in 0..species.count {
-                let reference_cn = species.coordination[reference];
-                let delta = atom_coordination - reference_cn;
-                let exponential = (-WEIGHTING_FACTOR * delta * delta).exp();
-                let derivative =
-                    2.0 * WEIGHTING_FACTOR * (reference_cn - atom_coordination) * exponential;
-                weights[atom][reference] = exponential;
-                derivatives[atom][reference] = derivative;
-                normalization += exponential;
-                normalization_derivative += derivative;
-            }
-
-            if normalization == 0.0 || !normalization.is_finite() {
-                weights[atom].fill(0.0);
-                derivatives[atom].fill(0.0);
-                weights[atom][species.highest_reference] = 1.0;
-                continue;
-            }
-
-            let inverse_normalization = normalization.recip();
-            for reference in 0..species.count {
-                let exponential = weights[atom][reference];
-                let normalized = exponential * inverse_normalization;
-                weights[atom][reference] = if normalized.is_finite() {
-                    normalized
-                } else {
-                    0.0
-                };
-                let derivative = derivatives[atom][reference] * inverse_normalization
-                    - exponential
-                        * normalization_derivative
-                        * inverse_normalization
-                        * inverse_normalization;
-                derivatives[atom][reference] = if derivative.is_finite() {
-                    derivative
-                } else {
-                    0.0
-                };
+                derivatives[atom][reference] = 2.0
+                    * WEIGHTING_FACTOR
+                    * row[reference]
+                    * (species.coordination[reference] - mean);
             }
         }
-
         (weights, derivatives)
     }
 

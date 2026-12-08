@@ -15,8 +15,9 @@ use super::model::D3Model;
 
 const RS9: Real = 4.0 / 3.0;
 
+/// Multiplicity of an unordered periodic triangle with repeated basis indices.
 #[inline]
-pub(super) fn triple_scale(atom_i: usize, atom_j: usize, atom_k: usize) -> Real {
+pub fn triple_scale(atom_i: usize, atom_j: usize, atom_k: usize) -> Real {
     if atom_i == atom_j {
         if atom_i == atom_k {
             1.0 / 6.0

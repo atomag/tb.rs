@@ -102,4 +102,6 @@
     op_record!("revtpssh", 1.0, 0.12467, 1.0, 0.575, 3.0, 14.0, 10.0, Some("10.1021/acs.jctc.7b00176")),
     op_record!("ms2", 1.0, 0.90743, 1.0, 0.7, 4.0, 14.0, 2.0, Some("10.1021/acs.jctc.7b00176")),
     op_record!("ms2h", 1.0, 1.69464, 1.0, 0.65, 4.75, 14.0, 0.0, Some("10.1021/acs.jctc.7b00176")),
+    // Additional PBEsol zero-damping fit supported by Atomli.
+    zero_record!("pbesol", 1.0, 0.612, 1.0, 1.345, 1.0, 14.0, None),
 ]

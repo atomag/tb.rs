@@ -6,7 +6,7 @@ use mctc::io::Structure;
 use nalgebra::{DMatrix, Matrix3, Vector3};
 use std::{f64::consts::PI, sync::OnceLock};
 
-fn translations(cell: &Matrix3<f64>, radius: f64) -> Option<Vec<Vector3<f64>>> {
+pub(crate) fn translations(cell: &Matrix3<f64>, radius: f64) -> Option<Vec<Vector3<f64>>> {
     let inverse = cell.try_inverse()?;
     let bounds: [i32; 3] =
         std::array::from_fn(|axis| (radius * inverse.row(axis).norm()).ceil() as i32 + 1);
@@ -21,15 +21,15 @@ fn translations(cell: &Matrix3<f64>, radius: f64) -> Option<Vec<Vector3<f64>>> {
     Some(result)
 }
 
-pub(super) struct Ewald {
-    alpha: f64,
-    radii: Vec<f64>,
+pub(crate) struct Ewald {
+    pub(crate) alpha: f64,
+    pub(crate) radii: Vec<f64>,
     positions: Vec<Vector3<f64>>,
-    direct_radius: f64,
-    cell: Matrix3<f64>,
-    inverse: Matrix3<f64>,
+    pub(crate) direct_radius: f64,
+    pub(crate) cell: Matrix3<f64>,
+    pub(crate) inverse: Matrix3<f64>,
     reciprocal_terms: Vec<(Vector3<f64>, f64)>,
-    phases:Vec<[f64;2]>, // cos/sin(G.r_i) in reciprocal-major order
+    phases: Vec<[f64; 2]>, // cos/sin(G.r_i) in reciprocal-major order
     // Only populated on the first response; immutable for the lifetime of this geometry.
     direct_pairs: OnceLock<Option<Vec<(Vector3<f64>, Matrix3<f64>)>>>,
 }
@@ -42,17 +42,20 @@ pub(super) struct Ewald {
 fn integer_bounds(center: f64, half_width: f64) -> Option<(i32, i32)> {
     let low = (center - half_width).ceil() - 1.0;
     let high = (center + half_width).floor() + 1.0;
-    if !low.is_finite() || !high.is_finite()
-        || low < f64::from(i32::MIN) || high > f64::from(i32::MAX) {
+    if !low.is_finite()
+        || !high.is_finite()
+        || low < f64::from(i32::MIN)
+        || high > f64::from(i32::MAX)
+    {
         return None;
     }
     Some((low as i32, high as i32))
 }
 
-fn visit_direct_images(
+pub(crate) fn visit_direct_images_indexed(
     ewald: &Ewald,
     displacement: Vector3<f64>,
-    mut visit: impl FnMut(Vector3<f64>, f64),
+    mut visit: impl FnMut([i32; 3], Vector3<f64>, f64),
 ) -> Option<()> {
     let radius = ewald.direct_radius;
     let r2_max = radius * radius;
@@ -63,29 +66,44 @@ fn visit_direct_images(
     let b = ewald.cell.column(1).into_owned();
     let c = ewald.cell.column(2).into_owned();
     let cc = c.dot(&c);
-    if !cc.is_finite() || cc <= 0.0 { return None; }
+    if !cc.is_finite() || cc <= 0.0 {
+        return None;
+    }
     for ix in xmin..=xmax {
         for iy in ymin..=ymax {
             let base = displacement + a * f64::from(ix) + b * f64::from(iy);
             let bc = base.dot(&c);
             let discriminant = bc * bc - cc * (base.norm_squared() - r2_max);
-            if !discriminant.is_finite() { return None; }
-            if discriminant < 0.0 { continue; }
+            if !discriminant.is_finite() {
+                return None;
+            }
+            if discriminant < 0.0 {
+                continue;
+            }
             let center = -bc / cc;
             let half_width = discriminant.sqrt() / cc;
             let (zmin, zmax) = integer_bounds(center, half_width)?;
             for iz in zmin..=zmax {
                 // Match the existing Cartesian image construction and final cutoff.
-                let translation = ewald.cell * Vector3::new(f64::from(ix), f64::from(iy), f64::from(iz));
+                let translation =
+                    ewald.cell * Vector3::new(f64::from(ix), f64::from(iy), f64::from(iz));
                 let vector = displacement + translation;
                 let r = vector.norm();
                 if r > 1.0e-12 && r <= radius {
-                    visit(vector, r);
+                    visit([ix, iy, iz], vector, r);
                 }
             }
         }
     }
     Some(())
+}
+
+fn visit_direct_images(
+    ewald: &Ewald,
+    displacement: Vector3<f64>,
+    mut visit: impl FnMut(Vector3<f64>, f64),
+) -> Option<()> {
+    visit_direct_images_indexed(ewald, displacement, |_, vector, r| visit(vector, r))
 }
 
 pub(super) fn ewald(structure: &Structure) -> Option<Ewald> {
@@ -95,7 +113,6 @@ pub(super) fn ewald(structure: &Structure) -> Option<Ewald> {
     if !volume.is_finite() || volume <= 0.0 {
         return None;
     }
-    let alpha = PI.sqrt() / volume.cbrt();
     let tail = (-1e-15_f64.ln()).sqrt();
     let radii: Vec<_> = structure
         .elements
@@ -103,7 +120,13 @@ pub(super) fn ewald(structure: &Structure) -> Option<Ewald> {
         .map(|element| get_eeq_rad(element.atomic_number()))
         .collect();
     let widest = radii.iter().copied().fold(0.0, f64::max);
-    let direct_radius = tail / alpha.min(1.0 / (2.0_f64.sqrt() * widest));
+    let alpha_cap = if widest > 0.0 {
+        1.0 / (2.0_f64.sqrt() * widest)
+    } else {
+        f64::INFINITY
+    };
+    let alpha = (2.4 * PI.sqrt() / volume.cbrt()).min(alpha_cap);
+    let direct_radius = tail / alpha;
     let positions: Vec<_> = structure
         .positions
         .iter()
@@ -122,8 +145,7 @@ pub(super) fn ewald(structure: &Structure) -> Option<Ewald> {
             // G/-G therefore contribute identically to real charge matrices,
             // Cartesian derivatives and the virial. Keep one sign per pair.
             let positive_half = vector.x > 0.0
-                || (vector.x == 0.0 && (vector.y > 0.0
-                    || (vector.y == 0.0 && vector.z > 0.0)));
+                || (vector.x == 0.0 && (vector.y > 0.0 || (vector.y == 0.0 && vector.z > 0.0)));
             (squared > 1e-20 && squared <= reciprocal_radius.powi(2) && positive_half).then(|| {
                 (
                     vector,
@@ -132,14 +154,31 @@ pub(super) fn ewald(structure: &Structure) -> Option<Ewald> {
             })
         })
         .collect();
-    let mut phases=Vec::with_capacity(positions.len()*reciprocal_terms.len());
-    for (vector,_) in &reciprocal_terms {
-        for position in &positions {let (s,c)=vector.dot(position).sin_cos();phases.push([c,s]);}
+    let mut phases = Vec::with_capacity(positions.len() * reciprocal_terms.len());
+    for (vector, _) in &reciprocal_terms {
+        for position in &positions {
+            let (s, c) = vector.dot(position).sin_cos();
+            phases.push([c, s]);
+        }
     }
-    Some(Ewald {alpha,radii,positions,direct_radius,cell:*cell,inverse,reciprocal_terms,phases,direct_pairs:OnceLock::new()})
+    Some(Ewald {
+        alpha,
+        radii,
+        positions,
+        direct_radius,
+        cell: *cell,
+        inverse,
+        reciprocal_terms,
+        phases,
+        direct_pairs: OnceLock::new(),
+    })
 }
 
-pub(super) fn fill_coulomb_matrix(structure: &Structure, matrix: &mut DMatrix<f64>, ewald: &Ewald) -> Option<()> {
+pub(super) fn fill_coulomb_matrix(
+    structure: &Structure,
+    matrix: &mut DMatrix<f64>,
+    ewald: &Ewald,
+) -> Option<()> {
     let Ewald {
         alpha,
         radii,
@@ -149,27 +188,97 @@ pub(super) fn fill_coulomb_matrix(structure: &Structure, matrix: &mut DMatrix<f6
         ..
     } = ewald;
     let alpha = *alpha;
-    for i in 0..structure.natoms {
-        for j in 0..=i {
-            let displacement = positions[j] - positions[i];
-            let gamma = 1.0 / (radii[i].powi(2) + radii[j].powi(2)).sqrt();
-            let mut value = 0.0;
-            visit_direct_images(ewald, displacement, |_, radius| {
-                value += (libm::erfc(alpha * radius) - libm::erfc(gamma * radius)) / radius;
-            })?;
-            for (k,(_,weight)) in reciprocal_terms.iter().enumerate() {
-                let [ci,si]=phases[k*structure.natoms+i];
-                let [cj,sj]=phases[k*structure.natoms+j];
-                value+=weight*(ci*cj+si*sj);
+    let n = structure.natoms;
+    let ng = reciprocal_terms.len();
+
+    // 1. Reciprocal structure-factor Gram product: C^T C + S^T S via SIMD GEMM.
+    if ng > 0 && n > 0 {
+        let sqrt_w: Vec<f64> = reciprocal_terms.iter().map(|(_, w)| w.sqrt()).collect();
+        let c_mat = DMatrix::from_fn(ng, n, |k, i| sqrt_w[k] * phases[k * n + i][0]);
+        let s_mat = DMatrix::from_fn(ng, n, |k, i| sqrt_w[k] * phases[k * n + i][1]);
+        let mut gram = c_mat.tr_mul(&c_mat);
+        gram += s_mat.tr_mul(&s_mat);
+        for i in 0..n {
+            for j in 0..=i {
+                let v = gram[(i, j)];
+                matrix[(i, j)] = v;
+                matrix[(j, i)] = v;
             }
-            if i == j {
-                value += get_eeq_eta(structure.elements[i].atomic_number())
-                    + SQRT_2_OVER_PI / radii[i]
-                    - 2.0 * alpha / PI.sqrt();
-            }
-            matrix[(i, j)] = value;
-            matrix[(j, i)] = value;
         }
+    } else {
+        for i in 0..n {
+            for j in 0..=i {
+                matrix[(i, j)] = 0.0;
+                matrix[(j, i)] = 0.0;
+            }
+        }
+    }
+
+    // 2. Real-space Ewald pair sums (parallelized across balanced triangular chunks for n >= 48).
+    let n_pairs = n * (n + 1) / 2;
+    #[cfg(not(target_arch = "wasm32"))]
+    let n_threads = if n >= 48 {
+        std::thread::available_parallelism()
+            .map(|p| p.get().min(16))
+            .unwrap_or(1)
+    } else {
+        1
+    };
+    #[cfg(target_arch = "wasm32")]
+    let n_threads = 1;
+
+    let pairs_flat: Vec<(usize, usize)> = (0..n)
+        .flat_map(|i| (0..=i).map(move |j| (i, j)))
+        .collect();
+    let eval_pair = |&(i, j): &(usize, usize)| -> Option<f64> {
+        let displacement = positions[j] - positions[i];
+        let gamma = 1.0 / (radii[i].powi(2) + radii[j].powi(2)).sqrt();
+        let mut value = 0.0;
+        visit_direct_images(ewald, displacement, |_, radius| {
+            value += (libm::erfc(alpha * radius) - libm::erfc(gamma * radius)) / radius;
+        })?;
+        if i == j {
+            value += get_eeq_eta(structure.elements[i].atomic_number())
+                + SQRT_2_OVER_PI / radii[i]
+                - 2.0 * alpha / PI.sqrt();
+        }
+        Some(value)
+    };
+
+    let direct_vals: Vec<f64> = if n_threads <= 1 || n_pairs == 0 {
+        let mut out = Vec::with_capacity(n_pairs);
+        for pair in &pairs_flat {
+            out.push(eval_pair(pair)?);
+        }
+        out
+    } else {
+        let chunk_size = n_pairs.div_ceil(n_threads);
+        let chunks_res: Vec<Option<Vec<f64>>> = std::thread::scope(|s| {
+            let handles: Vec<_> = pairs_flat
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut sub = Vec::with_capacity(chunk.len());
+                        for pair in chunk {
+                            sub.push(eval_pair(pair)?);
+                        }
+                        Some(sub)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+        });
+        let mut out = Vec::with_capacity(n_pairs);
+        for sub in chunks_res {
+            out.extend(sub?);
+        }
+        out
+    };
+
+    for (&(i, j), val) in pairs_flat.iter().zip(direct_vals) {
+        let total = matrix[(i, j)] + val;
+        matrix[(i, j)] = total;
+        matrix[(j, i)] = total;
     }
     Some(())
 }
@@ -186,7 +295,8 @@ fn direct_pair(ewald: &Ewald, i: usize, j: usize) -> Option<(Vector3<f64>, Matri
         let slope = (2.0 / PI.sqrt()
             * (gamma * (-(gamma * radius).powi(2)).exp()
                 - ewald.alpha * (-(ewald.alpha * radius).powi(2)).exp())
-            - value) / radius.powi(2);
+            - value)
+            / radius.powi(2);
         pair_gradient += slope * vector;
         pair_virial += slope * vector * vector.transpose();
     })?;
@@ -203,22 +313,69 @@ pub(super) fn contract_coulomb_derivatives(
     ewald: &Ewald,
 ) -> Option<()> {
     let n = structure.natoms;
-    if charges.len() != n || adjoint.len() < n { return None; }
-    // Cache only small/mid-size bulk cells (a triangular O(N²) table).
-    // Large cells retain the allocation-free on-demand contraction.
-    let cached = if n <= 256 {
-        Some(ewald.direct_pairs.get_or_init(|| {
-            let mut pairs = Vec::with_capacity(n * (n + 1) / 2);
-            for i in 0..n {
-                for j in 0..=i { pairs.push(direct_pair(ewald, i, j)?); }
-            }
-            Some(pairs)
-        }).as_ref()?)
-    } else { None };
+    if charges.len() != n || adjoint.len() < n {
+        return None;
+    }
+    // Cache bulk cells up to 1024 atoms (~4 MB at N=1024) and build in parallel for n >= 48.
+    let cached = if n <= 1024 {
+        Some(
+            ewald
+                .direct_pairs
+                .get_or_init(|| {
+                    let pairs_ij: Vec<(usize, usize)> = (0..n)
+                        .flat_map(|i| (0..=i).map(move |j| (i, j)))
+                        .collect();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let n_threads = if n >= 48 {
+                        std::thread::available_parallelism()
+                            .map(|p| p.get().min(16))
+                            .unwrap_or(1)
+                    } else {
+                        1
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    let n_threads = 1;
+
+                    if n_threads <= 1 || pairs_ij.is_empty() {
+                        let mut pairs = Vec::with_capacity(pairs_ij.len());
+                        for (i, j) in pairs_ij {
+                            pairs.push(direct_pair(ewald, i, j)?);
+                        }
+                        Some(pairs)
+                    } else {
+                        let chunk_size = pairs_ij.len().div_ceil(n_threads);
+                        let chunks_res: Vec<Option<Vec<(Vector3<f64>, Matrix3<f64>)>>> =
+                            std::thread::scope(|s| {
+                                let handles: Vec<_> = pairs_ij
+                                    .chunks(chunk_size)
+                                    .map(|chunk| {
+                                        s.spawn(move || {
+                                            let mut sub = Vec::with_capacity(chunk.len());
+                                            for &(i, j) in chunk {
+                                                sub.push(direct_pair(ewald, i, j)?);
+                                            }
+                                            Some(sub)
+                                        })
+                                    })
+                                    .collect();
+                                handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+                            });
+                        let mut pairs = Vec::with_capacity(pairs_ij.len());
+                        for sub in chunks_res {
+                            pairs.extend(sub?);
+                        }
+                        Some(pairs)
+                    }
+                })
+                .as_ref()?,
+        )
+    } else {
+        None
+    };
     for i in 0..n {
         for j in 0..=i {
-            let weight = -adjoint[i] * charges[j]
-                - if i == j { 0.0 } else { adjoint[j] * charges[i] };
+            let weight =
+                -adjoint[i] * charges[j] - if i == j { 0.0 } else { adjoint[j] * charges[i] };
             let uncached;
             let pair = if let Some(pairs) = cached {
                 &pairs[i * (i + 1) / 2 + j]
@@ -241,23 +398,33 @@ pub(super) fn contract_coulomb_derivatives(
     // It is algebraically identical to the full symmetric pair sum, including
     // diagonal q_i*z_i terms. The gradient uses the exact derivative of this
     // scalar factor, and the virial uses the unchanged Ewald kernel tensor.
-    let n=structure.natoms;
-    if charges.len()!=n||adjoint.len()<n{return None;}
-    for (k,(vector,coefficient)) in reciprocal_terms.iter().enumerate() {
-        let mut qc=0.0;let mut qs=0.0;let mut zc=0.0;let mut zs=0.0;
+    let n = structure.natoms;
+    if charges.len() != n || adjoint.len() < n {
+        return None;
+    }
+    for (k, (vector, coefficient)) in reciprocal_terms.iter().enumerate() {
+        let mut qc = 0.0;
+        let mut qs = 0.0;
+        let mut zc = 0.0;
+        let mut zs = 0.0;
         for i in 0..n {
-            let [c,s]=phases[k*n+i];
-            qc+=charges[i]*c;qs+=charges[i]*s;
-            zc+=adjoint[i]*c;zs+=adjoint[i]*s;
+            let [c, s] = phases[k * n + i];
+            qc += charges[i] * c;
+            qs += charges[i] * s;
+            zc += adjoint[i] * c;
+            zs += adjoint[i] * s;
         }
-        let rho=zc*qc+zs*qs;
-        *virial-=coefficient*rho*((2.0/vector.norm_squared()+0.5/alpha.powi(2))
-            *vector*vector.transpose()-Matrix3::identity());
+        let rho = zc * qc + zs * qs;
+        *virial -= coefficient
+            * rho
+            * ((2.0 / vector.norm_squared() + 0.5 / alpha.powi(2)) * vector * vector.transpose()
+                - Matrix3::identity());
         for i in 0..n {
-            let [c,s]=phases[k*n+i];
-            let weight=coefficient*((adjoint[i]*qc+charges[i]*zc)*s
-                -(adjoint[i]*qs+charges[i]*zs)*c);
-            gradient[i]+=weight*vector;
+            let [c, s] = phases[k * n + i];
+            let weight = coefficient
+                * ((adjoint[i] * qc + charges[i] * zc) * s
+                    - (adjoint[i] * qs + charges[i] * zs) * c);
+            gradient[i] += weight * vector;
         }
     }
     // Alpha derivatives add a constant matrix. Their contraction vanishes
@@ -314,8 +481,12 @@ mod pair_image_bounds_tests {
             let mut new = BTreeSet::new();
             visit_direct_images(&ewald, displacement, |vector, _| {
                 assert!(new.insert(index(vector)), "image visited twice");
-            }).unwrap();
-            assert_eq!(new, old, "skew-cell translation range must preserve all images");
+            })
+            .unwrap();
+            assert_eq!(
+                new, old,
+                "skew-cell translation range must preserve all images"
+            );
         }
     }
 }

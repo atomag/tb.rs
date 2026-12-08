@@ -200,7 +200,7 @@ const METHOD_ALIASES: &[(&str, &str)] = &[
 fn normalized_method(method: &str) -> String {
     method
         .chars()
-        .filter(|character| !matches!(character, '-' | '_' | '/' | ' '))
+        .filter(|character| !matches!(character, '-' | '_' | '/' | '.' | ' '))
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -208,7 +208,7 @@ fn normalized_method(method: &str) -> String {
 fn method_matches_normalized(method: &str, normalized: &str) -> bool {
     method
         .chars()
-        .filter(|character| !matches!(character, '-' | '_' | '/' | ' '))
+        .filter(|character| !matches!(character, '-' | '_' | '/' | '.' | ' '))
         .flat_map(char::to_lowercase)
         .eq(normalized.chars())
 }
@@ -267,8 +267,7 @@ pub fn damping_parameters(method: &str, scheme: D3DampingScheme) -> Option<D3Dam
 
 /// Iterate over every named parameter set executable by this crate.
 ///
-/// The first 264 records come from pinned v1.2.1; the final eight CSO records
-/// come from tagged v1.6.0. Z damping has no named records in v1.6.0.
+/// Includes the source catalogs and three additional fits used by Atomli.
 pub fn damping_parameter_sets() -> impl Iterator<Item = D3DampingParameterSet> {
     let rational = D3_PARAMETER_SETS.iter().copied().map(|set| {
         let (scheme, parameters) = match set.variant {
@@ -302,12 +301,12 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{} {}: {error}", set.method, set.variant.name()));
         }
         let all: Vec<_> = damping_parameter_sets().collect();
-        assert_eq!(all.len(), 272);
+        assert_eq!(all.len(), 275);
         assert_eq!(
             all.iter()
                 .filter(|set| set.scheme == D3DampingScheme::Zero)
                 .count(),
-            80
+            81
         );
         assert_eq!(
             all.iter()

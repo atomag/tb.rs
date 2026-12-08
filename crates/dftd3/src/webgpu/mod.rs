@@ -188,6 +188,13 @@ impl GpuD3Context {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("D3 resident device"),
+                required_limits: wgpu::Limits {
+                    max_storage_buffer_binding_size: adapter
+                        .limits()
+                        .max_storage_buffer_binding_size,
+                    max_buffer_size: adapter.limits().max_buffer_size,
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .await
@@ -246,9 +253,10 @@ impl GpuD3Context {
             #[cfg(not(feature = "precompiled-shaders"))]
             source: wgpu::ShaderSource::Wgsl(WGSL.into()),
             #[cfg(feature = "precompiled-shaders")]
-            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(include_bytes!(
-                concat!(env!("OUT_DIR"), "/molecular.spv")
-            ))),
+            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/molecular.spv"
+            )))),
         });
         let pipelines = ENTRIES
             .iter()
@@ -411,13 +419,12 @@ impl GpuD3 {
             .and_then(|v| v.checked_mul(32))
             .ok_or_else(|| error("pair buffer size overflow"))?;
         if n > limits.max_compute_workgroups_per_dimension as usize
-            || n > 4096
             || pair_bytes > limits.max_storage_buffer_binding_size
             || pair_bytes > limits.max_buffer_size
         {
-            return Err(error(
-                "molecule exceeds device buffer or dispatch limits (maximum 4096 atoms)",
-            ));
+            return Err(error(format!(
+                "{n} atoms need {pair_bytes} coefficient bytes and {n} workgroups per dimension"
+            )));
         }
         let atomic_numbers: Vec<_> = structure
             .elements
@@ -735,11 +742,11 @@ fn read_buffer(context: &GpuD3Context, source: &wgpu::Buffer) -> GpuResult<Vec<u
         .device
         .poll(wgpu::PollType::Wait {
             submission_index: Some(submission),
-            timeout: Some(Duration::from_secs(8)),
+            timeout: Some(Duration::from_secs(110)),
         })
         .map_err(error)?;
     receiver
-        .recv_timeout(Duration::from_secs(8))
+        .recv_timeout(Duration::from_secs(110))
         .map_err(error)?
         .map_err(error)?;
     let view = staging.get_mapped_range(..).map_err(error)?;

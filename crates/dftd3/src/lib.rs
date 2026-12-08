@@ -56,6 +56,9 @@
 mod error;
 pub use error::{Error, Result};
 
+pub mod geometry;
+mod hessian;
+pub use hessian::D3AnalyticalHessian;
 mod atm;
 mod damping;
 mod execution;

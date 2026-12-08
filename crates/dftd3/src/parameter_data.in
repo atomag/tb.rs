@@ -162,4 +162,7 @@
     record!("pbe0", D3RationalVariant::ModifiedBj, 1.0, 0.528823, 1.0, 0.007912, 6.162326, 14.0, Some("10.1021/acs.jpclett.6b00780")),
     record!("b2plyp", D3RationalVariant::ModifiedBj, 0.64, 0.67282, 1.0, 0.486434, 3.656466, 14.0, Some("10.1021/acs.jpclett.6b00780")),
     record!("lcwpbe", D3RationalVariant::ModifiedBj, 1.0, 0.906564, 1.0, 0.563761, 3.59368, 14.0, Some("10.1021/acs.jpclett.6b00780")),
+    // Additional published fits supported by Atomli.
+    record!("skala-1.0", D3RationalVariant::Bj, 1.0, 1.9889, 1.0, 0.3981, 4.4211, 14.0, Some("10.48550/arXiv.2506.14665")),
+    record!("mpwkcis1k", D3RationalVariant::Bj, 1.0, 1.2875, 1.0, 0.0855, 5.8961, 14.0, Some("10.1039/c7cp04913g")),
 ]

@@ -9,7 +9,7 @@ struct Config {
     scales: vec4<f32>, // s6, s8, s9, alp+2
     damping: vec4<f32>, // scheme-specific p1..p4
     cutoffs: vec4<f32>, // CN^2, two-body^2, ATM^2, reserved
-    flags: vec4<u32>, // damping scheme 0..5, periodic v1.2 convention, reserved, reserved
+    flags: vec4<u32>, // damping scheme 0..5, periodic energy-derivative convention, reserved, reserved
 }
 struct Atom {
     radial: vec4<f32>, // covalent radius, r4r2
@@ -218,13 +218,19 @@ fn c6_pairs(@builtin(global_invocation_id) gid: vec3<u32>) {
         let v = pos[j].xyz - pos[i].xyz;
         let rr = dot(v, v);
         p.c = vec4<f32>(c6, di, dj, rr);
-        if (i != j) {
+        if (cfg.dims.w == 0u && i != j) {
             let invr = 1.0 / sqrt(rr);
             let rcov = atoms[i].radial.x + atoms[j].radial.x;
             let sig = sigmoid(16.0 * (rcov * invr - 1.0));
             let cn_radial = select(0.0, -16.0 * rcov * invr * invr * invr * sig.y, rr <= cfg.cutoffs.x);
             p.geo = vec4<f32>((cfg.scales.w / 3.0) * log((4.0/3.0)*tables[block]*invr), invr, cn_radial, 0.0);
         }
+    }
+    // Periodic rows use geo for the image offsets and counts.
+    if (cfg.dims.w != 0u) {
+        pairs[i*n+j].c = p.c;
+        if (i != j) { pairs[j*n+i].c = p.c.xzyw; }
+        return;
     }
     pairs[i*n+j] = p;
     if (i != j) {

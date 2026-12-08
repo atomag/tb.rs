@@ -312,7 +312,7 @@ impl D3DampingParameters {
 
     /// Whether periodic ATM Cartesian derivatives use the corrected v1.6 multiplicity.
     pub(crate) const fn atm_cartesian_multiplicity(self) -> bool {
-        matches!(self, Self::Cso(_) | Self::Z(_))
+        matches!(self, Self::Bj(_) | Self::Cso(_) | Self::Z(_))
     }
 
     /// Return the ATM scale.

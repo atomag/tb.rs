@@ -1,5 +1,8 @@
 //! Equal-work timing of the resident periodic D3 public API.
 //! Usage: input.pbc bj|cso|z resident|external|latency|host|init|context iterations samples
+#[path = "d3_periodic_benchmark/acceptance.rs"]
+mod acceptance;
+
 use dftd3::{
     webgpu::{GpuD3Context, GpuPeriodicD3},
     D3Cutoff, D3DampingParameters, D3DampingScheme, D3Parameters, D3ZParameters,
@@ -31,7 +34,7 @@ fn input(path: &str) -> Result<(Structure, D3Parameters, D3Cutoff)> {
         return Err("invalid benchmark input".into());
     }
     let n = values[0] as usize;
-    if n == 0 || n > 4096 || values[0] != n as f64 || values.len() != 22 + 4 * n {
+    if n == 0 || values[0] != n as f64 || values.len() != 22 + 4 * n {
         return Err("invalid atom count".into());
     }
     if values[1..4] != [1.0, 1.0, 1.0] {
@@ -60,6 +63,9 @@ fn input(path: &str) -> Result<(Structure, D3Parameters, D3Cutoff)> {
 }
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
+    if args.get(1).is_some_and(|mode| mode == "acceptance") {
+        return acceptance::run(&args[2..]);
+    }
     if args.len() != 6 {
         return Err("input scheme mode iterations samples required".into());
     }

@@ -350,7 +350,7 @@ impl DispersionModel for RevD4Model {
                             species_weights[slot] = gwk * charge_scale[iref];
                             species_dq[slot] = gwk * charge_derivative[iref];
 
-                            let mut dgwk = norm * (expd - expw * dnorm * norm);
+                            let mut dgwk = norm * (expd - gwk * dnorm);
                             if !dgwk.is_finite() {
                                 dgwk = 0.0;
                             }

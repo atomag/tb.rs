@@ -18,6 +18,7 @@ doctest = false
 workspace = true
 
 [dependencies]
+dftd3.workspace = true
 mctc.workspace = true
 ndarray.workspace = true
 nalgebra.workspace = true

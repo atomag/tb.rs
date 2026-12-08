@@ -267,7 +267,7 @@ impl DispersionModel for D4SModel {
                         gwvec[[iref, iat, jat]] = gwk * z;
                         gwdq[[iref, iat, jat]] = gwk * dz;
 
-                        let mut dgwk = norm * (expd - expw * dnorm * norm);
+                        let mut dgwk = norm * (expd - gwk * dnorm);
                         if !dgwk.is_finite() {
                             dgwk = 0.0;
                         }
