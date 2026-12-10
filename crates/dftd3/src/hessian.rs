@@ -254,7 +254,8 @@ fn admit(n: usize, bytes: usize, extra: u128) -> Result<()> {
         .pow(2)
         .saturating_mul(56 + 40 * bytes as u128)
         .saturating_add(extra);
-    if required > 2_000_000_000 {
+    // No fixed byte cap: reject only a size the address space cannot represent.
+    if usize::try_from(required).is_err() {
         return Err(Error::InvalidInput(format!(
             "D3 Hessian requires {required} bytes"
         )));
