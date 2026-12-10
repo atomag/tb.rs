@@ -71,7 +71,6 @@ pub(crate) struct EwaldLatticeCache {
     pub(crate) reciprocal_hkl: Arc<[[i32; 3]]>,
     pub(crate) hkl_min: [i32; 3],
     pub(crate) hkl_max: [i32; 3],
-    pub(crate) reciprocal_weight_sum: f64,
 }
 
 impl EwaldLatticeCache {
@@ -110,7 +109,6 @@ impl EwaldLatticeCache {
         let mut reciprocal_hkl = Vec::new();
         let mut hkl_min = [i32::MAX; 3];
         let mut hkl_max = [i32::MIN; 3];
-        let mut reciprocal_weight_sum = 0.0;
         for h in -rec_bounds[0]..=rec_bounds[0] {
             for k in -rec_bounds[1]..=rec_bounds[1] {
                 for l in -rec_bounds[2]..=rec_bounds[2] {
@@ -128,7 +126,6 @@ impl EwaldLatticeCache {
                             8.0 * PI / volume * (-squared / (4.0 * alpha * alpha)).exp() / squared;
                         reciprocal_terms.push((vector, weight));
                         reciprocal_hkl.push([h, k, l]);
-                        reciprocal_weight_sum += weight;
                         let hkl = [h, k, l];
                         for axis in 0..3 {
                             hkl_min[axis] = hkl_min[axis].min(hkl[axis]);
@@ -158,7 +155,6 @@ impl EwaldLatticeCache {
             reciprocal_hkl,
             hkl_min,
             hkl_max,
-            reciprocal_weight_sum,
         })
     }
 
@@ -187,7 +183,6 @@ pub(crate) struct Ewald {
     pub(crate) inverse: Matrix3<f64>,
     pub(crate) reciprocal_terms: Arc<[(Vector3<f64>, f64)]>,
     pub(crate) reciprocal_sqrt_weights: Arc<[f64]>,
-    pub(crate) reciprocal_weight_sum: f64,
     pub(crate) phases: Vec<[f64; 2]>, // cos/sin(G.r_i) in reciprocal-major order
     // Fused single-pass direct-space caches:
     // - direct_matrix: N x N symmetric real-space Ewald image sum (including self-image diagonal)
@@ -628,102 +623,11 @@ impl Ewald {
             inverse: cache.inverse,
             reciprocal_terms: Arc::clone(&cache.reciprocal_terms),
             reciprocal_sqrt_weights: Arc::clone(&cache.reciprocal_sqrt_weights),
-            reciprocal_weight_sum: cache.reciprocal_weight_sum,
             phases,
             direct_matrix,
             direct_grad,
             direct_virial,
         })
-    }
-
-    /// Exact diagonal of the EEQ Coulomb matrix `A[i, i] = A_direct[i, i] + diag_shift[i] + sum_G w_G`.
-    pub(crate) fn coulomb_diagonal(&self, diag_shift: &[f64]) -> Vec<f64> {
-        let n = self.positions.len();
-        debug_assert_eq!(diag_shift.len(), n);
-        debug_assert_eq!(self.direct_matrix.len(), n * n);
-        let recip_diag = self.reciprocal_weight_sum;
-        (0..n)
-            .map(|i| self.direct_matrix[i * n + i] + diag_shift[i] + recip_diag)
-            .collect()
-    }
-
-    /// Matrix-free Coulomb operator apply in `O(N^2 + N * N_G)`:
-    /// `out = A_direct * v + diag_shift * v + C^T(C v) + S^T(S v)`.
-    pub(crate) fn apply_coulomb_matvec(&self, diag_shift: &[f64], v: &[f64], out: &mut [f64]) {
-        let n = self.positions.len();
-        let ng = self.reciprocal_terms.len();
-        debug_assert_eq!(diag_shift.len(), n);
-        debug_assert_eq!(v.len(), n);
-        debug_assert_eq!(out.len(), n);
-        debug_assert_eq!(self.direct_matrix.len(), n * n);
-        debug_assert_eq!(self.reciprocal_sqrt_weights.len(), ng);
-
-        for i in 0..n {
-            let row = &self.direct_matrix[i * n..(i + 1) * n];
-            let mut acc = diag_shift[i] * v[i];
-            for j in 0..n {
-                acc += row[j] * v[j];
-            }
-            out[i] = acc;
-        }
-
-        if ng == 0 || n == 0 {
-            return;
-        }
-
-        let phases = &self.phases;
-        let sqrt_weights = &self.reciprocal_sqrt_weights;
-        let eval_chunk = |k_start: usize, sw_chunk: &[f64], acc: &mut [f64]| {
-            for (offset, &sw) in sw_chunk.iter().enumerate() {
-                let phase_row = &phases[(k_start + offset) * n..(k_start + offset + 1) * n];
-                let mut vc = 0.0;
-                let mut vs = 0.0;
-                for i in 0..n {
-                    let [c, s] = phase_row[i];
-                    let vi = v[i];
-                    vc += c * vi;
-                    vs += s * vi;
-                }
-                let w = sw * sw;
-                let wvc = w * vc;
-                let wvs = w * vs;
-                for i in 0..n {
-                    let [c, s] = phase_row[i];
-                    acc[i] += wvc * c + wvs * s;
-                }
-            }
-        };
-
-        let work = ng.saturating_mul(n);
-        let n_threads = ewald_worker_count(work, 65_536).min(work / 32_768).min(ng);
-        if n_threads <= 1 {
-            eval_chunk(0, sqrt_weights, out);
-        } else {
-            let chunk_size = ng.div_ceil(n_threads);
-            let partials: Vec<Vec<f64>> = std::thread::scope(|s| {
-                let handles: Vec<_> = sqrt_weights
-                    .chunks(chunk_size)
-                    .enumerate()
-                    .map(|(chunk_idx, sw_chunk)| {
-                        let k_start = chunk_idx * chunk_size;
-                        s.spawn(move || {
-                            let mut local = vec![0.0; n];
-                            eval_chunk(k_start, sw_chunk, &mut local);
-                            local
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("ewald matvec worker panicked"))
-                    .collect()
-            });
-            for local in partials {
-                for (dst, src) in out.iter_mut().zip(local) {
-                    *dst += src;
-                }
-            }
-        }
     }
 
     fn compute_direct_virial(&self) -> Option<Vec<[f64; 6]>> {
@@ -1076,7 +980,6 @@ mod pair_image_bounds_tests {
             inverse,
             reciprocal_terms: Arc::from([]),
             reciprocal_sqrt_weights: Arc::from([]),
-            reciprocal_weight_sum: 0.0,
             phases: Vec::new(),
             direct_matrix: Vec::new(),
             direct_grad: Vec::new(),

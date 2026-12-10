@@ -50,6 +50,71 @@ struct PeriodicParams {
 
 const STATUS_ATM_OVERFLOW: u32 = 16;
 
+/// Largest atom count whose pair planes stay inside 32-bit shader indices.
+const INDEX_ATOMS: u64 = 23_170;
+/// Bytes of one dense C6 plane entry `[C6, dC6/dCN_i, dC6/dCN_j, dC6/dq_i]`.
+const C6_ENTRY_BYTES: u64 = 16;
+/// Bytes per periodic ATM neighbor slot: one vec4 displacement and one index.
+const ATM_SLOT_BYTES: u64 = 20;
+/// Per-atom device records: descriptor, metadata, species, response scratch,
+/// high/low result, retained readback, coordinates and charge.
+const ATOM_BYTES: u64 = 64 + 16 + 4 + 2 * 128 + 2 * 2 * 128 + 16 + 4;
+
+/// Resident dense C6 planes: the live plane, plus a neutral-charge plane when
+/// an active ATM term uses neutral references.
+pub(super) fn c6_planes(options: &Options) -> GpuResult<u64> {
+    let (_, atm, _) = options.packed()?;
+    Ok(1 + u64::from(options.atm_charges == AtmCharges::Neutral && atm[2] != 0.0))
+}
+
+/// Largest single storage binding the device accepts, in bytes.
+pub(super) fn binding_limit(limits: &wgpu::Limits) -> u64 {
+    limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size)
+}
+
+/// Largest atom count the device holds: the C6 planes are the only O(N^2)
+/// buffer and must fit one storage binding and the 32-bit pair index.
+pub(super) fn admitted_atoms(limits: &wgpu::Limits, planes: u64) -> u64 {
+    (binding_limit(limits) / (C6_ENTRY_BYTES * planes))
+        .isqrt()
+        .min(INDEX_ATOMS)
+}
+
+/// First periodic ATM neighbor row length: twice the mean neighbor count of
+/// the ATM sphere, with a floor that covers dense local environments. Rows
+/// grow on device-reported overflow.
+fn atm_rows(natoms: usize, volume: f64, disp3: f64) -> usize {
+    let mean = if volume > 1.0e-6 {
+        let sphere = (4.0 / 3.0) * std::f64::consts::PI * disp3.powi(3);
+        ((natoms as f64 / volume) * sphere * 2.0).ceil() as usize
+    } else {
+        0
+    };
+    mean.max(2048)
+}
+
+/// Model of the retained device bytes before any ATM row growth:
+/// `planes * 16 * N^2` C6 planes, `N * 868` per-atom records and, for a
+/// periodic ATM term, `20 * N * rows` neighbor slots. `cell_volume` is the
+/// periodic cell volume in Bohr^3, `None` for a molecule.
+pub(super) fn resident_bytes(
+    natoms: usize,
+    options: &Options,
+    cell_volume: Option<f64>,
+) -> GpuResult<u64> {
+    let (_, atm, _) = options.packed()?;
+    let n = natoms as u64;
+    let rows = cell_volume.filter(|_| atm[2] != 0.0).map_or(0, |volume| {
+        atm_rows(natoms, volume, options.cutoff.disp3) as u64
+    });
+    Ok((c6_planes(options)? * C6_ENTRY_BYTES)
+        .saturating_mul(n)
+        .saturating_mul(n)
+        .saturating_add(n.saturating_mul(ATOM_BYTES + ATM_SLOT_BYTES * rows)))
+}
+
 struct PeriodicFastState {
     dispatch: [u32; 3],
     atm_enabled: bool,
@@ -260,7 +325,7 @@ impl GpuD4 {
             } else {
                 0.0
             },
-            u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size),
+            binding_limit(&limits),
         )?;
         let neutral = options.atm_charges == AtmCharges::Neutral
             && atm[2] != 0.0
@@ -409,8 +474,7 @@ impl GpuD4 {
             .checked_mul(neighbor_words as u64)
             .and_then(|x| x.checked_mul(4))
             .ok_or_else(|| error("D4 neighbor bitset size overflow"))?;
-        let max_storage =
-            u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+        let max_storage = binding_limit(&limits);
         let neighbor_active = geometry.images == 0
             && atm[2] != 0.0
             && n >= 256
@@ -445,15 +509,21 @@ impl GpuD4 {
             tables.len() * 4,
             metadata.len() * 16,
         ];
-        if sizes.iter().any(|&size| {
-            size as u64 > u64::from(limits.max_storage_buffer_binding_size)
-                || size as u64 > limits.max_buffer_size
-        }) || (2 + 2 * n) as u64 * 128 + 4 > limits.max_buffer_size
+        if sizes.iter().any(|&size| size as u64 > max_storage)
+            || (2 + 2 * n) as u64 * 128 + 4 > limits.max_buffer_size
         {
-            return Err(error(
-                "D4 buffer or dispatch size exceeds the selected device limits",
-            ));
+            return Err(error(format!(
+                "D4 buffers for {n} atoms exceed the device storage binding limit of \
+                 {max_storage} bytes (largest request {} bytes)",
+                sizes.iter().max().copied().unwrap_or(0)
+            )));
         }
+        // The binding limits above bound each buffer; whether the device can
+        // hold all of them at once is known only by allocating.
+        #[cfg(not(target_arch = "wasm32"))]
+        let memory_scope = context
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let device = &context.device;
         let storage = wgpu::BufferUsages::STORAGE;
         let copy = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
@@ -635,13 +705,7 @@ impl GpuD4 {
                     .cell
                     .as_ref()
                     .map_or(0.0, |c| c.determinant().abs());
-                let est = if vol > 1.0e-6 {
-                    let sphere = (4.0 / 3.0) * std::f64::consts::PI * options.cutoff.disp3.powi(3);
-                    ((n as f64 / vol) * sphere * 2.0).ceil() as usize
-                } else {
-                    2048
-                };
-                est.max(2048).min(hard_max_cap)
+                atm_rows(n, vol, options.cutoff.disp3).min(hard_max_cap)
             } else {
                 0
             };
@@ -747,6 +811,12 @@ impl GpuD4 {
         } else {
             None
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(e) = resolved(memory_scope.pop()).flatten() {
+            return Err(error(format!(
+                "device cannot hold the D4 buffers for {n} atoms: {e}"
+            )));
+        }
         let owned = vec![
             config, ref_config, geo_config, atoms, metadata, owners, species, tables, weights,
             tasks,
@@ -950,7 +1020,7 @@ impl GpuD4 {
         self.encode_internal(encoder, true);
     }
 
-    fn encode_internal(&self, encoder: &mut wgpu::CommandEncoder, compute_sigma: bool) {
+    pub(super) fn encode_internal(&self, encoder: &mut wgpu::CommandEncoder, compute_sigma: bool) {
         encoder.clear_buffer(&self.status, 0, None);
 
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1292,6 +1362,28 @@ impl GpuD4 {
         ))
     }
 
+    /// Combined readback for a periodic pass. `None` means the ATM neighbor
+    /// rows overflowed and were grown: the caller encodes the evaluation again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn readback_combined_or_grow(
+        &mut self,
+        submission: wgpu::SubmissionIndex,
+    ) -> GpuResult<Option<(GpuD4Result, Vec<f32>)>> {
+        if !self.eeq_terminal_tail {
+            return Err(error("D4 pass has no EEQ response staging tail"));
+        }
+        match self.readback_payload_or_overflow(submission, self.natoms() * 64 + 16)? {
+            ReadbackOutcome::Ready((result, response)) => Ok(Some((
+                result,
+                response.ok_or_else(|| error("missing combined EEQ payload"))?,
+            ))),
+            ReadbackOutcome::AtmOverflow => {
+                self.grow_periodic_atm_neighbors()?;
+                Ok(None)
+            }
+        }
+    }
+
     /// Materialize an already submitted result with the same validation as `evaluate`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn readback_submitted(
@@ -1517,6 +1609,15 @@ fn build_periodic_bind_groups(
     );
     [p0, p1]
 }
+/// Native error-scope futures resolve without a reactor.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn resolved<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
+    use std::task::{Context, Poll, Waker};
+    match std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => Some(value),
+        Poll::Pending => None,
+    }
+}
 fn decode(v: &[f32], n: usize) -> GpuResult<GpuD4Result> {
     if v.len() != (2 + 2 * n) * 32 {
         return Err(error("invalid D4 result record extent"));
@@ -1553,13 +1654,11 @@ fn validate_topology(structure: &Structure) -> GpuResult<()> {
             "D4 requires nonempty matching coordinate/element extents",
         ));
     }
-    if n.checked_mul(n)
-        .and_then(|x| x.checked_mul(8))
-        .is_none_or(|x| x > u32::MAX as usize)
-    {
-        return Err(error(
-            "D4 pair storage exceeds 32-bit shader index capacity",
-        ));
+    if n as u64 > INDEX_ATOMS {
+        return Err(error(format!(
+            "D4 pair storage for {n} atoms exceeds 32-bit shader index capacity \
+             ({INDEX_ATOMS} atoms)"
+        )));
     }
     if structure.periodic != PeriodicBoundary::None && structure.lattice.is_none() {
         return Err(error("periodic D4 requires a lattice"));
@@ -1589,7 +1688,7 @@ fn validate_host_inputs(structure: &Structure, charges: &[f64]) -> GpuResult<()>
     }
     Ok(())
 }
-fn centered_positions(structure: &Structure) -> impl Iterator<Item = [f32; 4]> + '_ {
+pub(super) fn centered_positions(structure: &Structure) -> impl Iterator<Item = [f32; 4]> + '_ {
     let origin = structure.positions[0];
     structure.positions.iter().map(move |position| {
         [

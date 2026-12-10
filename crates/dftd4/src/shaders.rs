@@ -21,5 +21,7 @@ pub const STANDALONE: &str = concat!(
     "\n",
     include_str!("shaders/standalone.wgsl")
 );
+/// Periodic EEQ2019 charge solve and adjoint response (compiled from Slang).
+pub const EEQ_BULK: &str = include_str!("shaders/eeq_bulk.wgsl");
 /// Fast periodic CN, ATM neighbor-list, pair/ATM, and CN-chain passes (compiled from Slang).
 pub const PERIODIC_FAST: &str = include_str!("shaders/d4_periodic_fast.wgsl");

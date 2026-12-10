@@ -18,6 +18,8 @@ use std::{fmt, sync::Arc};
 #[cfg(not(target_arch = "wasm32"))]
 mod eeq;
 #[cfg(not(target_arch = "wasm32"))]
+mod eeq_bulk;
+#[cfg(not(target_arch = "wasm32"))]
 mod eeq_gpu;
 mod geometry;
 mod options;
@@ -75,6 +77,8 @@ pub struct GpuD4Context {
     adapter: Option<wgpu::AdapterInfo>,
     #[cfg(not(target_arch = "wasm32"))]
     eeq_kernels: std::sync::OnceLock<Arc<eeq_gpu::Kernels>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    bulk_kernels: std::sync::OnceLock<Arc<eeq_bulk::Kernels>>,
 }
 impl GpuD4Context {
     /// Request a hardware adapter. A software/CPU adapter is an explicit error.
@@ -272,6 +276,8 @@ impl GpuD4Context {
             adapter: None,
             #[cfg(not(target_arch = "wasm32"))]
             eeq_kernels: std::sync::OnceLock::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            bulk_kernels: std::sync::OnceLock::new(),
         })
     }
     /// Device for command encoding and downstream resident consumers.
