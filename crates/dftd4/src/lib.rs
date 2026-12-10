@@ -34,6 +34,7 @@
 //! ```
 
 pub mod charges;
+mod cubic;
 pub mod damping;
 mod data;
 pub mod dispersion;

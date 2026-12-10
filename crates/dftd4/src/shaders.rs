@@ -21,3 +21,5 @@ pub const STANDALONE: &str = concat!(
     "\n",
     include_str!("shaders/standalone.wgsl")
 );
+/// Fast periodic CN, ATM neighbor-list, pair/ATM, and CN-chain passes (compiled from Slang).
+pub const PERIODIC_FAST: &str = include_str!("shaders/d4_periodic_fast.wgsl");

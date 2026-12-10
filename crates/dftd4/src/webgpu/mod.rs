@@ -56,6 +56,13 @@ const ENTRIES: [&str; 8] = [
 ];
 const LAYOUTS: [usize; 8] = [0, 1, 1, 1, 2, 2, 0, 0];
 
+const PERIODIC_ENTRIES: [(&str, usize); 4] = [
+    ("d4_periodic_cn_main", 0),
+    ("d4_periodic_atm_neighbors_main", 1),
+    ("d4_periodic_pair_atm_main", 1),
+    ("d4_periodic_cn_chain_main", 0),
+];
+
 /// Shared device, queue, and pipelines for any number of D4-family instances.
 /// Different instances have independent state; reuse of one instance is queue-ordered.
 pub struct GpuD4Context {
@@ -63,6 +70,8 @@ pub struct GpuD4Context {
     queue: wgpu::Queue,
     layouts: Vec<wgpu::BindGroupLayout>,
     pipelines: Vec<wgpu::ComputePipeline>,
+    periodic_layouts: [wgpu::BindGroupLayout; 2],
+    periodic_pipelines: [wgpu::ComputePipeline; 4],
     adapter: Option<wgpu::AdapterInfo>,
     #[cfg(not(target_arch = "wasm32"))]
     eeq_kernels: std::sync::OnceLock<Arc<eeq_gpu::Kernels>>,
@@ -176,6 +185,80 @@ impl GpuD4Context {
                 })
             })
             .collect();
+        let periodic_defs: [&[(u32, Option<bool>)]; 2] = [
+            // P0: CN and CN-chain (1 uniform + 7 storage)
+            &[
+                (0, None),
+                (1, Some(false)),
+                (2, Some(true)),
+                (3, Some(false)),
+                (4, Some(false)),
+                (5, Some(false)),
+                (6, Some(true)),
+                (7, Some(true)),
+            ],
+            // P1: ATM neighbor builder and Pair+ATM (1 uniform + 7 storage)
+            &[
+                (0, None),
+                (1, Some(false)),
+                (2, Some(true)),
+                (3, Some(false)),
+                (5, Some(false)),
+                (8, Some(true)),
+                (9, Some(false)),
+                (10, Some(false)),
+            ],
+        ];
+        let mut periodic_layout_vec = Vec::with_capacity(2);
+        let mut periodic_pipeline_layouts = Vec::with_capacity(2);
+        for spec in periodic_defs {
+            let entries = spec
+                .iter()
+                .map(|&(binding, storage_ro)| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: match storage_ro {
+                            None => wgpu::BufferBindingType::Uniform,
+                            Some(read_only) => wgpu::BufferBindingType::Storage { read_only },
+                        },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                })
+                .collect::<Vec<_>>();
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("periodic fast D4 buffer ABI"),
+                entries: &entries,
+            });
+            periodic_pipeline_layouts.push(device.create_pipeline_layout(
+                &wgpu::PipelineLayoutDescriptor {
+                    label: Some("periodic fast D4 pipeline ABI"),
+                    bind_group_layouts: &[Some(&layout)],
+                    immediate_size: 0,
+                },
+            ));
+            periodic_layout_vec.push(layout);
+        }
+        let periodic_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("periodic fast D4 Slang->WGSL"),
+            source: wgpu::ShaderSource::Wgsl(shaders::PERIODIC_FAST.into()),
+        });
+        let periodic_pipelines: [wgpu::ComputePipeline; 4] = std::array::from_fn(|idx| {
+            let (entry, layout_idx) = PERIODIC_ENTRIES[idx];
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&periodic_pipeline_layouts[layout_idx]),
+                module: &periodic_module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let [p_layout0, p_layout1] = periodic_layout_vec
+            .try_into()
+            .expect("two periodic bind group layouts");
         if let Some(e) = scope.pop().await {
             return Err(error(e));
         }
@@ -184,6 +267,8 @@ impl GpuD4Context {
             queue,
             layouts,
             pipelines,
+            periodic_layouts: [p_layout0, p_layout1],
+            periodic_pipelines,
             adapter: None,
             #[cfg(not(target_arch = "wasm32"))]
             eeq_kernels: std::sync::OnceLock::new(),

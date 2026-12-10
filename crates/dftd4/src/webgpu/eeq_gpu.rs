@@ -127,7 +127,11 @@ impl GpuEeq2019 {
         Self::new_with_staging(context, structure, true)
     }
 
-    fn new_with_staging(context: Arc<GpuD4Context>, structure: &Structure, charges_only: bool) -> GpuResult<Self> {
+    fn new_with_staging(
+        context: Arc<GpuD4Context>,
+        structure: &Structure,
+        charges_only: bool,
+    ) -> GpuResult<Self> {
         if structure.periodic != PeriodicBoundary::None {
             return Err(error("GPU EEQ2019 requires a finite molecule; periodic EEQ remains an explicit f64 Ewald path"));
         }
@@ -232,7 +236,7 @@ impl GpuEeq2019 {
         let response = make("GPU EEQ potentials / adjoint responses", n as u64 * 64);
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GPU EEQ retained readback"),
-            size: n as u64 * if charges_only {4} else {64} + 16,
+            size: n as u64 * if charges_only { 4 } else { 64 } + 16,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -314,7 +318,7 @@ impl GpuEeq2019 {
         });
         macro_rules! dispatch {
             ($stage:expr, $grid:expr) => {{
-                let [x,y,z] = $grid;
+                let [x, y, z] = $grid;
                 pass.set_pipeline(&self.kernels.pipelines[$stage]);
                 pass.set_bind_group(0, &self.bind, &[]);
                 pass.dispatch_workgroups(x, y, z);
@@ -358,33 +362,53 @@ impl GpuEeq2019 {
     pub(super) fn link_d4_result(&mut self, d4_result: &wgpu::Buffer) -> GpuResult<()> {
         let expected = (2_u64 + 2 * self.n as u64) * 128;
         if d4_result.size() < expected || !d4_result.usage().contains(wgpu::BufferUsages::STORAGE) {
-            return Err(error("EEQ/D4 device result buffer extent or usage mismatch"));
+            return Err(error(
+                "EEQ/D4 device result buffer extent or usage mismatch",
+            ));
         }
         let buffers = [
-            &self.config, &self.positions, &self.properties, &self.response,
-            &self.vectors, &self.aux, &self.control, &self.charges, d4_result,
+            &self.config,
+            &self.positions,
+            &self.properties,
+            &self.response,
+            &self.vectors,
+            &self.aux,
+            &self.control,
+            &self.charges,
+            d4_result,
         ];
-        let entries = buffers.iter().enumerate().map(|(i, buffer)| wgpu::BindGroupEntry {
-            binding: i as u32,
-            resource: buffer.as_entire_binding(),
-        }).collect::<Vec<_>>();
-        self.bridge_bind = Some(self.context.device().create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("D4 terminal charge potential to EEQ adjoint"),
-            layout: &self.kernels.layout,
-            entries: &entries,
-        }));
+        let entries = buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect::<Vec<_>>();
+        self.bridge_bind = Some(self.context.device().create_bind_group(
+            &wgpu::BindGroupDescriptor {
+                label: Some("D4 terminal charge potential to EEQ adjoint"),
+                layout: &self.kernels.layout,
+                entries: &entries,
+            },
+        ));
         Ok(())
     }
 
     /// Import D4 dE/dq and solve the adjoint on the same command encoder.
     /// Records one terminal copy; no host wait, readback or second submission.
     pub(super) fn encode_d4_adjoint(&self, encoder: &mut wgpu::CommandEncoder) -> GpuResult<()> {
-        let bridge = self.bridge_bind.as_ref().ok_or_else(|| error("EEQ/D4 bridge not linked"))?;
+        let bridge = self
+            .bridge_bind
+            .as_ref()
+            .ok_or_else(|| error("EEQ/D4 bridge not linked"))?;
         let config = Config {
             dims: [self.n as u32, 1, 96, self.dispatch_atom[0]],
             values: [self.total_charge as f32, 1.0e-6, 0.0, 0.0],
         };
-        self.context.queue().write_buffer(&self.config, 0, bytemuck::bytes_of(&config));
+        self.context
+            .queue()
+            .write_buffer(&self.config, 0, bytemuck::bytes_of(&config));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("D4 charge potential device-to-device import"),
@@ -392,8 +416,8 @@ impl GpuEeq2019 {
             });
             pass.set_pipeline(&self.kernels.pipelines[10]);
             pass.set_bind_group(0, bridge, &[]);
-            let [x,y,z] = self.dispatch_atom;
-            pass.dispatch_workgroups(x,y,z);
+            let [x, y, z] = self.dispatch_atom;
+            pass.dispatch_workgroups(x, y, z);
         }
         self.record(encoder, 1);
         Ok(())
@@ -402,28 +426,36 @@ impl GpuEeq2019 {
     /// Record both EEQ terminal output and convergence certificate directly
     /// into D4's retained staging tail, without another staging allocation.
     pub(super) fn encode_response_into(
-        &self, encoder: &mut wgpu::CommandEncoder,
-        destination: &wgpu::Buffer, offset: u64,
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        destination: &wgpu::Buffer,
+        offset: u64,
     ) -> GpuResult<()> {
         let bytes = self.n as u64 * 64;
         if !destination.usage().contains(wgpu::BufferUsages::COPY_DST)
-            || offset.checked_add(bytes+16).is_none_or(|end|end>destination.size()) {
+            || offset
+                .checked_add(bytes + 16)
+                .is_none_or(|end| end > destination.size())
+        {
             return Err(error("combined EEQ terminal buffer capacity mismatch"));
         }
         encoder.copy_buffer_to_buffer(&self.response, 0, destination, offset, bytes);
-        encoder.copy_buffer_to_buffer(&self.control, 0, destination, offset+bytes, 16);
+        encoder.copy_buffer_to_buffer(&self.control, 0, destination, offset + bytes, 16);
         Ok(())
     }
 
     pub(super) fn decode_combined_response(
-        &self, values: &[f32],
-    ) -> GpuResult<(Vec<[f64;3]>, [[f64;3];3])> {
-        if values.len()!=self.n*16+4 {return Err(error("invalid combined GPU EEQ response extent"));}
-        let state=&values[values.len()-4..];
-        if state[1]!=1.0||state[3]!=0.0||!state.iter().all(|v|v.is_finite()) {
+        &self,
+        values: &[f32],
+    ) -> GpuResult<(Vec<[f64; 3]>, [[f64; 3]; 3])> {
+        if values.len() != self.n * 16 + 4 {
+            return Err(error("invalid combined GPU EEQ response extent"));
+        }
+        let state = &values[values.len() - 4..];
+        if state[1] != 1.0 || state[3] != 0.0 || !state.iter().all(|v| v.is_finite()) {
             return Err(error(format!("GPU EEQ projected adjoint failed: residual_sq={}, status={}, iterations={}, error={}",state[0],state[1],state[2],state[3])));
         }
-        self.decode_response(&values[..values.len()-4])
+        self.decode_response(&values[..values.len() - 4])
     }
 
     fn submit_read(&self, mode: u32) -> GpuResult<Vec<f32>> {
@@ -458,7 +490,11 @@ impl GpuEeq2019 {
         self.read_after_submit(bytes, submission)
     }
 
-    fn read_after_submit(&self, bytes: u64, submission: wgpu::SubmissionIndex) -> GpuResult<Vec<f32>> {
+    fn read_after_submit(
+        &self,
+        bytes: u64,
+        submission: wgpu::SubmissionIndex,
+    ) -> GpuResult<Vec<f32>> {
         let device = self.context.device();
         let (send, receive) = std::sync::mpsc::channel();
         self.staging
@@ -510,7 +546,9 @@ impl GpuEeq2019 {
         potential: &[f64],
     ) -> GpuResult<(Vec<[f64; 3]>, [[f64; 3]; 3])> {
         if self.staging.size() < self.n as u64 * 64 + 16 {
-            return Err(error("EEQ D4-owned mode returns responses through D4 terminal staging"));
+            return Err(error(
+                "EEQ D4-owned mode returns responses through D4 terminal staging",
+            ));
         }
         if potential.len() != self.n || potential.iter().any(|x| !x.is_finite() || x.abs() > 1e10) {
             return Err(error("invalid GPU EEQ charge potential"));
@@ -526,7 +564,7 @@ impl GpuEeq2019 {
         self.decode_response(&values)
     }
 
-    fn decode_response(&self, values: &[f32]) -> GpuResult<(Vec<[f64;3]>, [[f64;3];3])> {
+    fn decode_response(&self, values: &[f32]) -> GpuResult<(Vec<[f64; 3]>, [[f64; 3]; 3])> {
         let mut gradients = vec![[0.0; 3]; self.n];
         let mut virial = [[0.0; 3]; 3];
         for i in 0..self.n {

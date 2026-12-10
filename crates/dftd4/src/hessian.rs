@@ -16,6 +16,7 @@
 
 use std::f64::consts::{FRAC_2_SQRT_PI, PI, TAU};
 use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
+use std::sync::OnceLock;
 
 use mctc::data::covalent_radius_full;
 use mctc::hyperdual::HyperDual;
@@ -24,12 +25,13 @@ use nalgebra::{Complex, DMatrix, Matrix3, Vector3};
 use ndarray::{Array2, Array4};
 
 use crate::charges::{
+    coulomb3::{phi_erf_123, phi_ewald_direct_123},
     get_eeq_chi, get_eeq_eta, get_eeq_kcnchi, get_eeq_rad, periodic, Eeq2019State, EEQ_CN_MAX,
     EEQ_CUTOFF, EEQ_KCN, EEQ_REG, SQRT_2_OVER_PI,
 };
 use crate::damping::RationalDampingParameters;
 use crate::dispersion::RealspaceCutoff;
-use crate::model::{weight_cn, D4Model, D4QMod, DispersionModel};
+use crate::model::{D4Model, D4QMod, DispersionModel};
 
 /// Steepness of D4 error-function coordination counting.
 const D4_KCN: f64 = 7.5;
@@ -110,15 +112,16 @@ impl ResponseScalar for Complex<f64> {
 }
 
 #[derive(Clone, Copy)]
-struct RadialEdge {
-    i: usize,
-    j: usize,
-    shift: [i32; 3],
-    distance: f64,
-    unit: [f64; 3],
-    f0: f64,
-    f1: f64,
-    f2: f64,
+pub(crate) struct RadialEdge {
+    pub(crate) i: usize,
+    pub(crate) j: usize,
+    pub(crate) shift: [i32; 3],
+    pub(crate) distance: f64,
+    pub(crate) unit: [f64; 3],
+    pub(crate) f0: f64,
+    pub(crate) f1: f64,
+    pub(crate) f2: f64,
+    pub(crate) f3: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -135,18 +138,53 @@ struct AtmNeighborRow {
 }
 
 #[derive(Clone, Copy)]
-struct AtmTriple {
-    atoms: [usize; 3],
-    shift_j: [i32; 3],
-    shift_k: [i32; 3],
-    distances: [f64; 3],
-    units: [[f64; 3]; 3],
-    radial_val: f64,
-    radial_1: [f64; 3],
-    radial_2: [[f64; 3]; 3],
-    c9_val: f64,
-    c9_1: [f64; 3],
-    c9_2: [[f64; 3]; 3],
+pub(crate) struct GammaPairJet {
+    pub(crate) ai: usize,
+    pub(crate) aj: usize,
+    pub(crate) f0: f64,
+    pub(crate) g1: [f64; 3],
+    pub(crate) h2: [f64; 6],
+    pub(crate) t3: [f64; 10],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GammaAtmJet {
+    pub(crate) atoms: [usize; 3],
+    pub(crate) c9_val: f64,
+    pub(crate) c9_1: [f64; 3],
+    pub(crate) c9_2: [[f64; 3]; 3],
+    pub(crate) c9_3: [f64; 10],
+    pub(crate) f0: f64,
+    pub(crate) g1: [f64; 6],
+    pub(crate) h2: [f64; 21],
+    pub(crate) t3: [f64; 56],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AtmTriple {
+    pub(crate) atoms: [usize; 3],
+    pub(crate) shift_j: [i32; 3],
+    pub(crate) shift_k: [i32; 3],
+    pub(crate) distances: [f64; 3],
+    pub(crate) units: [[f64; 3]; 3],
+    pub(crate) tau_v: f64,
+    pub(crate) scale: f64,
+    pub(crate) radial_val: f64,
+    pub(crate) radial_1: [f64; 3],
+    pub(crate) radial_2: [[f64; 3]; 3],
+    pub(crate) c9_val: f64,
+    pub(crate) c9_1: [f64; 3],
+    pub(crate) c9_2: [[f64; 3]; 3],
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WeightJets {
+    /// Gaussian CN weight derivatives `(g, g', g'', g''')` wrt `cn_d4`.
+    pub(crate) g: [f64; 4],
+    /// Charge scaling derivatives `(zeta, zeta', zeta'', zeta''')` wrt `q`.
+    pub(crate) z: [f64; 4],
+    /// Neutral charge scaling `zeta(z_eff)`.
+    pub(crate) z0: f64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -160,22 +198,168 @@ struct WeightDerivs {
 }
 
 #[derive(Clone, Copy, Default)]
-struct C6PairDerivs {
-    val: f64,
-    c0: f64,
-    q0: f64,
-    c1: f64,
-    q1: f64,
-    c0c0: f64,
-    c0q0: f64,
-    q0q0: f64,
-    c1c1: f64,
-    c1q1: f64,
-    q1q1: f64,
-    c0c1: f64,
-    c0q1: f64,
-    q0c1: f64,
-    q0q1: f64,
+pub(crate) struct C6PairDerivs {
+    pub(crate) val: f64,
+    pub(crate) c0: f64,
+    pub(crate) q0: f64,
+    pub(crate) c1: f64,
+    pub(crate) q1: f64,
+    pub(crate) c0c0: f64,
+    pub(crate) c0q0: f64,
+    pub(crate) q0q0: f64,
+    pub(crate) c1c1: f64,
+    pub(crate) c1q1: f64,
+    pub(crate) q1q1: f64,
+    pub(crate) c0c1: f64,
+    pub(crate) c0q1: f64,
+    pub(crate) q0c1: f64,
+    pub(crate) q0q1: f64,
+}
+
+/// Univariate 3rd-order derivative jet `(v, d1, d2, d3)`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Jet1 {
+    pub(crate) v: f64,
+    pub(crate) d1: f64,
+    pub(crate) d2: f64,
+    pub(crate) d3: f64,
+}
+
+impl Jet1 {
+    #[inline]
+    pub(crate) fn constant(v: f64) -> Self {
+        Self {
+            v,
+            d1: 0.0,
+            d2: 0.0,
+            d3: 0.0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn var(v: f64) -> Self {
+        Self {
+            v,
+            d1: 1.0,
+            d2: 0.0,
+            d3: 0.0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_finite(self) -> bool {
+        self.v.is_finite() && self.d1.is_finite() && self.d2.is_finite() && self.d3.is_finite()
+    }
+
+    #[inline]
+    pub(crate) fn compose(self, g0: f64, g1: f64, g2: f64, g3: f64) -> Self {
+        let a1 = self.d1;
+        let a2 = self.d2;
+        let a3 = self.d3;
+        Self {
+            v: g0,
+            d1: g1 * a1,
+            d2: g2 * a1 * a1 + g1 * a2,
+            d3: g3 * a1 * a1 * a1 + 3.0 * g2 * a1 * a2 + g1 * a3,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn recip(self) -> Self {
+        let r = self.v.recip();
+        let r2 = r * r;
+        let r3 = r2 * r;
+        let r4 = r2 * r2;
+        self.compose(r, -r2, 2.0 * r3, -6.0 * r4)
+    }
+
+    #[inline]
+    pub(crate) fn sqrt(self) -> Self {
+        let s = self.v.sqrt();
+        let inv_s = s.recip();
+        let inv_s3 = inv_s / self.v;
+        let inv_s5 = inv_s3 / self.v;
+        self.compose(s, 0.5 * inv_s, -0.25 * inv_s3, 0.375 * inv_s5)
+    }
+
+    #[inline]
+    pub(crate) fn exp(self) -> Self {
+        let e = self.v.exp();
+        self.compose(e, e, e, e)
+    }
+
+    #[inline]
+    pub(crate) fn erf(self) -> Self {
+        let g1 = FRAC_2_SQRT_PI * (-self.v * self.v).exp();
+        let g2 = -2.0 * self.v * g1;
+        let g3 = (4.0 * self.v * self.v - 2.0) * g1;
+        self.compose(libm::erf(self.v), g1, g2, g3)
+    }
+}
+
+impl Add for Jet1 {
+    type Output = Self;
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            v: self.v + rhs.v,
+            d1: self.d1 + rhs.d1,
+            d2: self.d2 + rhs.d2,
+            d3: self.d3 + rhs.d3,
+        }
+    }
+}
+
+impl Sub for Jet1 {
+    type Output = Self;
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        Self {
+            v: self.v - rhs.v,
+            d1: self.d1 - rhs.d1,
+            d2: self.d2 - rhs.d2,
+            d3: self.d3 - rhs.d3,
+        }
+    }
+}
+
+impl Neg for Jet1 {
+    type Output = Self;
+    #[inline]
+    fn neg(self) -> Self {
+        Self {
+            v: -self.v,
+            d1: -self.d1,
+            d2: -self.d2,
+            d3: -self.d3,
+        }
+    }
+}
+
+impl Mul<f64> for Jet1 {
+    type Output = Self;
+    #[inline]
+    fn mul(self, rhs: f64) -> Self {
+        Self {
+            v: self.v * rhs,
+            d1: self.d1 * rhs,
+            d2: self.d2 * rhs,
+            d3: self.d3 * rhs,
+        }
+    }
+}
+
+impl Mul for Jet1 {
+    type Output = Self;
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        Self {
+            v: self.v * rhs.v,
+            d1: self.d1 * rhs.v + self.v * rhs.d1,
+            d2: self.d2 * rhs.v + 2.0 * self.d1 * rhs.d1 + self.v * rhs.d2,
+            d3: self.d3 * rhs.v + 3.0 * self.d2 * rhs.d1 + 3.0 * self.d1 * rhs.d2 + self.v * rhs.d3,
+        }
+    }
 }
 
 #[inline]
@@ -189,7 +373,7 @@ fn hd_var(value: f64) -> HyperDual {
 }
 
 #[inline]
-fn hd_partial(value: f64, index: usize, x: usize, y: usize) -> HyperDual {
+pub(crate) fn hd_partial(value: f64, index: usize, x: usize, y: usize) -> HyperDual {
     HyperDual {
         value,
         x: f64::from(u8::from(index == x)),
@@ -204,50 +388,362 @@ fn hd_erfc(arg: HyperDual) -> HyperDual {
     arg.compose(libm::erfc(arg.value), first, -2.0 * arg.value * first)
 }
 
+/// Quintic C² smooth cutoff switch and its exact 1st, 2nd, and 3rd derivatives wrt `r`.
 #[inline]
-fn smooth_switch_hd(distance: HyperDual, cutoff: f64, width: f64) -> HyperDual {
+pub(crate) fn smooth_switch_0123(r: f64, cutoff: f64, width: f64) -> [f64; 4] {
     if width == 0.0 {
-        return HyperDual::constant(1.0);
+        return [1.0, 0.0, 0.0, 0.0];
     }
     let w = width.min(cutoff);
-    if distance.value <= cutoff - w {
-        HyperDual::constant(1.0)
-    } else if distance.value >= cutoff {
-        HyperDual::constant(0.0)
+    if r <= cutoff - w {
+        [1.0, 0.0, 0.0, 0.0]
+    } else if r >= cutoff {
+        [0.0, 0.0, 0.0, 0.0]
     } else {
-        let x = (HyperDual::constant(cutoff) - distance) / HyperDual::constant(w);
-        let value = x.value.powi(3) * (10.0 + x.value * (-15.0 + 6.0 * x.value));
-        let first = -30.0 * x.value.powi(2) * (1.0 - x.value).powi(2) / w;
-        let second = 60.0 * x.value * (1.0 - x.value) * (1.0 - 2.0 * x.value) / (w * w);
-        distance.compose(value, first, second)
+        let inv_w = w.recip();
+        let inv_w2 = inv_w * inv_w;
+        let inv_w3 = inv_w2 * inv_w;
+        let x = (cutoff - r) * inv_w;
+        let omx = 1.0 - x;
+        let x2 = x * x;
+        let s0 = (x2 * x) * (10.0 + x * (-15.0 + 6.0 * x));
+        let s1 = -30.0 * x2 * (omx * omx) * inv_w;
+        let s2 = 60.0 * x * omx * (1.0 - 2.0 * x) * inv_w2;
+        let s3 = -60.0 * (1.0 - 6.0 * x + 6.0 * x2) * inv_w3;
+        [s0, s1, s2, s3]
+    }
+}
+
+/// Multiply a 3-variable symmetric jet `(f0, f1[3], f2[6], f3[10])` by a
+/// univariate jet `u(r_axis)` with derivatives `[u0, u1, u2, u3]`.
+#[inline]
+fn mul_sym3_by_univariate(
+    f0: f64,
+    f1: [f64; 3],
+    f2: [f64; 6],
+    f3: [f64; 10],
+    axis: usize,
+    sw: [f64; 4],
+) -> (f64, [f64; 3], [f64; 6], [f64; 10]) {
+    let [u0, u1, u2, u3] = sw;
+    match axis {
+        0 => (
+            f0 * u0,
+            [f1[0] * u0 + f0 * u1, f1[1] * u0, f1[2] * u0],
+            [
+                f2[0] * u0 + 2.0 * f1[0] * u1 + f0 * u2, // 00
+                f2[1] * u0 + f1[1] * u1,                 // 01
+                f2[2] * u0 + f1[2] * u1,                 // 02
+                f2[3] * u0,                              // 11
+                f2[4] * u0,                              // 12
+                f2[5] * u0,                              // 22
+            ],
+            [
+                f3[0] * u0 + 3.0 * f2[0] * u1 + 3.0 * f1[0] * u2 + f0 * u3, // 000
+                f3[1] * u0 + 2.0 * f2[1] * u1 + f1[1] * u2,                 // 001
+                f3[2] * u0 + 2.0 * f2[2] * u1 + f1[2] * u2,                 // 002
+                f3[3] * u0 + f2[3] * u1,                                    // 011
+                f3[4] * u0 + f2[4] * u1,                                    // 012
+                f3[5] * u0 + f2[5] * u1,                                    // 022
+                f3[6] * u0,                                                 // 111
+                f3[7] * u0,                                                 // 112
+                f3[8] * u0,                                                 // 122
+                f3[9] * u0,                                                 // 222
+            ],
+        ),
+        1 => (
+            f0 * u0,
+            [f1[0] * u0, f1[1] * u0 + f0 * u1, f1[2] * u0],
+            [
+                f2[0] * u0,                              // 00
+                f2[1] * u0 + f1[0] * u1,                 // 01
+                f2[2] * u0,                              // 02
+                f2[3] * u0 + 2.0 * f1[1] * u1 + f0 * u2, // 11
+                f2[4] * u0 + f1[2] * u1,                 // 12
+                f2[5] * u0,                              // 22
+            ],
+            [
+                f3[0] * u0,                                                 // 000
+                f3[1] * u0 + f2[0] * u1,                                    // 001
+                f3[2] * u0,                                                 // 002
+                f3[3] * u0 + 2.0 * f2[1] * u1 + f1[0] * u2,                 // 011
+                f3[4] * u0 + f2[2] * u1,                                    // 012
+                f3[5] * u0,                                                 // 022
+                f3[6] * u0 + 3.0 * f2[3] * u1 + 3.0 * f1[1] * u2 + f0 * u3, // 111
+                f3[7] * u0 + 2.0 * f2[4] * u1 + f1[2] * u2,                 // 112
+                f3[8] * u0 + f2[5] * u1,                                    // 122
+                f3[9] * u0,                                                 // 222
+            ],
+        ),
+        _ => (
+            f0 * u0,
+            [f1[0] * u0, f1[1] * u0, f1[2] * u0 + f0 * u1],
+            [
+                f2[0] * u0,                              // 00
+                f2[1] * u0,                              // 01
+                f2[2] * u0 + f1[0] * u1,                 // 02
+                f2[3] * u0,                              // 11
+                f2[4] * u0 + f1[1] * u1,                 // 12
+                f2[5] * u0 + 2.0 * f1[2] * u1 + f0 * u2, // 22
+            ],
+            [
+                f3[0] * u0,                                                 // 000
+                f3[1] * u0,                                                 // 001
+                f3[2] * u0 + f2[0] * u1,                                    // 002
+                f3[3] * u0,                                                 // 011
+                f3[4] * u0 + f2[1] * u1,                                    // 012
+                f3[5] * u0 + 2.0 * f2[2] * u1 + f1[0] * u2,                 // 022
+                f3[6] * u0,                                                 // 111
+                f3[7] * u0 + f2[3] * u1,                                    // 112
+                f3[8] * u0 + 2.0 * f2[4] * u1 + f1[1] * u2,                 // 122
+                f3[9] * u0 + 3.0 * f2[5] * u1 + 3.0 * f1[2] * u2 + f0 * u3, // 222
+            ],
+        ),
+    }
+}
+
+/// Exact closed-form 0th, 1st, 2nd, and 3rd partial derivatives of
+/// `F(r0, r1, r2) = scale * atm_radial(r0, r1, r2, rational_r0, alp) * s(r0) * s(r1) * s(r2)`
+/// with respect to `(r0, r1, r2)`, given precomputed
+/// `tau_v = (rational_r0 / (r0 * r1 * r2)).powf(alp / 3.0)`.
+#[inline]
+pub(crate) fn atm_radial_switch_0123(
+    distances: [f64; 3],
+    tau_v: f64,
+    alp: f64,
+    scale: f64,
+    cutoff: f64,
+    width: f64,
+) -> (f64, [f64; 3], [f64; 6], [f64; 10]) {
+    let [r0, r1, r2] = distances;
+    let w_cut = if width > 0.0 { width.min(cutoff) } else { 0.0 };
+    if width > 0.0 && (r0 >= cutoff || r1 >= cutoff || r2 >= cutoff) {
+        return (0.0, [0.0; 3], [0.0; 6], [0.0; 10]);
+    }
+
+    let a = r0 * r0;
+    let b = r1 * r1;
+    let c = r2 * r2;
+    let p = r0 * r1 * r2;
+    let ir0 = r0.recip();
+    let ir1 = r1.recip();
+    let ir2 = r2.recip();
+    let inv_p = ir0 * ir1 * ir2;
+    let inv_p2 = inv_p * inv_p;
+    let inv_p3 = inv_p2 * inv_p;
+    let inv_p5 = inv_p3 * inv_p2;
+
+    // D(t) = scale / (1 + 6 * tau(t)) and its 1st..3rd derivatives wrt t = ln(p).
+    let gamma = alp / 3.0;
+    let damp = (1.0 + 6.0 * tau_v).recip();
+    let w = 6.0 * tau_v * damp;
+    let d0 = scale * damp;
+    let gdw = gamma * d0 * w;
+    let d1 = gdw;
+    let d2 = gamma * gdw * (2.0 * w - 1.0);
+    let d3 = (gamma * gamma) * gdw * (6.0 * w * w - 6.0 * w + 1.0);
+
+    // U(t) = p^-3 D(t), V(t) = (3/8) p^-5 D(t).
+    let u0 = inv_p3 * d0;
+    let u1 = inv_p3 * (d1 - 3.0 * d0);
+    let u2 = inv_p3 * (d2 - 6.0 * d1 + 9.0 * d0);
+    let u3 = inv_p3 * (d3 - 9.0 * d2 + 27.0 * d1 - 27.0 * d0);
+
+    let c_v = 0.375 * inv_p5;
+    let v0 = c_v * d0;
+    let v1 = c_v * (d1 - 5.0 * d0);
+    let v2 = c_v * (d2 - 10.0 * d1 + 25.0 * d0);
+    let v3 = c_v * (d3 - 15.0 * d2 + 75.0 * d1 - 125.0 * d0);
+
+    // Symmetric angular polynomial q = (b+c-a)(a+c-b)(a+b-c) and exact partials wrt (r0, r1, r2).
+    let s0 = b + c - a;
+    let s1 = a + c - b;
+    let s2 = a + b - c;
+    let q = s0 * s1 * s2;
+
+    let w0 = u0 + q * v0;
+    let w1 = u1 + q * v1;
+    let w2 = u2 + q * v2;
+    let w3 = u3 + q * v3;
+
+    let qa = s0 * (s1 + s2) - s1 * s2;
+    let qb = s1 * (s0 + s2) - s0 * s2;
+    let qc = s2 * (s0 + s1) - s0 * s1;
+
+    let q1_0 = 2.0 * r0 * qa;
+    let q1_1 = 2.0 * r1 * qb;
+    let q1_2 = 2.0 * r2 * qc;
+
+    let q2_00 = 2.0 * qa + 8.0 * a * (s0 - 2.0 * a);
+    let q2_11 = 2.0 * qb + 8.0 * b * (s1 - 2.0 * b);
+    let q2_22 = 2.0 * qc + 8.0 * c * (s2 - 2.0 * c);
+    let q2_01 = 8.0 * r0 * r1 * s2;
+    let q2_02 = 8.0 * r0 * r2 * s1;
+    let q2_12 = 8.0 * r1 * r2 * s0;
+
+    let q3_000 = 24.0 * r0 * (s0 - 4.0 * a);
+    let q3_111 = 24.0 * r1 * (s1 - 4.0 * b);
+    let q3_222 = 24.0 * r2 * (s2 - 4.0 * c);
+    let q3_001 = 8.0 * r1 * (s2 + 2.0 * a);
+    let q3_002 = 8.0 * r2 * (s1 + 2.0 * a);
+    let q3_011 = 8.0 * r0 * (s2 + 2.0 * b);
+    let q3_112 = 8.0 * r2 * (s0 + 2.0 * b);
+    let q3_022 = 8.0 * r0 * (s1 + 2.0 * c);
+    let q3_122 = 8.0 * r1 * (s0 + 2.0 * c);
+    let q3_012 = -16.0 * p;
+
+    let ir0_2 = ir0 * ir0;
+    let ir1_2 = ir1 * ir1;
+    let ir2_2 = ir2 * ir2;
+    let ir01 = ir0 * ir1;
+    let ir02 = ir0 * ir2;
+    let ir12 = ir1 * ir2;
+
+    let w21 = w2 - w1;
+    let w32 = w3 - w2;
+    let w321 = w3 - 3.0 * w2 + 2.0 * w1;
+    let v21 = v2 - v1;
+
+    let mut f0 = w0;
+    let mut f1 = [
+        w1 * ir0 + q1_0 * v0,
+        w1 * ir1 + q1_1 * v0,
+        w1 * ir2 + q1_2 * v0,
+    ];
+    let mut f2 = [
+        w21 * ir0_2 + q2_00 * v0 + 2.0 * q1_0 * v1 * ir0,
+        w2 * ir01 + q2_01 * v0 + (q1_0 * ir1 + q1_1 * ir0) * v1,
+        w2 * ir02 + q2_02 * v0 + (q1_0 * ir2 + q1_2 * ir0) * v1,
+        w21 * ir1_2 + q2_11 * v0 + 2.0 * q1_1 * v1 * ir1,
+        w2 * ir12 + q2_12 * v0 + (q1_1 * ir2 + q1_2 * ir1) * v1,
+        w21 * ir2_2 + q2_22 * v0 + 2.0 * q1_2 * v1 * ir2,
+    ];
+    let mut f3 = [
+        // 000
+        w321 * (ir0_2 * ir0) + q3_000 * v0 + 3.0 * q2_00 * v1 * ir0 + 3.0 * q1_0 * v21 * ir0_2,
+        // 001
+        w32 * (ir0_2 * ir1)
+            + q3_001 * v0
+            + (q2_00 * ir1 + 2.0 * q2_01 * ir0) * v1
+            + 2.0 * q1_0 * v2 * ir01
+            + q1_1 * v21 * ir0_2,
+        // 002
+        w32 * (ir0_2 * ir2)
+            + q3_002 * v0
+            + (q2_00 * ir2 + 2.0 * q2_02 * ir0) * v1
+            + 2.0 * q1_0 * v2 * ir02
+            + q1_2 * v21 * ir0_2,
+        // 011
+        w32 * (ir1_2 * ir0)
+            + q3_011 * v0
+            + (q2_11 * ir0 + 2.0 * q2_01 * ir1) * v1
+            + 2.0 * q1_1 * v2 * ir01
+            + q1_0 * v21 * ir1_2,
+        // 012
+        w3 * inv_p
+            + q3_012 * v0
+            + (q2_01 * ir2 + q2_02 * ir1 + q2_12 * ir0) * v1
+            + (q1_0 * ir12 + q1_1 * ir02 + q1_2 * ir01) * v2,
+        // 022
+        w32 * (ir2_2 * ir0)
+            + q3_022 * v0
+            + (q2_22 * ir0 + 2.0 * q2_02 * ir2) * v1
+            + 2.0 * q1_2 * v2 * ir02
+            + q1_0 * v21 * ir2_2,
+        // 111
+        w321 * (ir1_2 * ir1) + q3_111 * v0 + 3.0 * q2_11 * v1 * ir1 + 3.0 * q1_1 * v21 * ir1_2,
+        // 112
+        w32 * (ir1_2 * ir2)
+            + q3_112 * v0
+            + (q2_11 * ir2 + 2.0 * q2_12 * ir1) * v1
+            + 2.0 * q1_1 * v2 * ir12
+            + q1_2 * v21 * ir1_2,
+        // 122
+        w32 * (ir2_2 * ir1)
+            + q3_122 * v0
+            + (q2_22 * ir1 + 2.0 * q2_12 * ir2) * v1
+            + 2.0 * q1_2 * v2 * ir12
+            + q1_1 * v21 * ir2_2,
+        // 222
+        w321 * (ir2_2 * ir2) + q3_222 * v0 + 3.0 * q2_22 * v1 * ir2 + 3.0 * q1_2 * v21 * ir2_2,
+    ];
+
+    // Apply univariate smooth switches ONLY for edges inside the transition window.
+    if width > 0.0 {
+        let r_start = cutoff - w_cut;
+        for (axis, &re) in distances.iter().enumerate() {
+            if re > r_start {
+                let sw = smooth_switch_0123(re, cutoff, width);
+                (f0, f1, f2, f3) = mul_sym3_by_univariate(f0, f1, f2, f3, axis, sw);
+            }
+        }
+    }
+
+    (f0, f1, f2, f3)
+}
+
+/// Convenience wrapper computing `tau_v = (rational_r0 / (r0*r1*r2)).powf(alp / 3.0)`
+/// once and returning `(tau_v, f0, f1, f2, f3)`.
+#[inline]
+pub(crate) fn atm_radial_switch_from_r0_0123(
+    distances: [f64; 3],
+    rational_r0: f64,
+    alp: f64,
+    scale: f64,
+    cutoff: f64,
+    width: f64,
+) -> (f64, f64, [f64; 3], [f64; 6], [f64; 10]) {
+    let p = distances[0] * distances[1] * distances[2];
+    let tau_v = (rational_r0 / p).powf(alp / 3.0);
+    let (f0, f1, f2, f3) = atm_radial_switch_0123(distances, tau_v, alp, scale, cutoff, width);
+    (tau_v, f0, f1, f2, f3)
+}
+
+#[inline]
+pub(crate) fn smooth_switch_jet1(distance: Jet1, cutoff: f64, width: f64) -> Jet1 {
+    if width == 0.0 {
+        return Jet1::constant(1.0);
+    }
+    let w = width.min(cutoff);
+    if distance.v <= cutoff - w {
+        Jet1::constant(1.0)
+    } else if distance.v >= cutoff {
+        Jet1::constant(0.0)
+    } else {
+        let x = (cutoff - distance.v) / w;
+        let value = x.powi(3) * (10.0 + x * (-15.0 + 6.0 * x));
+        let first = -30.0 * x.powi(2) * (1.0 - x).powi(2) / w;
+        let second = 60.0 * x * (1.0 - x) * (1.0 - 2.0 * x) / (w * w);
+        let third = -60.0 * (1.0 - 6.0 * x + 6.0 * x * x) / (w * w * w);
+        distance.compose(value, first, second, third)
     }
 }
 
 #[inline]
-fn zeta_hd(ga: f64, gi: f64, q_ref: f64, q_mod: HyperDual) -> HyperDual {
-    if q_mod.value < 0.0 {
-        return HyperDual::constant(ga.exp());
+fn zeta_jet1(ga: f64, gi: f64, q_ref: f64, q_mod: Jet1) -> Jet1 {
+    if q_mod.v < 0.0 {
+        return Jet1::constant(ga.exp());
     }
-    if q_mod.value <= 1.0e-12 {
-        return HyperDual::constant(if q_ref >= 0.0 { ga.exp() } else { 0.0 });
+    if q_mod.v <= 1.0e-12 {
+        return Jet1::constant(if q_ref >= 0.0 { ga.exp() } else { 0.0 });
     }
-    let arg_val = gi * (1.0 - q_ref / q_mod.value);
+    let arg_val = gi * (1.0 - q_ref / q_mod.v);
     if arg_val < -500.0 {
-        return HyperDual::constant(ga.exp());
+        return Jet1::constant(ga.exp());
     }
     if arg_val > 8.0 {
-        return HyperDual::constant(0.0);
+        return Jet1::constant(0.0);
     }
-    let exp_term = ((HyperDual::constant(1.0) - HyperDual::constant(q_ref) / q_mod) * gi).exp();
-    let outer = (HyperDual::constant(1.0) - exp_term) * ga;
-    if !outer.value.is_finite() || outer.value < -500.0 {
-        return HyperDual::constant(0.0);
+    let exp_term = ((Jet1::constant(1.0) - q_mod.recip() * q_ref) * gi).exp();
+    let outer = (Jet1::constant(1.0) - exp_term) * ga;
+    if !outer.v.is_finite() || outer.v < -500.0 {
+        return Jet1::constant(0.0);
     }
     let res = outer.exp();
-    if res.value.is_finite() && res.x.is_finite() && res.y.is_finite() && res.xy.is_finite() {
+    if res.is_finite() {
         res
     } else {
-        HyperDual::constant(if outer.value > 0.0 { ga.exp() } else { 0.0 })
+        Jet1::constant(if outer.v > 0.0 { ga.exp() } else { 0.0 })
     }
 }
 
@@ -265,29 +761,85 @@ fn c6_neutral_hd([c6, ci, cj, cii, cij, cjj]: [f64; 6], di: HyperDual, dj: Hyper
     }
 }
 
-use dftd3::geometry::{atm_radial, lattice_translations_with_indices, triple_scale};
+#[inline]
+fn compute_c9_012(
+    c6_ij: [f64; 6],
+    c6_ik: [f64; 6],
+    c6_jk: [f64; 6],
+    c6_prod_val: f64,
+) -> (f64, [f64; 3], [[f64; 3]; 3]) {
+    let c6_sign = c6_prod_val.signum();
+    let mut c9_val = 0.0;
+    let mut c9_1 = [0.0_f64; 3];
+    let mut c9_2 = [[0.0_f64; 3]; 3];
+    for x in 0..3 {
+        for y in 0..=x {
+            let [ci, cj, ck] = std::array::from_fn(|s| hd_partial(0.0, s, x, y));
+            let prod = c6_neutral_hd(c6_ij, ci, cj)
+                * c6_neutral_hd(c6_ik, ci, ck)
+                * c6_neutral_hd(c6_jk, cj, ck);
+            let signed_prod = prod * c6_sign;
+            let c9_hd = if signed_prod.value > 1.0e-30 {
+                let r = signed_prod.sqrt();
+                if r.value.is_finite() && r.x.is_finite() && r.y.is_finite() && r.xy.is_finite() {
+                    r
+                } else {
+                    HyperDual::constant(0.0)
+                }
+            } else {
+                HyperDual::constant(0.0)
+            };
+            if x == 0 && y == 0 {
+                c9_val = c9_hd.value;
+            }
+            if x == y {
+                c9_1[x] = c9_hd.x;
+            }
+            c9_2[x][y] = c9_hd.xy;
+            c9_2[y][x] = c9_hd.xy;
+        }
+    }
+    (c9_val, c9_1, c9_2)
+}
+
+use dftd3::geometry::{lattice_translations_with_indices, triple_scale};
 
 /// Prepared analytical second-derivative and Bloch force-matrix evaluator for standard EEQ-D4(BJ)-ATM.
 pub struct D4AnalyticalHessian {
-    nat: usize,
+    pub(crate) nat: usize,
     periodic: PeriodicBoundary,
     wrap_shifts: Vec<[i32; 3]>,
     canonical: Structure,
-    eeq: Eeq2019State,
+    pub(crate) eeq: Eeq2019State,
     energy_two_body: f64,
     energy_three_body: f64,
     gradient: Array2<f64>,
-    d4_cn_edges: Vec<RadialEdge>,
-    eeq_cn_edges: Vec<RadialEdge>,
-    pair_edges: Vec<RadialEdge>,
-    atm_triples: Vec<AtmTriple>,
-    c6_pairs: Vec<C6PairDerivs>,
-    mu_d4: Vec<f64>,
-    z0: Vec<f64>,
-    eeq_db1: Vec<f64>,
-    eeq_db2: Vec<f64>,
-    gamma_psi1: Vec<Vector3<f64>>,
-    gamma_psi2: Vec<Matrix3<f64>>,
+    pub(crate) d4_cn_edges: Vec<RadialEdge>,
+    pub(crate) eeq_cn_edges: Vec<RadialEdge>,
+    pub(crate) pair_edges: Vec<RadialEdge>,
+    pub(crate) atm_triples: Vec<AtmTriple>,
+    pub(crate) c6_pairs: Vec<C6PairDerivs>,
+    pub(crate) mu_d4: Vec<f64>,
+    pub(crate) z0: Vec<f64>,
+    pub(crate) eeq_db1: Vec<f64>,
+    pub(crate) eeq_db2: Vec<f64>,
+    pub(crate) eeq_db3: Vec<f64>,
+    pub(crate) cn_d4: Vec<f64>,
+    pub(crate) cn_eeq_raw: Vec<f64>,
+    pub(crate) species: Vec<usize>,
+    pub(crate) ref_count: Vec<usize>,
+    pub(crate) ref_c6: Vec<Vec<Vec<Vec<f64>>>>,
+    pub(crate) gw_jets: Vec<Vec<WeightJets>>,
+    pub(crate) damping_alp: f64,
+    pub(crate) cutoff_disp3: f64,
+    pub(crate) cutoff_width_disp3: f64,
+    pub(crate) gamma_psi1: Vec<Vector3<f64>>,
+    pub(crate) gamma_psi2: Vec<Matrix3<f64>>,
+    pub(crate) gamma_psi3: OnceLock<Vec<[f64; 10]>>,
+    pub(crate) gamma_pair_jets: OnceLock<Vec<GammaPairJet>>,
+    pub(crate) gamma_d4_cn_jets: OnceLock<Vec<GammaPairJet>>,
+    pub(crate) gamma_eeq_cn_jets: OnceLock<Vec<GammaPairJet>>,
+    pub(crate) gamma_atm_jets: OnceLock<Vec<GammaAtmJet>>,
 }
 
 impl D4AnalyticalHessian {
@@ -391,20 +943,21 @@ impl D4AnalyticalHessian {
                         continue;
                     }
                     let dist = r2.sqrt();
-                    let r_hd = hd_var(dist);
-                    let arg = (r_hd - HyperDual::constant(rc)) * (-D4_KCN / rc);
-                    let count = (HyperDual::constant(1.0) + arg.erf()) * (0.5 * w_pair * den);
-                    cn_d4[i] += count.value;
-                    cn_d4[j] += count.value;
+                    let r_j = Jet1::var(dist);
+                    let arg = (r_j - Jet1::constant(rc)) * (-D4_KCN / rc);
+                    let count = (Jet1::constant(1.0) + arg.erf()) * (0.5 * w_pair * den);
+                    cn_d4[i] += count.v;
+                    cn_d4[j] += count.v;
                     d4_cn_edges.push(RadialEdge {
                         i,
                         j,
                         shift,
                         distance: dist,
                         unit: [vx / dist, vy / dist, vz / dist],
-                        f0: count.value,
-                        f1: count.x,
-                        f2: count.xy,
+                        f0: count.v,
+                        f1: count.d1,
+                        f2: count.d2,
+                        f3: count.d3,
                     });
                 }
             }
@@ -431,20 +984,21 @@ impl D4AnalyticalHessian {
                         continue;
                     }
                     let dist = r2.sqrt();
-                    let r_hd = hd_var(dist);
-                    let arg = (r_hd - HyperDual::constant(rcov)) * (-EEQ_KCN / rcov);
-                    let count = (HyperDual::constant(1.0) + arg.erf()) * (0.5 * w_pair);
-                    cn_eeq_raw[i] += count.value;
-                    cn_eeq_raw[j] += count.value;
+                    let r_j = Jet1::var(dist);
+                    let arg = (r_j - Jet1::constant(rcov)) * (-EEQ_KCN / rcov);
+                    let count = (Jet1::constant(1.0) + arg.erf()) * (0.5 * w_pair);
+                    cn_eeq_raw[i] += count.v;
+                    cn_eeq_raw[j] += count.v;
                     eeq_cn_edges.push(RadialEdge {
                         i,
                         j,
                         shift,
                         distance: dist,
                         unit: [vx / dist, vy / dist, vz / dist],
-                        f0: count.value,
-                        f1: count.x,
-                        f2: count.xy,
+                        f0: count.v,
+                        f1: count.d1,
+                        f2: count.d2,
+                        f3: count.d3,
                     });
                 }
             }
@@ -453,6 +1007,7 @@ impl D4AnalyticalHessian {
         let cap_limit = EEQ_CN_MAX.exp().ln_1p();
         let mut eeq_db1 = vec![0.0_f64; nat];
         let mut eeq_db2 = vec![0.0_f64; nat];
+        let mut eeq_db3 = vec![0.0_f64; nat];
         for i in 0..nat {
             let z = canonical.elements[i].atomic_number();
             let chi = get_eeq_chi(z);
@@ -461,21 +1016,24 @@ impl D4AnalyticalHessian {
             let capped = cap_limit - (EEQ_CN_MAX - raw).exp().ln_1p();
             let c1 = -(capped - cap_limit).exp_m1();
             let c2 = -c1 * (1.0 - c1);
-            let c_hd = hd_var(raw).compose(capped, c1, c2);
-            let rhs_hd = HyperDual::constant(-chi)
-                + c_hd * kcnchi / (c_hd + HyperDual::constant(EEQ_REG)).sqrt();
-            eeq_db1[i] = rhs_hd.x;
-            eeq_db2[i] = rhs_hd.xy;
+            let c3 = c1 * (1.0 - c1) * (1.0 - 2.0 * c1);
+            let c_j = Jet1::var(raw).compose(capped, c1, c2, c3);
+            let rhs_j = Jet1::constant(-chi)
+                + c_j * kcnchi * (c_j + Jet1::constant(EEQ_REG)).sqrt().recip();
+            eeq_db1[i] = rhs_j.d1;
+            eeq_db2[i] = rhs_j.d2;
+            eeq_db3[i] = rhs_j.d3;
         }
 
         // 3. Site-local reference weight derivatives (charge-coupled and neutral ATM).
         let mref = model.max_reference_count();
         let mut gw = vec![vec![WeightDerivs::default(); mref]; nat];
+        let mut gw_jets = vec![vec![WeightJets::default(); mref]; nat];
         let mut gw_neutral = vec![vec![[0.0_f64; 3]; mref]; nat];
         for i in 0..nat {
             let izp = species[i];
             let nref = model.ref_count[izp];
-            let cn_hd = hd_var(cn_d4[i]);
+            let cn_j = Jet1::var(cn_d4[i]);
             let mut e_min = f64::INFINITY;
             for iref in 0..nref {
                 let cn_ref = model.cn[iref][izp];
@@ -488,24 +1046,21 @@ impl D4AnalyticalHessian {
             if !e_min.is_finite() {
                 e_min = 0.0;
             }
-            let shift_hd = HyperDual::constant(e_min);
-            let mut norm = HyperDual::constant(0.0);
+            let shift_j = Jet1::constant(e_min);
+            let mut norm = Jet1::constant(0.0);
             for iref in 0..nref {
                 let cn_ref = model.cn[iref][izp];
                 for igw in 1..=model.ngw[izp][iref] {
                     let wf = (igw as f64) * model.wf;
-                    let diff = cn_hd - HyperDual::constant(cn_ref);
-                    norm = norm + (diff * diff * (-wf) + shift_hd).exp();
+                    let diff = cn_j - Jet1::constant(cn_ref);
+                    norm = norm + (diff * diff * (-wf) + shift_j).exp();
                 }
             }
-            let inv_norm_finite = norm.value > 0.0
-                && norm.value.is_finite()
-                && norm.x.is_finite()
-                && norm.xy.is_finite();
+            let inv_norm_finite = norm.v > 0.0 && norm.is_finite();
             let inv_norm = if inv_norm_finite {
                 norm.recip()
             } else {
-                HyperDual::constant(0.0)
+                Jet1::constant(0.0)
             };
             let maxcn = (0..nref)
                 .map(|jref| model.cn[jref][izp])
@@ -513,31 +1068,30 @@ impl D4AnalyticalHessian {
 
             let zi = model.zeff[izp];
             let gi = model.eta[izp] * model.gc;
-            let q_hd = hd_var(q0[i] + zi);
-            let q0_hd = hd_var(zi);
+            let q_j = Jet1::var(q0[i] + zi);
+            let q0_j = Jet1::var(zi);
 
             for iref in 0..nref {
                 let cn_ref = model.cn[iref][izp];
                 let gwk = if inv_norm_finite {
-                    let mut expw = HyperDual::constant(0.0);
+                    let mut expw = Jet1::constant(0.0);
                     for igw in 1..=model.ngw[izp][iref] {
                         let wf = (igw as f64) * model.wf;
-                        let diff = cn_hd - HyperDual::constant(cn_ref);
-                        expw = expw + (diff * diff * (-wf) + shift_hd).exp();
+                        let diff = cn_j - Jet1::constant(cn_ref);
+                        expw = expw + (diff * diff * (-wf) + shift_j).exp();
                     }
                     let val = expw * inv_norm;
-                    if val.value.is_finite() && val.x.is_finite() && val.xy.is_finite() {
+                    if val.is_finite() {
                         val
                     } else {
-                        HyperDual::constant(if (maxcn - cn_ref).abs() < 1.0e-12 {
+                        Jet1::constant(if (maxcn - cn_ref).abs() < 1.0e-12 {
                             1.0
                         } else {
                             0.0
                         })
                     }
                 } else {
-                    let _ = weight_cn(model.wf, cn_d4[i], cn_ref);
-                    HyperDual::constant(if (maxcn - cn_ref).abs() < 1.0e-12 {
+                    Jet1::constant(if (maxcn - cn_ref).abs() < 1.0e-12 {
                         1.0
                     } else {
                         0.0
@@ -545,83 +1099,131 @@ impl D4AnalyticalHessian {
                 };
 
                 let q_ref = model.q[iref][izp] + zi;
-                let z_hd = zeta_hd(model.ga, gi, q_ref, q_hd);
-                let z0_val = zeta_hd(model.ga, gi, q_ref, q0_hd).value;
+                let z_j = zeta_jet1(model.ga, gi, q_ref, q_j);
+                let z0_val = zeta_jet1(model.ga, gi, q_ref, q0_j).v;
 
-                gw[i][iref] = WeightDerivs {
-                    v: gwk.value * z_hd.value,
-                    c: gwk.x * z_hd.value,
-                    q: gwk.value * z_hd.x,
-                    cc: gwk.xy * z_hd.value,
-                    cq: gwk.x * z_hd.x,
-                    qq: gwk.value * z_hd.xy,
+                gw_jets[i][iref] = WeightJets {
+                    g: [gwk.v, gwk.d1, gwk.d2, gwk.d3],
+                    z: [z_j.v, z_j.d1, z_j.d2, z_j.d3],
+                    z0: z0_val,
                 };
-                gw_neutral[i][iref] = [gwk.value * z0_val, gwk.x * z0_val, gwk.xy * z0_val];
+                gw[i][iref] = WeightDerivs {
+                    v: gwk.v * z_j.v,
+                    c: gwk.d1 * z_j.v,
+                    q: gwk.v * z_j.d1,
+                    cc: gwk.d2 * z_j.v,
+                    cq: gwk.d1 * z_j.d1,
+                    qq: gwk.v * z_j.d2,
+                };
+                gw_neutral[i][iref] = [gwk.v * z0_val, gwk.d1 * z0_val, gwk.d2 * z0_val];
             }
         }
 
         // 4. Pairwise C6 tables (charge-coupled for 2-body and neutral for 3-body ATM).
+        //    Precontract reference C6 against site weights by `(izp, j, iref)` so the
+        //    O(nat^2) pair loop only performs an O(mref) inner contraction (triangular + mirrored).
+        let nspec = model.ref_count.len();
+        let stride_sp = nat * mref;
+        let mut mw_pair = vec![WeightDerivs::default(); nspec * stride_sp];
+        let mut mw_neutral = vec![[0.0_f64; 3]; nspec * stride_sp];
+        for izp in 0..nspec {
+            let ni = model.ref_count[izp];
+            let sp_base = izp * stride_sp;
+            for j in 0..nat {
+                let jzp = species[j];
+                let nj = model.ref_count[jzp];
+                let block = &model.c6[izp][jzp];
+                let gw_j = &gw[j];
+                let gw0_j = &gw_neutral[j];
+                let dst_base = sp_base + j * mref;
+                for iref in 0..ni {
+                    let row = &block[iref];
+                    let mut s = WeightDerivs::default();
+                    let mut s0 = [0.0_f64; 3];
+                    for jref in 0..nj {
+                        let refc6 = row[jref];
+                        let gj = gw_j[jref];
+                        s.v += refc6 * gj.v;
+                        s.c += refc6 * gj.c;
+                        s.q += refc6 * gj.q;
+                        s.cc += refc6 * gj.cc;
+                        s.cq += refc6 * gj.cq;
+                        s.qq += refc6 * gj.qq;
+                        let gj0 = gw0_j[jref];
+                        s0[0] += refc6 * gj0[0];
+                        s0[1] += refc6 * gj0[1];
+                        s0[2] += refc6 * gj0[2];
+                    }
+                    mw_pair[dst_base + iref] = s;
+                    mw_neutral[dst_base + iref] = s0;
+                }
+            }
+        }
+
         let mut c6_pairs = vec![C6PairDerivs::default(); nat * nat];
         let mut c6_neutral = vec![[0.0_f64; 6]; nat * nat];
         for i in 0..nat {
             let izp = species[i];
             let ni = model.ref_count[izp];
-            for j in 0..nat {
-                let jzp = species[j];
-                let nj = model.ref_count[jzp];
+            let gw_i = &gw[i];
+            let gw0_i = &gw_neutral[i];
+            let sp_base = izp * stride_sp;
+            for j in 0..=i {
+                let pre_base = sp_base + j * mref;
                 let mut acc = C6PairDerivs::default();
                 let mut acc0 = [0.0_f64; 6];
                 for iref in 0..ni {
-                    let gi = gw[i][iref];
-                    let gi0 = gw_neutral[i][iref];
-                    let mut sv = 0.0;
-                    let mut sc = 0.0;
-                    let mut sq = 0.0;
-                    let mut scc = 0.0;
-                    let mut scq = 0.0;
-                    let mut sqq = 0.0;
-                    let mut s0v = 0.0;
-                    let mut s0c = 0.0;
-                    let mut s0cc = 0.0;
-                    for jref in 0..nj {
-                        let refc6 = model.c6[izp][jzp][iref][jref];
-                        let gj = gw[j][jref];
-                        sv += refc6 * gj.v;
-                        sc += refc6 * gj.c;
-                        sq += refc6 * gj.q;
-                        scc += refc6 * gj.cc;
-                        scq += refc6 * gj.cq;
-                        sqq += refc6 * gj.qq;
-                        let gj0 = gw_neutral[j][jref];
-                        s0v += refc6 * gj0[0];
-                        s0c += refc6 * gj0[1];
-                        s0cc += refc6 * gj0[2];
-                    }
-                    acc.val += gi.v * sv;
-                    acc.c0 += gi.c * sv;
-                    acc.q0 += gi.q * sv;
-                    acc.c1 += gi.v * sc;
-                    acc.q1 += gi.v * sq;
-                    acc.c0c0 += gi.cc * sv;
-                    acc.c0q0 += gi.cq * sv;
-                    acc.q0q0 += gi.qq * sv;
-                    acc.c1c1 += gi.v * scc;
-                    acc.c1q1 += gi.v * scq;
-                    acc.q1q1 += gi.v * sqq;
-                    acc.c0c1 += gi.c * sc;
-                    acc.c0q1 += gi.c * sq;
-                    acc.q0c1 += gi.q * sc;
-                    acc.q0q1 += gi.q * sq;
+                    let gi = gw_i[iref];
+                    let gi0 = gw0_i[iref];
+                    let sj = mw_pair[pre_base + iref];
+                    let sj0 = mw_neutral[pre_base + iref];
 
-                    acc0[0] += gi0[0] * s0v;
-                    acc0[1] += gi0[1] * s0v;
-                    acc0[2] += gi0[0] * s0c;
-                    acc0[3] += gi0[2] * s0v;
-                    acc0[4] += gi0[1] * s0c;
-                    acc0[5] += gi0[0] * s0cc;
+                    acc.val += gi.v * sj.v;
+                    acc.c0 += gi.c * sj.v;
+                    acc.q0 += gi.q * sj.v;
+                    acc.c1 += gi.v * sj.c;
+                    acc.q1 += gi.v * sj.q;
+                    acc.c0c0 += gi.cc * sj.v;
+                    acc.c0q0 += gi.cq * sj.v;
+                    acc.q0q0 += gi.qq * sj.v;
+                    acc.c1c1 += gi.v * sj.cc;
+                    acc.c1q1 += gi.v * sj.cq;
+                    acc.q1q1 += gi.v * sj.qq;
+                    acc.c0c1 += gi.c * sj.c;
+                    acc.c0q1 += gi.c * sj.q;
+                    acc.q0c1 += gi.q * sj.c;
+                    acc.q0q1 += gi.q * sj.q;
+
+                    acc0[0] += gi0[0] * sj0[0];
+                    acc0[1] += gi0[1] * sj0[0];
+                    acc0[2] += gi0[0] * sj0[1];
+                    acc0[3] += gi0[2] * sj0[0];
+                    acc0[4] += gi0[1] * sj0[1];
+                    acc0[5] += gi0[0] * sj0[2];
                 }
                 c6_pairs[i * nat + j] = acc;
                 c6_neutral[i * nat + j] = acc0;
+                if i != j {
+                    c6_pairs[j * nat + i] = C6PairDerivs {
+                        val: acc.val,
+                        c0: acc.c1,
+                        q0: acc.q1,
+                        c1: acc.c0,
+                        q1: acc.q0,
+                        c0c0: acc.c1c1,
+                        c0q0: acc.c1q1,
+                        q0q0: acc.q1q1,
+                        c1c1: acc.c0c0,
+                        c1q1: acc.c0q0,
+                        q1q1: acc.q0q0,
+                        c0c1: acc.c0c1,
+                        c0q1: acc.q0c1,
+                        q0c1: acc.c0q1,
+                        q0q1: acc.q0q1,
+                    };
+                    c6_neutral[j * nat + i] =
+                        [acc0[0], acc0[2], acc0[1], acc0[5], acc0[4], acc0[3]];
+                }
             }
         }
 
@@ -653,27 +1255,27 @@ impl D4AnalyticalHessian {
                             continue;
                         }
                         let dist = r2.sqrt();
-                        let r_hd = hd_var(dist);
-                        let r2_hd = r_hd * r_hd;
-                        let r4_hd = r2_hd * r2_hd;
-                        let r6_hd = r4_hd * r2_hd;
-                        let r8_hd = r4_hd * r4_hd;
-                        let t6 = (r6_hd + HyperDual::constant(r0ij6)).recip();
-                        let t8 = (r8_hd + HyperDual::constant(r0ij8)).recip();
-                        let sw = smooth_switch_hd(r_hd, cutoff.disp2, cutoff_widths[0]);
+                        let r_j = Jet1::var(dist);
+                        let r2_j = r_j * r_j;
+                        let r4_j = r2_j * r2_j;
+                        let r6_j = r4_j * r2_j;
+                        let r8_j = r4_j * r4_j;
+                        let t6 = (r6_j + Jet1::constant(r0ij6)).recip();
+                        let t8 = (r8_j + Jet1::constant(r0ij8)).recip();
+                        let sw = smooth_switch_jet1(r_j, cutoff.disp2, cutoff_widths[0]);
                         let kern = (t6 * damping.s6 + t8 * (damping.s8 * rrij)) * sw * (-w_pair);
 
                         let unit = [vx / dist, vy / dist, vz / dist];
-                        energy_two_body += c6.val * kern.value;
-                        let g_pref = c6.val * kern.x;
+                        energy_two_body += c6.val * kern.v;
+                        let g_pref = c6.val * kern.d1;
                         for axis in 0..3 {
                             gradient[[i, axis]] += g_pref * unit[axis];
                             gradient[[j, axis]] -= g_pref * unit[axis];
                         }
-                        mu_d4[i] += kern.value * c6.c0;
-                        mu_d4[j] += kern.value * c6.c1;
-                        v0[i] += kern.value * c6.q0;
-                        v0[j] += kern.value * c6.q1;
+                        mu_d4[i] += kern.v * c6.c0;
+                        mu_d4[j] += kern.v * c6.c1;
+                        v0[i] += kern.v * c6.q0;
+                        v0[j] += kern.v * c6.q1;
 
                         pair_edges.push(RadialEdge {
                             i,
@@ -681,9 +1283,10 @@ impl D4AnalyticalHessian {
                             shift,
                             distance: dist,
                             unit,
-                            f0: kern.value,
-                            f1: kern.x,
-                            f2: kern.xy,
+                            f0: kern.v,
+                            f1: kern.d1,
+                            f2: kern.d2,
+                            f3: kern.d3,
                         });
                     }
                 }
@@ -691,6 +1294,9 @@ impl D4AnalyticalHessian {
         }
 
         // 6. Three-body ATM dispersion triples and primal accumulations.
+        //    Hoists `(i, j, k)` C9 evaluation outside the periodic image loops, uses the
+        //    single-`powf` closed-form `atm_radial_switch_from_r0_0123` kernel, and
+        //    parallelizes across outer `i` with deterministic lexicographic `(i, j, k)` merge.
         let mut energy_three_body = 0.0_f64;
         let mut atm_triples = Vec::new();
         if !(nat < 2 && canonical.periodic == PeriodicBoundary::None)
@@ -698,71 +1304,60 @@ impl D4AnalyticalHessian {
         {
             let trans_disp3 = lattice_translations_with_indices(&canonical, cutoff.disp3)?;
             let disp3_cut2 = cutoff.disp3 * cutoff.disp3;
-            let mut rows: Vec<AtmNeighborRow> = Vec::with_capacity(nat);
-            let mut images: Vec<AtmNeighborImage> = Vec::new();
+            let r4r2 = model.r4r2();
+            const EDGE_SLOTS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
 
-            for i in 0..nat {
-                rows.clear();
-                images.clear();
-                let origin = canonical.positions[i];
-                for atom in 0..=i {
-                    let pos = canonical.positions[atom];
-                    let start = images.len();
-                    for &(shift, tr) in &trans_disp3 {
-                        let vec_from_center = [
-                            pos.x + tr[0] - origin.x,
-                            pos.y + tr[1] - origin.y,
-                            pos.z + tr[2] - origin.z,
-                        ];
-                        let sq = vec_from_center[0] * vec_from_center[0]
-                            + vec_from_center[1] * vec_from_center[1]
-                            + vec_from_center[2] * vec_from_center[2];
-                        if !(sq > disp3_cut2 || sq < f64::EPSILON) {
-                            images.push(AtmNeighborImage {
-                                shift,
-                                vector_from_center: vec_from_center,
-                                squared: sq,
+            let process_center =
+                |i: usize,
+                 rows: &mut Vec<AtmNeighborRow>,
+                 images: &mut Vec<AtmNeighborImage>,
+                 e_acc: &mut f64,
+                 grad_acc: &mut [[f64; 3]],
+                 mu_acc: &mut [f64],
+                 triples_out: &mut Vec<AtmTriple>| {
+                    rows.clear();
+                    images.clear();
+                    let origin = canonical.positions[i];
+                    for atom in 0..=i {
+                        let pos = canonical.positions[atom];
+                        let start = images.len();
+                        for &(shift, tr) in &trans_disp3 {
+                            let vec_from_center = [
+                                pos.x + tr[0] - origin.x,
+                                pos.y + tr[1] - origin.y,
+                                pos.z + tr[2] - origin.z,
+                            ];
+                            let sq = vec_from_center[0] * vec_from_center[0]
+                                + vec_from_center[1] * vec_from_center[1]
+                                + vec_from_center[2] * vec_from_center[2];
+                            if !(sq > disp3_cut2 || sq < f64::EPSILON) {
+                                images.push(AtmNeighborImage {
+                                    shift,
+                                    vector_from_center: vec_from_center,
+                                    squared: sq,
+                                });
+                            }
+                        }
+                        if images.len() != start {
+                            rows.push(AtmNeighborRow {
+                                atom,
+                                start,
+                                end: images.len(),
                             });
                         }
                     }
-                    if images.len() != start {
-                        rows.push(AtmNeighborRow {
-                            atom,
-                            start,
-                            end: images.len(),
-                        });
-                    }
-                }
 
-                let izp = species[i];
-                for (jrow, row_j) in rows.iter().enumerate() {
-                    let j = row_j.atom;
-                    let jzp = species[j];
-                    let r0_01 = damping.a1 * (3.0 * model.r4r2()[izp] * model.r4r2()[jzp]).sqrt()
-                        + damping.a2;
-
-                    for img_j in &images[row_j.start..row_j.end] {
-                        let r0 = img_j.squared.sqrt();
-                        // v_0 = R_i - (R_j + T_j) = -vector_from_center(j)
-                        let u0 = [
-                            -img_j.vector_from_center[0] / r0,
-                            -img_j.vector_from_center[1] / r0,
-                            -img_j.vector_from_center[2] / r0,
-                        ];
+                    let izp = species[i];
+                    let r4r2_i = r4r2[izp];
+                    for (jrow, row_j) in rows.iter().enumerate() {
+                        let j = row_j.atom;
+                        let jzp = species[j];
+                        let r4r2_j = r4r2[jzp];
+                        let r0_01 = damping.a1 * (3.0 * r4r2_i * r4r2_j).sqrt() + damping.a2;
+                        let imgs_j = &images[row_j.start..row_j.end];
 
                         for row_k in &rows[..=jrow] {
                             let k = row_k.atom;
-                            let kzp = species[k];
-                            let r0_02 = damping.a1
-                                * (3.0 * model.r4r2()[izp] * model.r4r2()[kzp]).sqrt()
-                                + damping.a2;
-                            let r0_12 = damping.a1
-                                * (3.0 * model.r4r2()[jzp] * model.r4r2()[kzp]).sqrt()
-                                + damping.a2;
-                            let rational_r0 = r0_01 * r0_02 * r0_12;
-                            let scale = damping.s9 * triple_scale(i, j, k);
-
-                            // Neutral C9 derivatives depend only on (i, j, k), not on lattice images!
                             let c6_ij = c6_neutral[i * nat + j];
                             let c6_ik = c6_neutral[i * nat + k];
                             let c6_jk = c6_neutral[j * nat + k];
@@ -770,124 +1365,188 @@ impl D4AnalyticalHessian {
                             if c6_prod_val == 0.0 {
                                 continue;
                             }
-                            let c6_sign = c6_prod_val.signum();
-                            let mut c9_val = 0.0;
-                            let mut c9_1 = [0.0_f64; 3];
-                            let mut c9_2 = [[0.0_f64; 3]; 3];
-                            for x in 0..3 {
-                                for y in 0..=x {
-                                    let [ci, cj, ck] =
-                                        std::array::from_fn(|s| hd_partial(0.0, s, x, y));
-                                    let prod = c6_neutral_hd(c6_ij, ci, cj)
-                                        * c6_neutral_hd(c6_ik, ci, ck)
-                                        * c6_neutral_hd(c6_jk, cj, ck);
-                                    let signed_prod = prod * c6_sign;
-                                    let c9_hd = if signed_prod.value > 1.0e-30 {
-                                        let r = signed_prod.sqrt();
-                                        if r.value.is_finite()
-                                            && r.x.is_finite()
-                                            && r.y.is_finite()
-                                            && r.xy.is_finite()
-                                        {
-                                            r
-                                        } else {
-                                            HyperDual::constant(0.0)
-                                        }
-                                    } else {
-                                        HyperDual::constant(0.0)
-                                    };
-                                    if x == 0 && y == 0 {
-                                        c9_val = c9_hd.value;
-                                    }
-                                    if x == y {
-                                        c9_1[x] = c9_hd.x;
-                                    }
-                                    c9_2[x][y] = c9_hd.xy;
-                                    c9_2[y][x] = c9_hd.xy;
-                                }
-                            }
+                            let kzp = species[k];
+                            let r4r2_k = r4r2[kzp];
+                            let r0_02 = damping.a1 * (3.0 * r4r2_i * r4r2_k).sqrt() + damping.a2;
+                            let r0_12 = damping.a1 * (3.0 * r4r2_j * r4r2_k).sqrt() + damping.a2;
+                            let rational_r0 = r0_01 * r0_02 * r0_12;
+                            let scale = damping.s9 * triple_scale(i, j, k);
+                            let imgs_k = &images[row_k.start..row_k.end];
 
-                            for img_k in &images[row_k.start..row_k.end] {
-                                // v_2 = (R_j + T_j) - (R_k + T_k) = vec_j - vec_k
-                                let v2 = [
-                                    img_j.vector_from_center[0] - img_k.vector_from_center[0],
-                                    img_j.vector_from_center[1] - img_k.vector_from_center[1],
-                                    img_j.vector_from_center[2] - img_k.vector_from_center[2],
-                                ];
-                                let r2_sq = v2[0] * v2[0] + v2[1] * v2[1] + v2[2] * v2[2];
-                                if r2_sq > disp3_cut2 || r2_sq < f64::EPSILON {
-                                    continue;
-                                }
-                                let r1 = img_k.squared.sqrt();
-                                let r2 = r2_sq.sqrt();
-                                let u1 = [
-                                    -img_k.vector_from_center[0] / r1,
-                                    -img_k.vector_from_center[1] / r1,
-                                    -img_k.vector_from_center[2] / r1,
-                                ];
-                                let u2 = [v2[0] / r2, v2[1] / r2, v2[2] / r2];
-                                let distances = [r0, r1, r2];
-                                let units = [u0, u1, u2];
+                            // Neutral C9 derivatives depend only on `(i, j, k)`, computed lazily ONCE.
+                            let mut c9_cached: Option<(f64, [f64; 3], [[f64; 3]; 3])> = None;
+                            let atoms = [i, j, k];
 
-                                let mut radial_val = 0.0;
-                                let mut radial_1 = [0.0_f64; 3];
-                                let mut radial_2 = [[0.0_f64; 3]; 3];
-                                for x in 0..3 {
-                                    for y in 0..=x {
-                                        let r = std::array::from_fn::<_, 3, _>(|e| {
-                                            hd_partial(distances[e], e, x, y)
+                            for img_j in imgs_j {
+                                let r0 = img_j.squared.sqrt();
+                                let inv_r0 = r0.recip();
+                                // v_0 = R_i - (R_j + T_j) = -vector_from_center(j)
+                                let u0 = [
+                                    -img_j.vector_from_center[0] * inv_r0,
+                                    -img_j.vector_from_center[1] * inv_r0,
+                                    -img_j.vector_from_center[2] * inv_r0,
+                                ];
+
+                                for img_k in imgs_k {
+                                    // v_2 = (R_j + T_j) - (R_k + T_k) = vec_j - vec_k
+                                    let v2 = [
+                                        img_j.vector_from_center[0] - img_k.vector_from_center[0],
+                                        img_j.vector_from_center[1] - img_k.vector_from_center[1],
+                                        img_j.vector_from_center[2] - img_k.vector_from_center[2],
+                                    ];
+                                    let r2_sq = v2[0] * v2[0] + v2[1] * v2[1] + v2[2] * v2[2];
+                                    if r2_sq > disp3_cut2 || r2_sq < f64::EPSILON {
+                                        continue;
+                                    }
+                                    let (c9_val, c9_1, c9_2) =
+                                        *c9_cached.get_or_insert_with(|| {
+                                            compute_c9_012(c6_ij, c6_ik, c6_jk, c6_prod_val)
                                         });
-                                        let mut fdmp = atm_radial(r, rational_r0, damping.alp) * scale;
-                                        for r_edge in r {
-                                            fdmp = fdmp
-                                                * smooth_switch_hd(
-                                                    r_edge,
-                                                    cutoff.disp3,
-                                                    cutoff_widths[1],
-                                                );
-                                        }
-                                        let rad = fdmp;
-                                        if x == 0 && y == 0 {
-                                            radial_val = rad.value;
-                                        }
-                                        if x == y {
-                                            radial_1[x] = rad.x;
-                                        }
-                                        radial_2[x][y] = rad.xy;
-                                        radial_2[y][x] = rad.xy;
-                                    }
-                                }
 
-                                energy_three_body += radial_val * c9_val;
-                                let atoms = [i, j, k];
-                                const EDGE_SLOTS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
-                                for (e, &(sa, sb)) in EDGE_SLOTS.iter().enumerate() {
-                                    let df = radial_1[e] * c9_val;
-                                    for axis in 0..3 {
-                                        gradient[[atoms[sa], axis]] += df * units[e][axis];
-                                        gradient[[atoms[sb], axis]] -= df * units[e][axis];
-                                    }
-                                }
-                                for s in 0..3 {
-                                    mu_d4[atoms[s]] += radial_val * c9_1[s];
-                                }
+                                    let r1 = img_k.squared.sqrt();
+                                    let r2 = r2_sq.sqrt();
+                                    let inv_r1 = r1.recip();
+                                    let inv_r2 = r2.recip();
+                                    let u1 = [
+                                        -img_k.vector_from_center[0] * inv_r1,
+                                        -img_k.vector_from_center[1] * inv_r1,
+                                        -img_k.vector_from_center[2] * inv_r1,
+                                    ];
+                                    let u2 = [v2[0] * inv_r2, v2[1] * inv_r2, v2[2] * inv_r2];
+                                    let distances = [r0, r1, r2];
+                                    let units = [u0, u1, u2];
 
-                                atm_triples.push(AtmTriple {
-                                    atoms,
-                                    shift_j: img_j.shift,
-                                    shift_k: img_k.shift,
-                                    distances,
-                                    units,
-                                    radial_val,
-                                    radial_1,
-                                    radial_2,
-                                    c9_val,
-                                    c9_1,
-                                    c9_2,
-                                });
+                                    let (tau_v, radial_val, radial_1, r2_sym, _r3) =
+                                        atm_radial_switch_from_r0_0123(
+                                            distances,
+                                            rational_r0,
+                                            damping.alp,
+                                            scale,
+                                            cutoff.disp3,
+                                            cutoff_widths[1],
+                                        );
+                                    let radial_2 = [
+                                        [r2_sym[0], r2_sym[1], r2_sym[2]],
+                                        [r2_sym[1], r2_sym[3], r2_sym[4]],
+                                        [r2_sym[2], r2_sym[4], r2_sym[5]],
+                                    ];
+
+                                    *e_acc += radial_val * c9_val;
+                                    for (e, &(sa, sb)) in EDGE_SLOTS.iter().enumerate() {
+                                        let df = radial_1[e] * c9_val;
+                                        let aa = atoms[sa];
+                                        let ab = atoms[sb];
+                                        for axis in 0..3 {
+                                            grad_acc[aa][axis] += df * units[e][axis];
+                                            grad_acc[ab][axis] -= df * units[e][axis];
+                                        }
+                                    }
+                                    for s in 0..3 {
+                                        mu_acc[atoms[s]] += radial_val * c9_1[s];
+                                    }
+
+                                    triples_out.push(AtmTriple {
+                                        atoms,
+                                        shift_j: img_j.shift,
+                                        shift_k: img_k.shift,
+                                        distances,
+                                        units,
+                                        tau_v,
+                                        scale,
+                                        radial_val,
+                                        radial_1,
+                                        radial_2,
+                                        c9_val,
+                                        c9_1,
+                                        c9_2,
+                                    });
+                                }
                             }
                         }
                     }
+                };
+
+            let n_threads = periodic::ewald_worker_count(nat, 8).min(nat);
+            if n_threads <= 1 {
+                let mut rows: Vec<AtmNeighborRow> = Vec::with_capacity(nat);
+                let mut images: Vec<AtmNeighborImage> = Vec::new();
+                let mut grad_atm = vec![[0.0_f64; 3]; nat];
+                for i in 0..nat {
+                    process_center(
+                        i,
+                        &mut rows,
+                        &mut images,
+                        &mut energy_three_body,
+                        &mut grad_atm,
+                        &mut mu_d4,
+                        &mut atm_triples,
+                    );
+                }
+                for i in 0..nat {
+                    for axis in 0..3 {
+                        gradient[[i, axis]] += grad_atm[i][axis];
+                    }
+                }
+            } else {
+                // Round-robin assignment balances O(i^2) work per center `i`;
+                // per-`i` triple buckets are flattened in ascending `i` order for determinism.
+                let mut per_i_triples: Vec<Vec<AtmTriple>> = vec![Vec::new(); nat];
+                let worker_results: Vec<(
+                    f64,
+                    Vec<[f64; 3]>,
+                    Vec<f64>,
+                    Vec<(usize, Vec<AtmTriple>)>,
+                )> = std::thread::scope(|s| {
+                    let handles: Vec<_> = (0..n_threads)
+                        .map(|tid| {
+                            let process_center = &process_center;
+                            s.spawn(move || {
+                                let mut rows: Vec<AtmNeighborRow> = Vec::with_capacity(nat);
+                                let mut images: Vec<AtmNeighborImage> = Vec::new();
+                                let mut e_local = 0.0_f64;
+                                let mut grad_local = vec![[0.0_f64; 3]; nat];
+                                let mut mu_local = vec![0.0_f64; nat];
+                                let mut buckets = Vec::new();
+                                for i in (tid..nat).step_by(n_threads) {
+                                    let mut i_triples = Vec::new();
+                                    process_center(
+                                        i,
+                                        &mut rows,
+                                        &mut images,
+                                        &mut e_local,
+                                        &mut grad_local,
+                                        &mut mu_local,
+                                        &mut i_triples,
+                                    );
+                                    buckets.push((i, i_triples));
+                                }
+                                (e_local, grad_local, mu_local, buckets)
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("ATM worker thread panicked"))
+                        .collect()
+                });
+
+                let mut total_triples = 0usize;
+                for (e_local, grad_local, mu_local, buckets) in worker_results {
+                    energy_three_body += e_local;
+                    for i in 0..nat {
+                        mu_d4[i] += mu_local[i];
+                        for axis in 0..3 {
+                            gradient[[i, axis]] += grad_local[i][axis];
+                        }
+                    }
+                    for (i, i_triples) in buckets {
+                        total_triples += i_triples.len();
+                        per_i_triples[i] = i_triples;
+                    }
+                }
+                atm_triples.reserve(total_triples);
+                for bucket in per_i_triples {
+                    atm_triples.extend(bucket);
                 }
             }
         }
@@ -946,8 +1605,23 @@ impl D4AnalyticalHessian {
             z0,
             eeq_db1,
             eeq_db2,
+            eeq_db3,
+            cn_d4,
+            cn_eeq_raw,
+            species,
+            ref_count: model.ref_count,
+            ref_c6: model.c6,
+            gw_jets,
+            damping_alp: damping.alp,
+            cutoff_disp3: cutoff.disp3,
+            cutoff_width_disp3: cutoff_widths[1],
             gamma_psi1,
             gamma_psi2,
+            gamma_psi3: OnceLock::new(),
+            gamma_pair_jets: OnceLock::new(),
+            gamma_d4_cn_jets: OnceLock::new(),
+            gamma_eeq_cn_jets: OnceLock::new(),
+            gamma_atm_jets: OnceLock::new(),
         })
     }
 
@@ -1136,32 +1810,25 @@ impl D4AnalyticalHessian {
         Ok(matrix)
     }
 
-    fn assemble_gamma_real_matrix(&self) -> Result<Vec<f64>, String> {
-        let solve_real = |rhs: &[f64], cols: usize| -> Result<Vec<f64>, String> {
-            let mut out = vec![0.0_f64; self.nat * cols];
-            let mut col_buf = vec![0.0_f64; self.nat];
+    fn solve_gamma_real_batch(&self, rhs: &[f64], cols: usize) -> Result<Vec<f64>, String> {
+        let rhs_mat = DMatrix::from_fn(self.nat, cols, |i, k| rhs[i * cols + k]);
+        let sol = self
+            .eeq
+            .solve_zero_sum_batch(&rhs_mat)
+            .ok_or_else(|| "DFT-D4 EEQ batched tangent linear solve failed".to_string())?;
+        let mut out = vec![0.0_f64; self.nat * cols];
+        for i in 0..self.nat {
+            let row = i * cols;
             for k in 0..cols {
-                for i in 0..self.nat {
-                    col_buf[i] = rhs[i * cols + k];
-                }
-                let solved = self.eeq.solve_zero_sum(&col_buf).ok_or_else(|| {
-                    let bad = col_buf.iter().position(|v| !v.is_finite());
-                    format!(
-                        "DFT-D4 EEQ tangent linear solve failed (col={k}, bad_atom={bad:?})"
-                    )
-                })?;
-                for i in 0..self.nat {
-                    out[i * cols + k] = solved[i];
-                }
+                out[row + k] = sol[(i, k)];
             }
-            Ok(out)
-        };
-        self.assemble_bloch_matrix(
-            [0.0; 3],
-            &self.gamma_psi1,
-            &self.gamma_psi2,
-            &solve_real,
-        )
+        }
+        Ok(out)
+    }
+
+    fn assemble_gamma_real_matrix(&self) -> Result<Vec<f64>, String> {
+        let solve_real = |rhs: &[f64], cols: usize| self.solve_gamma_real_batch(rhs, cols);
+        self.assemble_bloch_matrix([0.0; 3], &self.gamma_psi1, &self.gamma_psi2, &solve_real)
     }
 
     /// Factored analytical `(3*nat, 3*nat)` Bloch / Gamma force-constant matrix assembly.
@@ -1369,8 +2036,7 @@ impl D4AnalyticalHessian {
                 let cs = psi_conj[s];
                 let r_s = atoms[s] * nat;
                 for t in 0..3 {
-                    h_cc[r_s + atoms[t]] +=
-                        (cs * psi[t]) * (triple.radial_val * triple.c9_2[s][t]);
+                    h_cc[r_s + atoms[t]] += (cs * psi[t]) * (triple.radial_val * triple.c9_2[s][t]);
                 }
             }
         }
@@ -1480,25 +2146,7 @@ impl D4AnalyticalHessian {
     }
 
     fn apply_gamma_real(&self, v: &[f64], nrhs: usize) -> Result<Vec<f64>, String> {
-        let solve_real = |rhs: &[f64], cols: usize| -> Result<Vec<f64>, String> {
-            let mut out = vec![0.0_f64; self.nat * cols];
-            let mut col_buf = vec![0.0_f64; self.nat];
-            for k in 0..cols {
-                for i in 0..self.nat {
-                    col_buf[i] = rhs[i * cols + k];
-                }
-                let solved = self.eeq.solve_zero_sum(&col_buf).ok_or_else(|| {
-                    let bad = col_buf.iter().position(|v| !v.is_finite());
-                    format!(
-                        "DFT-D4 EEQ tangent linear solve failed (col={k}, bad_atom={bad:?})"
-                    )
-                })?;
-                for i in 0..self.nat {
-                    out[i * cols + k] = solved[i];
-                }
-            }
-            Ok(out)
-        };
+        let solve_real = |rhs: &[f64], cols: usize| self.solve_gamma_real_batch(rhs, cols);
         self.apply_bloch_operator(
             [0.0; 3],
             v,
@@ -2029,17 +2677,19 @@ fn build_gamma_coulomb_tables(
     if canonical.periodic == PeriodicBoundary::None {
         for i in 0..nat {
             let ri = get_eeq_rad(canonical.elements[i].atomic_number());
+            let ri2 = ri * ri;
+            let pi = canonical.positions[i];
             for b in 0..i {
                 let rb = get_eeq_rad(canonical.elements[b].atomic_number());
-                let vec_ib = canonical.positions[b] - canonical.positions[i];
+                let vec_ib = canonical.positions[b] - pi;
                 let dist = vec_ib.norm();
                 if dist < 1.0e-10 {
                     continue;
                 }
-                let gamma = 1.0 / (ri * ri + rb * rb).sqrt();
-                let r_hd = hd_var(dist);
-                let val = (r_hd * gamma).erf() / r_hd;
-                let (g, h) = radial_tensor(vec_ib, dist, val.x, val.xy);
+                let gamma = 1.0 / (ri2 + rb * rb).sqrt();
+                let (p1, p2, _) = phi_erf_123(dist, gamma);
+                let g = vec_ib * p1;
+                let h = Matrix3::identity() * p1 + (vec_ib * vec_ib.transpose()) * p2;
                 psi1[i * nat + b] = g;
                 psi1[b * nat + i] = -g;
                 psi2[i * nat + b] = h;
@@ -2052,73 +2702,226 @@ fn build_gamma_coulomb_tables(
     let ewald = eeq
         .ewald_ref()
         .ok_or_else(|| "missing 3D Ewald state for periodic DFT-D4".to_string())?;
-    let alpha = ewald.alpha;
-    let volume = ewald.cell.determinant().abs();
-    let tail = (-1.0e-15_f64.ln()).sqrt();
-    let reciprocal = ewald.inverse.transpose() * TAU;
-    let rec_radius = 2.0 * alpha * tail;
-    let g_vectors: Vec<(Vector3<f64>, f64)> = periodic::translations(&reciprocal, rec_radius)
-        .ok_or_else(|| "failed to enumerate periodic EEQ reciprocal lattice".to_string())?
-        .into_iter()
-        .filter_map(|g| {
-            let sq = g.norm_squared();
-            let pos_half = g.x > 0.0 || (g.x == 0.0 && (g.y > 0.0 || (g.y == 0.0 && g.z > 0.0)));
-            (sq > 1.0e-20 && sq <= rec_radius * rec_radius && pos_half).then(|| {
-                (
-                    g,
-                    8.0 * PI / volume * (-sq / (4.0 * alpha * alpha)).exp() / sq,
-                )
-            })
-        })
-        .collect();
-
-    // Precompute per-atom reciprocal structure factors exp(i G . r_i) in O(N_G * nat)
-    // so the O(nat^2 * N_G) pair summation uses pure FMA arithmetic with zero trig calls.
-    let n_g = g_vectors.len();
-    let mut sf_sin = vec![0.0_f64; n_g * nat];
-    let mut sf_cos = vec![0.0_f64; n_g * nat];
-    for (m, &(g_vec, _)) in g_vectors.iter().enumerate() {
-        let base = m * nat;
-        for i in 0..nat {
-            let (s, c) = g_vec.dot(&canonical.positions[i].coords).sin_cos();
-            sf_sin[base + i] = s;
-            sf_cos[base + i] = c;
-        }
+    if ewald.positions.len() != nat
+        || ewald.radii.len() != nat
+        || ewald.phases.len() != ewald.reciprocal_terms.len() * nat
+    {
+        return Err("inconsistent cached 3D Ewald state for periodic DFT-D4".into());
     }
 
-    for i in 0..nat {
-        for b in 0..=i {
-            let disp = canonical.positions[b] - canonical.positions[i];
+    // 1. Direct-space Ewald pair sums (parallelized across triangular pairs `0 <= b <= i`).
+    let n_pairs = nat * (nat + 1) / 2;
+    let pairs_flat: Vec<(usize, usize)> = (0..nat)
+        .flat_map(|i| (0..=i).map(move |b| (i, b)))
+        .collect();
+    let eval_direct_pair =
+        |&(i, b): &(usize, usize)| -> Result<(Vector3<f64>, Matrix3<f64>), String> {
+            let disp = ewald.positions[b] - ewald.positions[i];
             let gamma = 1.0 / (ewald.radii[i].powi(2) + ewald.radii[b].powi(2)).sqrt();
             let mut g_acc = Vector3::zeros();
             let mut h_acc = Matrix3::zeros();
             periodic::visit_direct_images_indexed(ewald, disp, |_, vec_img, r| {
-                let r_hd = hd_var(r);
-                let val = (hd_erfc(r_hd * alpha) - hd_erfc(r_hd * gamma)) / r_hd;
-                let (g, h) = radial_tensor(vec_img, r, val.x, val.xy);
-                g_acc += g;
-                h_acc += h;
+                let (p1, p2, _) = phi_ewald_direct_123(r, ewald.alpha, gamma);
+                g_acc += vec_img * p1;
+                h_acc += Matrix3::identity() * p1 + (vec_img * vec_img.transpose()) * p2;
             })
             .ok_or_else(|| "failed to enumerate periodic EEQ direct Ewald images".to_string())?;
+            Ok((g_acc, h_acc))
+        };
 
-            for (m, &(g_vec, weight)) in g_vectors.iter().enumerate() {
-                let base = m * nat;
-                let si = sf_sin[base + i];
-                let ci = sf_cos[base + i];
-                let sb = sf_sin[base + b];
-                let cb = sf_cos[base + b];
-                // disp = r_b - r_i => sin(G.(r_b - r_i)) and cos(G.(r_b - r_i)).
-                let s = sb * ci - cb * si;
-                let c = cb * ci + sb * si;
-                g_acc -= g_vec * (weight * s);
-                h_acc -= (g_vec * g_vec.transpose()) * (weight * c);
+    let n_direct_threads = periodic::ewald_worker_count(nat, 48);
+    let direct_vals: Vec<(Vector3<f64>, Matrix3<f64>)> = if n_direct_threads <= 1 || n_pairs == 0 {
+        let mut out = Vec::with_capacity(n_pairs);
+        for pair in &pairs_flat {
+            out.push(eval_direct_pair(pair)?);
+        }
+        out
+    } else {
+        let chunk_size = n_pairs.div_ceil(n_direct_threads);
+        let chunks_res: Vec<Result<Vec<(Vector3<f64>, Matrix3<f64>)>, String>> =
+            std::thread::scope(|s| {
+                let handles: Vec<_> = pairs_flat
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        let eval_direct_pair = &eval_direct_pair;
+                        s.spawn(move || {
+                            let mut sub = Vec::with_capacity(chunk.len());
+                            for pair in chunk {
+                                sub.push(eval_direct_pair(pair)?);
+                            }
+                            Ok(sub)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err("direct Ewald worker thread panicked".into()))
+                    })
+                    .collect()
+            });
+        let mut out = Vec::with_capacity(n_pairs);
+        for sub in chunks_res {
+            out.extend(sub?);
+        }
+        out
+    };
+
+    for (&(i, b), (g_acc, h_acc)) in pairs_flat.iter().zip(direct_vals) {
+        psi1[i * nat + b] = g_acc;
+        psi2[i * nat + b] = h_acc;
+        if i != b {
+            psi1[b * nat + i] = -g_acc;
+            psi2[b * nat + i] = h_acc;
+        }
+    }
+
+    // 2. Reciprocal-space contribution reusing cached `ewald.reciprocal_terms` and `ewald.phases`
+    //    via column-major SIMD GEMMs:
+    //    - psi1[i,b][a] += (M_a - M_a^T)_{i,b}, where M_a = (W_a * S)^T * C, W_a[k] = w_k G_{k,a}.
+    //    - psi2[i,b][a,c] -= ((W_ac * C)^T * C + (W_ac * S)^T * S)_{i,b}, W_ac[k] = w_k G_{k,a} G_{k,c}.
+    let ng = ewald.reciprocal_terms.len();
+    if ng > 0 && nat > 0 {
+        let mut c_mat = DMatrix::<f64>::zeros(ng, nat);
+        let mut s_mat = DMatrix::<f64>::zeros(ng, nat);
+        {
+            let c_data = c_mat.as_mut_slice();
+            let s_data = s_mat.as_mut_slice();
+            for k in 0..ng {
+                let phase_row = &ewald.phases[k * nat..(k + 1) * nat];
+                for j in 0..nat {
+                    let [c, s] = phase_row[j];
+                    c_data[j * ng + k] = c;
+                    s_data[j * ng + k] = s;
+                }
             }
+        }
 
-            psi1[i * nat + b] = g_acc;
-            psi2[i * nat + b] = h_acc;
-            if i != b {
-                psi1[b * nat + i] = -g_acc;
-                psi2[b * nat + i] = h_acc;
+        const H2_AXES: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
+
+        let compute_component = |comp: usize,
+                                 weights: &mut [f64],
+                                 w_mat: &mut DMatrix<f64>,
+                                 p1: &mut DMatrix<f64>,
+                                 p2: &mut DMatrix<f64>| {
+            if comp < 3 {
+                for (k, &(g, w)) in ewald.reciprocal_terms.iter().enumerate() {
+                    weights[k] = w * g[comp];
+                }
+                let s_data = s_mat.as_slice();
+                let w_data = w_mat.as_mut_slice();
+                for j in 0..nat {
+                    let s_col = &s_data[j * ng..(j + 1) * ng];
+                    let w_col = &mut w_data[j * ng..(j + 1) * ng];
+                    for k in 0..ng {
+                        w_col[k] = weights[k] * s_col[k];
+                    }
+                }
+                w_mat.tr_mul_to(&c_mat, p1);
+            } else {
+                let (a, c) = H2_AXES[comp - 3];
+                for (k, &(g, w)) in ewald.reciprocal_terms.iter().enumerate() {
+                    weights[k] = w * g[a] * g[c];
+                }
+                let c_data = c_mat.as_slice();
+                let s_data = s_mat.as_slice();
+                {
+                    let w_data = w_mat.as_mut_slice();
+                    for j in 0..nat {
+                        let c_col = &c_data[j * ng..(j + 1) * ng];
+                        let w_col = &mut w_data[j * ng..(j + 1) * ng];
+                        for k in 0..ng {
+                            w_col[k] = weights[k] * c_col[k];
+                        }
+                    }
+                }
+                w_mat.tr_mul_to(&c_mat, p1);
+                {
+                    let w_data = w_mat.as_mut_slice();
+                    for j in 0..nat {
+                        let s_col = &s_data[j * ng..(j + 1) * ng];
+                        let w_col = &mut w_data[j * ng..(j + 1) * ng];
+                        for k in 0..ng {
+                            w_col[k] = weights[k] * s_col[k];
+                        }
+                    }
+                }
+                w_mat.tr_mul_to(&s_mat, p2);
+                *p1 += &*p2;
+            }
+        };
+
+        let apply_component = |comp: usize,
+                               mat: &DMatrix<f64>,
+                               psi1: &mut [Vector3<f64>],
+                               psi2: &mut [Matrix3<f64>]| {
+            if comp < 3 {
+                for i in 0..nat {
+                    for b in 0..i {
+                        let v = mat[(i, b)] - mat[(b, i)];
+                        psi1[i * nat + b][comp] += v;
+                        psi1[b * nat + i][comp] -= v;
+                    }
+                }
+            } else {
+                let (a, c) = H2_AXES[comp - 3];
+                for i in 0..nat {
+                    for b in 0..=i {
+                        let v = mat[(i, b)];
+                        psi2[i * nat + b][(a, c)] -= v;
+                        if a != c {
+                            psi2[i * nat + b][(c, a)] -= v;
+                        }
+                        if i != b {
+                            psi2[b * nat + i][(a, c)] -= v;
+                            if a != c {
+                                psi2[b * nat + i][(c, a)] -= v;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        let workers = periodic::ewald_worker_count(ng.saturating_mul(nat), 2048).min(9);
+        if workers <= 1 {
+            let mut weights = vec![0.0_f64; ng];
+            let mut w_mat = DMatrix::<f64>::zeros(ng, nat);
+            let mut p1 = DMatrix::<f64>::zeros(nat, nat);
+            let mut p2 = DMatrix::<f64>::zeros(nat, nat);
+            for comp in 0..9 {
+                compute_component(comp, &mut weights, &mut w_mat, &mut p1, &mut p2);
+                apply_component(comp, &p1, &mut psi1, &mut psi2);
+            }
+        } else {
+            let mats: Vec<Vec<(usize, DMatrix<f64>)>> = std::thread::scope(|s| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|tid| {
+                        let compute_component = &compute_component;
+                        s.spawn(move || {
+                            let mut weights = vec![0.0_f64; ng];
+                            let mut w_mat = DMatrix::<f64>::zeros(ng, nat);
+                            let mut p1 = DMatrix::<f64>::zeros(nat, nat);
+                            let mut p2 = DMatrix::<f64>::zeros(nat, nat);
+                            let mut out = Vec::new();
+                            for comp in (tid..9).step_by(workers) {
+                                compute_component(comp, &mut weights, &mut w_mat, &mut p1, &mut p2);
+                                out.push((comp, p1.clone()));
+                            }
+                            out
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("reciprocal Ewald worker thread panicked"))
+                    .collect()
+            });
+            for worker_out in mats {
+                for (comp, mat) in worker_out {
+                    apply_component(comp, &mat, &mut psi1, &mut psi2);
+                }
             }
         }
     }

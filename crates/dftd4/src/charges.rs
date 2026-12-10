@@ -6,13 +6,18 @@
 
 use mctc::data::covalent_radius_full;
 use mctc::io::{PeriodicBoundary, Structure};
-use nalgebra::{distance, DMatrix, DVector, Vector3};
+use nalgebra::{distance, DMatrix, DVector, Matrix3, Vector3};
+use std::f64::consts::PI;
 
+pub(crate) mod coulomb3;
 #[path = "charges/periodic.rs"]
 pub(crate) mod periodic;
 mod projected;
 mod response;
 mod schur;
+pub(crate) use coulomb3::{
+    build_coulomb_psi3_table, coulomb_grad3_shared_left_shared_zq, coulomb_psi3_pair_index,
+};
 pub use response::{Eeq2019State, EeqChargeResponse};
 
 pub(crate) const EEQ_CUTOFF: f64 = 25.0;
@@ -336,6 +341,21 @@ pub fn solve_eeq2019_charges(structure: &Structure, total_charge: f64) -> Option
     })
 }
 
+/// Cached active pair derivatives for EEQ coordination numbers (`i >= j`).
+pub(crate) struct EeqCnPairDeriv {
+    pub(crate) i: usize,
+    pub(crate) j: usize,
+    pub(crate) grad: [f64; 3],
+    pub(crate) virial: Option<[f64; 6]>,
+}
+
+/// Cached active coordination-number pair derivatives from the fused CN build.
+pub(crate) struct EeqCnDerivs {
+    pub(crate) pairs: Vec<EeqCnPairDeriv>,
+    pub(crate) has_virial: bool,
+}
+
+#[allow(dead_code)]
 fn eeq2019_system(
     structure: &Structure,
     total_charge: f64,
@@ -345,8 +365,22 @@ fn eeq2019_system(
     if nat == 0 || !total_charge.is_finite() {
         return None;
     }
-
     let cn = eeq_coordination_numbers(structure)?;
+    let (a, b) = eeq2019_system_from_cn(structure, total_charge, ewald, &cn)?;
+    Some((a, b, cn))
+}
+
+fn eeq2019_system_from_cn(
+    structure: &Structure,
+    total_charge: f64,
+    ewald: Option<&periodic::Ewald>,
+    cn: &[f64],
+) -> Option<(DMatrix<f64>, DVector<f64>)> {
+    let nat = structure.natoms;
+    if nat == 0 || cn.len() != nat || !total_charge.is_finite() {
+        return None;
+    }
+
     let n = nat + 1;
     let mut a = DMatrix::<f64>::zeros(n, n);
     let mut b = DVector::<f64>::zeros(n);
@@ -387,7 +421,7 @@ fn eeq2019_system(
     }
     b[nat] = total_charge;
 
-    Some((a, b, cn))
+    Some((a, b))
 }
 
 fn gaussian_coulomb_kernel(r: f64, rad_i: f64, rad_j: f64) -> f64 {
@@ -398,46 +432,206 @@ fn gaussian_coulomb_kernel(r: f64, rad_i: f64, rad_j: f64) -> f64 {
     }
 }
 
+enum CnBoundary {
+    None,
+    Bulk {
+        cell: Matrix3<f64>,
+        inverse: Matrix3<f64>,
+    },
+    Translations(Vec<[f64; 3]>),
+}
+
+#[allow(dead_code)]
 fn eeq_coordination_numbers(structure: &Structure) -> Option<Vec<f64>> {
+    eeq_coordination_numbers_with_derivs(structure, false).map(|(cn, _)| cn)
+}
+
+pub(crate) fn eeq_coordination_numbers_with_derivs(
+    structure: &Structure,
+    need_virial: bool,
+) -> Option<(Vec<f64>, EeqCnDerivs)> {
     let nat = structure.natoms;
-    let mut cn = vec![0.0; nat];
     if nat == 0 {
-        return Some(cn);
+        return Some((
+            Vec::new(),
+            EeqCnDerivs {
+                pairs: Vec::new(),
+                has_virial: need_virial,
+            },
+        ));
     }
 
-    let cutoff2 = EEQ_CUTOFF * EEQ_CUTOFF;
-    let translations =
-        mctc::lattice::lattice_translations_for_cutoff(structure, EEQ_CUTOFF).ok()?;
+    let boundary = match structure.periodic {
+        PeriodicBoundary::None => CnBoundary::None,
+        PeriodicBoundary::Bulk => {
+            let cell = structure.lattice.as_ref()?.vectors;
+            let inverse = cell.try_inverse()?;
+            CnBoundary::Bulk { cell, inverse }
+        }
+        PeriodicBoundary::Chain | PeriodicBoundary::Slab => CnBoundary::Translations(
+            mctc::lattice::lattice_translations_for_cutoff(structure, EEQ_CUTOFF).ok()?,
+        ),
+    };
 
-    for i in 0..nat {
-        let zi = structure.elements[i].atomic_number() as usize;
-        let rcov_i = (4.0 / 3.0) * covalent_radius_full(zi);
+    let rcov_atom: Vec<f64> = structure
+        .elements
+        .iter()
+        .map(|e| (4.0 / 3.0) * covalent_radius_full(e.atomic_number() as usize))
+        .collect();
+    let positions: &[nalgebra::Point3<f64>] = &structure.positions;
+    let inv_sqrt_pi = 1.0 / PI.sqrt();
 
-        for j in 0..=i {
-            let zj = structure.elements[j].atomic_number() as usize;
-            let rcov = rcov_i + (4.0 / 3.0) * covalent_radius_full(zj);
+    let eval_pair = |i: usize, j: usize| -> Option<(f64, Option<EeqCnPairDeriv>)> {
+        let rcov = rcov_atom[i] + rcov_atom[j];
+        // At r = 2.2 * rcov, arg = 7.5 * 1.2 = 9.0: erfc(9.0) ~ 4e-37 and exp(-81) ~ 7e-36.
+        let pair_cutoff = if rcov > 0.0 {
+            (2.2 * rcov).min(EEQ_CUTOFF)
+        } else {
+            EEQ_CUTOFF
+        };
+        let pair_cutoff2 = pair_cutoff * pair_cutoff;
+        let mut pair_cn = 0.0;
+        let mut pair_grad = [0.0; 3];
+        let mut pair_vir = [0.0; 6];
+        let mut active = false;
 
-            for translation in &translations {
-                let shifted_j = structure.positions[j] + Vector3::from(*translation);
-                let r2 = (structure.positions[i] - shifted_j).norm_squared();
-                if r2 > cutoff2 || r2 < 1.0e-12 {
-                    continue;
-                }
-
-                let count = erf_count(EEQ_KCN, r2.sqrt(), rcov);
-                cn[i] += count;
+        let mut accum = |vector: Vector3<f64>, r: f64| {
+            if r * r < 1.0e-12 {
+                return;
+            }
+            pair_cn += erf_count(EEQ_KCN, r, rcov);
+            let arg = EEQ_KCN * (r - rcov) / rcov;
+            let slope = -EEQ_KCN * inv_sqrt_pi / rcov * (-(arg * arg)).exp();
+            if slope != 0.0 {
+                active = true;
+                let factor = slope / r;
                 if i != j {
-                    cn[j] += count;
+                    pair_grad[0] += factor * vector.x;
+                    pair_grad[1] += factor * vector.y;
+                    pair_grad[2] += factor * vector.z;
+                }
+                if need_virial {
+                    pair_vir[0] += factor * vector.x * vector.x;
+                    pair_vir[1] += factor * vector.x * vector.y;
+                    pair_vir[2] += factor * vector.x * vector.z;
+                    pair_vir[3] += factor * vector.y * vector.y;
+                    pair_vir[4] += factor * vector.y * vector.z;
+                    pair_vir[5] += factor * vector.z * vector.z;
+                }
+            }
+        };
+
+        match &boundary {
+            CnBoundary::None => {
+                if i != j {
+                    let vector = positions[i] - positions[j];
+                    let r2 = vector.norm_squared();
+                    if r2 <= pair_cutoff2 && r2 >= 1.0e-12 {
+                        accum(vector, r2.sqrt());
+                    }
+                }
+            }
+            CnBoundary::Bulk { cell, inverse } => {
+                let displacement = positions[i] - positions[j];
+                periodic::visit_cell_images_indexed(
+                    cell,
+                    inverse,
+                    pair_cutoff,
+                    displacement,
+                    |_, vector, r| accum(vector, r),
+                )?;
+            }
+            CnBoundary::Translations(translations) => {
+                let disp = positions[i] - positions[j];
+                for translation in translations {
+                    let vector = disp - Vector3::from(*translation);
+                    let r2 = vector.norm_squared();
+                    if r2 <= pair_cutoff2 && r2 >= 1.0e-12 {
+                        accum(vector, r2.sqrt());
+                    }
                 }
             }
         }
+
+        let deriv = (active && (i != j || need_virial)).then_some(EeqCnPairDeriv {
+            i,
+            j,
+            grad: pair_grad,
+            virial: need_virial.then_some(pair_vir),
+        });
+        Some((pair_cn, deriv))
+    };
+
+    let mut cn = vec![0.0; nat];
+    let mut pairs = Vec::new();
+    let n_threads = periodic::ewald_worker_count(nat, 48);
+
+    if n_threads <= 1 {
+        for i in 0..nat {
+            for j in 0..=i {
+                let (pair_cn, deriv) = eval_pair(i, j)?;
+                cn[i] += pair_cn;
+                if i != j {
+                    cn[j] += pair_cn;
+                }
+                if let Some(d) = deriv {
+                    pairs.push(d);
+                }
+            }
+        }
+    } else {
+        let pairs_ij: Vec<(usize, usize)> = (0..nat)
+            .flat_map(|i| (0..=i).map(move |j| (i, j)))
+            .collect();
+        let chunk_size = pairs_ij.len().div_ceil(n_threads);
+        let chunks_res: Vec<Option<(Vec<f64>, Vec<EeqCnPairDeriv>)>> = std::thread::scope(|s| {
+            let handles: Vec<_> = pairs_ij
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    let eval_pair = &eval_pair;
+                    s.spawn(move || {
+                        let mut local_cn = vec![0.0; nat];
+                        let mut local_pairs = Vec::new();
+                        for &(i, j) in chunk {
+                            let (pair_cn, deriv) = eval_pair(i, j)?;
+                            local_cn[i] += pair_cn;
+                            if i != j {
+                                local_cn[j] += pair_cn;
+                            }
+                            if let Some(d) = deriv {
+                                local_pairs.push(d);
+                            }
+                        }
+                        Some((local_cn, local_pairs))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().ok().flatten())
+                .collect()
+        });
+        for chunk_out in chunks_res {
+            let (local_cn, local_pairs) = chunk_out?;
+            for (dst, src) in cn.iter_mut().zip(local_cn) {
+                *dst += src;
+            }
+            pairs.extend(local_pairs);
+        }
     }
 
+    let cap_limit = EEQ_CN_MAX.exp().ln_1p();
     for value in &mut cn {
         // mctc/ncoord/type.f90 uses a smooth coordination-number cap.
-        *value = EEQ_CN_MAX.exp().ln_1p() - (EEQ_CN_MAX - *value).exp().ln_1p();
+        *value = cap_limit - (EEQ_CN_MAX - *value).exp().ln_1p();
     }
-    Some(cn)
+    Some((
+        cn,
+        EeqCnDerivs {
+            pairs,
+            has_virial: need_virial,
+        },
+    ))
 }
 
 fn erf_count(k: f64, r: f64, rcov: f64) -> f64 {
