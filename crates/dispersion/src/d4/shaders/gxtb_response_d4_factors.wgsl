@@ -62,17 +62,27 @@ fn reference_charge_scale(p:vec4<f32>, qr:f32, q:f32)->vec2<f32> {
     if model_kind()==3u {
         let denominator=p.x+p.y*tanh(p.z*qr+p.w);
         if !finite(denominator)||denominator==0.0 {atomicOr(&status,2u);return vec2<f32>(0.0);}
-        let arg=p.z*q+p.w; let e=exp(-2.0*abs(arg));
-        return vec2<f32>(p.x+p.y*tanh(arg),4.0*p.y*p.z*e/((1.0+e)*(1.0+e)))/denominator;
+        let inv_denom=1.0/denominator;
+        let arg=p.z*q+p.w;
+        let th=tanh(arg);
+        var sech2=1.0-th*th;
+        if abs(arg)>2.0 {
+            let e=exp(-2.0*abs(arg));
+            let inv1e=1.0/(1.0+e);
+            sech2=4.0*e*inv1e*inv1e;
+        }
+        return vec2<f32>(p.x+p.y*th,p.y*p.z*sech2)*inv_denom;
     }
     let qm=q+p.z; let qref=qr+p.z;
     if qm<0.0 {return vec2<f32>(exp(p.x),0.0);}
     if qm==0.0 {atomicOr(&status,2u);return vec2<f32>(0.0);}
-    let exponent=p.y*(1.0-qref/qm);
+    let inv_qm=1.0/qm;
+    let qref_inv_qm=qref*inv_qm;
+    let exponent=p.y*(1.0-qref_inv_qm);
     if exponent>80.0 {return vec2<f32>(0.0);}
     let e=exp(exponent);let scale=exp(p.x*(1.0-e));
     if scale==0.0 {return vec2<f32>(0.0);}
-    return vec2<f32>(scale,-p.x*p.y*e*scale*qref/(qm*qm));
+    return vec2<f32>(scale,-p.x*p.y*e*scale*qref_inv_qm*inv_qm);
 }
 @compute @workgroup_size(64,1,1)
 fn gxtb_response_d4_weights_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
@@ -108,35 +118,44 @@ fn gxtb_response_d4_weights_main(@builtin(global_invocation_id) gid: vec3<u32>, 
     // Log-shifted evaluation prevents premature f32 underflow. The historical
     // all-Gaussians-underflow branch is retained at the f64 exponential limit.
     let underflow=maximum_log < -745.0;
-    var norm=0.0; var dnorm=0.0;
+    var norm=0.0; var dnorm=0.0; var inv_norm=0.0;
     if !underflow && s.ref_info.y>1u {
+        let two_wf=2.0*wf;
         for(var r=0u;r<s.ref_info.y;r+=1u) {
             let ref_value=reference(s.ref_info.x+r); let delta=ref_value.x-cn;
-            var raw=vec2<f32>(0.0);
-            for(var k=1u;k<=u32(ref_value.z);k+=1u) {
-                let frequency=f32(k)*wf; let value=exp(-frequency*delta*delta-maximum_log);
-                let derivative=2.0*frequency*delta*value;
-                norm+=value; dnorm+=derivative;
-                raw+=vec2<f32>(value,derivative);
+            let d2=wf*delta*delta;
+            let ngw=u32(ref_value.z);
+            var val=exp(-d2-maximum_log);
+            var sum_w=val; var sum_kw=val;
+            if ngw>1u {
+                let q_step=exp(-d2);
+                for(var k=2u;k<=ngw;k+=1u) {
+                    val*=q_step;
+                    sum_w+=val;
+                    sum_kw+=f32(k)*val;
+                }
             }
+            let raw_dw=two_wf*delta*sum_kw;
+            norm+=sum_w; dnorm+=raw_dw;
             // This invocation exclusively owns the row; reuse it as normalization scratch.
-            weights[index*m+r]=raw;
+            weights[index*m+r]=vec2<f32>(sum_w,raw_dw);
         }
+        inv_norm=1.0/norm;
     }
     for(var r=0u;r<s.ref_info.y;r+=1u) {
-        let ref_value=reference(s.ref_info.x+r); let delta=ref_value.x-cn;
+        let ref_value=reference(s.ref_info.x+r);
         var w=1.0; var dw=0.0;
         if s.ref_info.y>1u {
             if underflow {w=select(0.0,1.0,abs(maximum_cn-ref_value.x)<1.0e-12);}
             else {
                 let raw=weights[index*m+r];
-                w=raw.x/norm; dw=(raw.y-w*dnorm)/norm;
+                w=raw.x*inv_norm; dw=(raw.y-w*dnorm)*inv_norm;
             }
         }
         if model_kind()==0u {
             let denominator=s.charge.x+s.charge.y*tanh(s.charge.z*ref_value.y+s.charge.w);
             if !finite(denominator) || denominator==0.0 {atomicOr(&status,2u);return;}
-            let value=vec2<f32>(w,dw)/denominator;
+            let value=vec2<f32>(w,dw)*(1.0/denominator);
             if !finite(value.x) || !finite(value.y) {atomicOr(&status,8u);return;}
             weights[index*m+r]=value;
         } else {
@@ -185,18 +204,24 @@ fn gxtb_response_d4_c6_main(@builtin(global_invocation_id) gid: vec3<u32>, @buil
         var sum:D4Sum4;var reverse_charge:D4Sum4;
         // ref_info.z is packed as zero and forms a rounding boundary.
         let mask=si.ref_info.z;
+        let do_rev=symmetric&&full&&plane==0u&&i!=j;
+        let row_stride=params.counts.w;
+        let c6_col=params.bases.z+sj.ref_info.x;
         for(var r=0u;r<si.ref_info.y;r+=1u) {
             let wi=weights[base+offset_i+r];var dqi=0.0;
             if full&&plane==0u {dqi=weights[weight_plane+offset_i+r].x;}
+            let c6_row=c6_col+(si.ref_info.x+r)*row_stride;
+            var sw=0.0; var sd=0.0; var sq=0.0;
             for(var t=0u;t<sj.ref_info.y;t+=1u) {
                 let wj=weights[base+offset_j+t];
-                let c6=tables[params.bases.z+(si.ref_info.x+r)*params.counts.w+sj.ref_info.x+t];
-                let value=c6*vec4<f32>(wi.x*wj.x,wi.y*wj.x,wi.x*wj.y,dqi*wj.x);
-                sum=d4_accumulate4(sum,value,mask);
-                if symmetric&&full&&plane==0u&&i!=j {
-                    let dqj=weights[weight_plane+offset_j+t].x;
-                    reverse_charge=d4_accumulate4(reverse_charge,vec4<f32>(c6*wi.x*dqj,0.0,0.0,0.0),mask);
-                }
+                let c6=tables[c6_row+t];
+                sw+=c6*wj.x;
+                sd+=c6*wj.y;
+                if do_rev {sq+=c6*weights[weight_plane+offset_j+t].x;}
+            }
+            sum=d4_accumulate4(sum,vec4<f32>(wi.x*sw,wi.y*sw,wi.x*sd,dqi*sw),mask);
+            if do_rev {
+                reverse_charge=d4_accumulate4(reverse_charge,vec4<f32>(wi.x*sq,0.0,0.0,0.0),mask);
             }
         }
         let value=d4_round4(sum.hi+sum.lo,mask);

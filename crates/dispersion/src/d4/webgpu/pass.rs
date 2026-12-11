@@ -54,8 +54,8 @@ const STATUS_ATM_OVERFLOW: u32 = 16;
 const INDEX_ATOMS: u64 = 23_170;
 /// Bytes of one dense C6 plane entry `[C6, dC6/dCN_i, dC6/dCN_j, dC6/dq_i]`.
 const C6_ENTRY_BYTES: u64 = 16;
-/// Bytes per periodic ATM neighbor slot: one vec4 displacement and one index.
-const ATM_SLOT_BYTES: u64 = 20;
+/// Bytes per periodic ATM neighbor slot: three vec4 precomputed edge records and one index.
+const ATM_SLOT_BYTES: u64 = 52;
 /// Per-atom device records: descriptor, metadata, species, response scratch,
 /// high/low result, retained readback, coordinates and charge.
 const ATOM_BYTES: u64 = 64 + 16 + 4 + 2 * 128 + 2 * 2 * 128 + 16 + 4;
@@ -97,7 +97,7 @@ fn atm_rows(natoms: usize, volume: f64, disp3: f64) -> usize {
 
 /// Model of the retained device bytes before any ATM row growth:
 /// `planes * 16 * N^2` C6 planes, `N * 868` per-atom records and, for a
-/// periodic ATM term, `20 * N * rows` neighbor slots. `cell_volume` is the
+/// periodic ATM term, `52 * N * rows` neighbor slots. `cell_volume` is the
 /// periodic cell volume in Bohr^3, `None` for a molecule.
 pub(super) fn resident_bytes(
     natoms: usize,
@@ -163,6 +163,8 @@ pub struct GpuD4 {
     factors: wgpu::Buffer,
     staging: wgpu::Buffer,
     groups: Vec<wgpu::BindGroup>,
+    group0_no_sigma: wgpu::BindGroup,
+    group2_no_sigma: wgpu::BindGroup,
     periodic_fast: Option<PeriodicFastState>,
     _owned: Vec<wgpu::Buffer>,
     bytes: u64,
@@ -467,32 +469,42 @@ impl GpuD4 {
                 ],
             })
             .collect::<Vec<_>>();
-        // Each neighbor row stores one bit per candidate atom (1/32 the dense
-        // pair index bytes), retained entirely on the device across evaluations.
+        // Each neighbor row stores a [min_word, max_word_plus_1] header in
+        // [0..2*N) followed by one bit per candidate atom in [2*N..2*N+N*words),
+        // retained entirely on the device across evaluations.
         let neighbor_words = n.div_ceil(32);
-        let neighbor_bytes = (n as u64)
-            .checked_mul(neighbor_words as u64)
-            .and_then(|x| x.checked_mul(4))
+        let neighbor_u32s = (n as u64)
+            .checked_mul(2_u64 + neighbor_words as u64)
+            .ok_or_else(|| error("D4 neighbor bitset size overflow"))?;
+        let neighbor_bytes = neighbor_u32s
+            .checked_mul(4)
             .ok_or_else(|| error("D4 neighbor bitset size overflow"))?;
         let max_storage = binding_limit(&limits);
         let neighbor_active = geometry.images == 0
             && atm[2] != 0.0
             && n >= 256
             && neighbor_bytes <= max_storage
+            && neighbor_u32s <= u64::from(u32::MAX)
+            && (2 * n as u64 * 128).saturating_add(neighbor_bytes) <= max_storage
             && neighbor_bytes <= (usize::MAX - 2 * n * 128) as u64;
         // Geometry counts.w bit 1 selects the retained GPU adjacency path;
-        // bit 0 retains the independent legacy ATM Cartesian convention.
+        // bit 0 retains the independent legacy ATM Cartesian convention;
+        // bit 3 (8u) skips virial/sigma accumulation in d4_molecular_main.
         if neighbor_active {
             geometry_config.counts[3] |= 2;
         }
+        let mut config_no_sigma_data = config;
+        config_no_sigma_data.values[2] = 1.0;
+        let mut geo_config_no_sigma_data = geometry_config;
+        geo_config_no_sigma_data.counts[3] |= 8;
         let counts = [
-            (n as u64).div_ceil(64),
+            n as u64,
             (n as u64 * weight_couplings as u64).div_ceil(64),
             (coefficient_pairs as u64).div_ceil(64),
             (n as u64).div_ceil(64),
-            (n as u64 * neighbor_words as u64).div_ceil(64),
             n as u64,
-            (n as u64).div_ceil(64),
+            n as u64,
+            n as u64,
             1,
         ];
         let mut dispatches = [[0; 3]; 8];
@@ -547,6 +559,11 @@ impl GpuD4 {
             bytemuck::bytes_of(&config),
             wgpu::BufferUsages::UNIFORM,
         );
+        let config_no_sigma = init(
+            "D4 coordination config (no-sigma)",
+            bytemuck::bytes_of(&config_no_sigma_data),
+            wgpu::BufferUsages::UNIFORM,
+        );
         let ref_config = init(
             "D4 reference config",
             bytemuck::bytes_of(&reference_config),
@@ -555,6 +572,11 @@ impl GpuD4 {
         let geo_config = init(
             "D4 geometry config",
             bytemuck::bytes_of(&geometry_config),
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let geo_config_no_sigma = init(
+            "D4 geometry config (no-sigma)",
+            bytemuck::bytes_of(&geo_config_no_sigma_data),
             wgpu::BufferUsages::UNIFORM,
         );
         let (positions, charges) = match inputs {
@@ -649,47 +671,76 @@ impl GpuD4 {
                 &direct,
             ],
         ];
+        let build_group = |buffers: &[&wgpu::Buffer], layout: &wgpu::BindGroupLayout| {
+            let entries = buffers
+                .iter()
+                .enumerate()
+                .map(|(i, b)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: if buffers.len() == 8
+                        && (i == 3 || i == 7)
+                        && std::ptr::eq(*b, &direct)
+                    {
+                        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: b,
+                            offset: if i == 7 { direct_bytes as u64 } else { 0 },
+                            size: wgpu::BufferSize::new(if i == 7 {
+                                neighbor_region as u64
+                            } else {
+                                direct_bytes as u64
+                            }),
+                        })
+                    } else {
+                        b.as_entire_binding()
+                    },
+                })
+                .collect::<Vec<_>>();
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("independent D4 buffers"),
+                layout,
+                entries: &entries,
+            })
+        };
         let groups = bindings
             .iter()
             .zip(&context.layouts)
-            .map(|(buffers, layout)| {
-                let entries = buffers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, b)| wgpu::BindGroupEntry {
-                        binding: i as u32,
-                        resource: if buffers.len() == 8
-                            && (i == 3 || i == 7)
-                            && std::ptr::eq(*b, &direct)
-                        {
-                            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: b,
-                                offset: if i == 7 { direct_bytes as u64 } else { 0 },
-                                size: wgpu::BufferSize::new(if i == 7 {
-                                    neighbor_region as u64
-                                } else {
-                                    direct_bytes as u64
-                                }),
-                            })
-                        } else {
-                            b.as_entire_binding()
-                        },
-                    })
-                    .collect::<Vec<_>>();
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("independent D4 buffers"),
-                    layout,
-                    entries: &entries,
-                })
-            })
+            .map(|(buffers, layout)| build_group(buffers, layout))
             .collect();
+        let group0_no_sigma = build_group(
+            &[
+                &config_no_sigma,
+                &atoms,
+                &metadata,
+                &direct,
+                &result,
+                &status,
+                &positions,
+                &charges,
+            ],
+            &context.layouts[0],
+        );
+        let group2_no_sigma = build_group(
+            &[
+                &geo_config_no_sigma,
+                &atoms,
+                &tasks,
+                &direct,
+                &status,
+                &factors,
+                if compact { &tables } else { &metadata },
+                &direct,
+            ],
+            &context.layouts[2],
+        );
         let periodic_fast = if geometry.images > 0 {
             let p_dispatch =
                 super::geometry::dispatch(n as u64, limits.max_compute_workgroups_per_dimension)?;
             let atm_enabled = atm[2] != 0.0 && geometry.atm_images > 0;
             let max_atm_sites = n * geometry.atm_images;
-            let max_cap_by_vecs = ((max_storage / 16) as usize / n).max(1);
-            let max_cap_by_meta = (((max_storage / 4) as usize).saturating_sub(n) / n).max(1);
+            let max_vecs_elems = (max_storage / 16).min(u64::from(u32::MAX)) / 3;
+            let max_cap_by_vecs = (max_vecs_elems / n as u64) as usize;
+            let max_meta_elems = (max_storage / 4).min(u64::from(u32::MAX));
+            let max_cap_by_meta = (max_meta_elems.saturating_sub(n as u64) / n as u64) as usize;
             let hard_max_cap = if atm_enabled {
                 max_atm_sites.min(max_cap_by_vecs).min(max_cap_by_meta)
             } else {
@@ -709,7 +760,11 @@ impl GpuD4 {
             } else {
                 0
             };
-            let vecs_bytes = if atm_enabled { n * atm_cap * 16 } else { 16 };
+            let vecs_bytes = if atm_enabled {
+                3 * n * atm_cap * 16
+            } else {
+                48
+            };
             let meta_bytes = if atm_enabled {
                 (n + n * atm_cap) * 4
             } else {
@@ -818,7 +873,17 @@ impl GpuD4 {
             )));
         }
         let owned = vec![
-            config, ref_config, geo_config, atoms, metadata, owners, species, tables, weights,
+            config,
+            config_no_sigma,
+            ref_config,
+            geo_config,
+            geo_config_no_sigma,
+            atoms,
+            metadata,
+            owners,
+            species,
+            tables,
+            weights,
             tasks,
         ];
         let periodic_bytes = periodic_fast.as_ref().map_or(0, |pf| {
@@ -857,6 +922,8 @@ impl GpuD4 {
             factors,
             staging,
             groups,
+            group0_no_sigma,
+            group2_no_sigma,
             periodic_fast,
             _owned: owned,
             bytes,
@@ -1079,7 +1146,12 @@ impl GpuD4 {
                 continue;
             }
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &self.groups[LAYOUTS[i]], &[]);
+            let group = match (compute_sigma, LAYOUTS[i]) {
+                (false, 0) => &self.group0_no_sigma,
+                (false, 2) => &self.group2_no_sigma,
+                (_, layout) => &self.groups[layout],
+            };
+            pass.set_bind_group(0, group, &[]);
             let [x, y, z] = self.dispatches[i];
             pass.dispatch_workgroups(x, y, z);
         }
@@ -1181,8 +1253,8 @@ impl GpuD4 {
     }
 
     /// Evaluate the current inputs, optionally skipping virial/stress accumulation
-    /// (`compute_sigma = false`) on periodic geometries when only energy, forces,
-    /// and charge/CN potentials are required.
+    /// (`compute_sigma = false`) when only energy, forces, and charge/CN potentials
+    /// are required.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn evaluate_with_sigma(&mut self, compute_sigma: bool) -> GpuResult<GpuD4Result> {
         for attempt in 0..2 {
@@ -1262,7 +1334,7 @@ impl GpuD4 {
         let storage = wgpu::BufferUsages::STORAGE;
         let new_vecs = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("D4 periodic ATM neighbor vecs (grown)"),
-            size: (n * new_cap * 16) as u64,
+            size: (3 * n * new_cap * 16) as u64,
             usage: storage,
             mapped_at_creation: false,
         });
