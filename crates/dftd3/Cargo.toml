@@ -5,41 +5,18 @@ edition.workspace = true
 authors.workspace = true
 license = "LGPL-3.0-or-later"
 repository.workspace = true
-description = "Charge-independent DFT-D3(BJ) energy and analytical derivatives"
+description = "Compatibility re-export shim for dispersion::d3"
 
 [lib]
-# Doc examples are documentation; behaviour is covered by unit and integration tests.
 doctest = false
 
 [lints]
 workspace = true
 
 [dependencies]
-mctc.workspace = true
-ndarray.workspace = true
-nalgebra.workspace = true
-libm.workspace = true
-bytemuck = { workspace = true, optional = true }
-wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "metal", "vulkan", "dx12", "gles", "webgpu"] }
-pollster = { workspace = true, optional = true }
+dispersion.workspace = true
 
 [features]
-webgpu = ["dep:bytemuck", "dep:wgpu", "dep:pollster"]
-precompiled-shaders = ["webgpu", "wgpu/spirv", "dep:naga"]
-
-[build-dependencies]
-naga = { workspace = true, features = ["spv-out"], optional = true }
-
-[dev-dependencies]
-naga.workspace = true
-
-[[example]]
-name = "d3_gpu_acceptance"
-required-features = ["webgpu"]
-
-[[example]]
-name = "d3_periodic_benchmark"
-required-features = ["webgpu"]
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rayon = "1.11"
+default = []
+webgpu = ["dispersion/webgpu"]
+precompiled-shaders = ["dispersion/precompiled-shaders"]

@@ -3,7 +3,7 @@ use mctc::io::Structure;
 use crate::error::Result;
 
 use super::d4::D4Dispersion;
-use dftd3::{D3DampingScheme, D3Dispersion};
+use dispersion::d3::{D3DampingScheme, D3Dispersion};
 
 /// Physical family of an installed dispersion correction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,7 +136,7 @@ mod tests {
 
         let z = DispersionCorrection::from(
             D3Dispersion::new_with_damping(
-                dftd3::D3DampingParameters::Z(dftd3::D3ZParameters::new(1.0, 1.0, 0.0, 200770.0)),
+                dispersion::d3::D3DampingParameters::Z(dispersion::d3::D3ZParameters::new(1.0, 1.0, 0.0, 200770.0)),
                 &structure,
             )
             .unwrap(),

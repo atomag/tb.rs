@@ -3,7 +3,7 @@ use std::fs::File;
 use std::hint::black_box;
 use std::time::Instant;
 
-use dftd3::{D3Cutoff, D3Dispersion, D3Parameters};
+use dispersion::d3::{D3Cutoff, D3Dispersion, D3Parameters};
 use mctc::io::{CoordinateUnit, Structure, read_xyz};
 
 #[derive(Clone, Copy)]

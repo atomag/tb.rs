@@ -14,7 +14,7 @@ use crate::spin::SpinPolarization;
 use crate::xtb::common::{PreparedXtbSystem, XtbCommon, XtbFamily};
 use crate::xtb::h0::CoreHamiltonian;
 #[cfg(test)]
-use dftd3::{D3Dispersion, D3Parameters};
+use dispersion::d3::{D3Dispersion, D3Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
 

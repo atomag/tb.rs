@@ -1,0 +1,40 @@
+[package]
+name = "dispersion"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license = "LGPL-3.0-or-later"
+repository.workspace = true
+description = "Unified DFT-D3, DFT-D4, D4S, revD4, and EEQ2019 dispersion library (CPU + WebGPU)"
+keywords = ["chemistry", "dispersion", "dft", "d3", "d4"]
+categories = ["science", "mathematics"]
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+mctc.workspace = true
+ndarray.workspace = true
+nalgebra.workspace = true
+libm.workspace = true
+bytemuck = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "metal", "vulkan", "dx12", "gles", "webgpu"] }
+pollster = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1.11"
+
+[features]
+default = []
+webgpu = ["dep:bytemuck", "dep:wgpu", "dep:pollster"]
+precompiled-shaders = ["webgpu", "wgpu/spirv", "dep:naga"]
+
+[build-dependencies]
+naga = { workspace = true, features = ["spv-out"], optional = true }
+
+[dev-dependencies]
+naga.workspace = true
+pollster.workspace = true

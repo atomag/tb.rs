@@ -16,7 +16,7 @@ use super::calculation::GxtbCalculation;
 use super::{GxtbSystem, ResponseLevel};
 use crate::error::Result;
 use crate::solvation::SolvationInput;
-use dftd3::D3Parameters;
+use dispersion::d3::D3Parameters;
 
 /// Dispersion contribution selected before preparing g-xTB.
 #[derive(Debug, Clone)]
@@ -372,7 +372,7 @@ impl Gxtb {
             GxtbDispersion::None => system.dispersion = crate::disp::DispersionCorrection::None,
             GxtbDispersion::NativeRevD4 => {},
             GxtbDispersion::D3(parameters) => {
-                system.dispersion = dftd3::D3Dispersion::new(parameters.clone(), &structure)?.into();
+                system.dispersion = dispersion::d3::D3Dispersion::new(parameters.clone(), &structure)?.into();
             }
         }
         if let Some((cutoff, widths)) = self.dispersion_cutoff {

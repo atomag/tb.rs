@@ -2518,7 +2518,7 @@ fn core_1s_overlaps(sh: &ShellSpec, rc: [f64; 3], alpha_c: f64, out: &mut [f64])
 /// Periodic structures and single-atom systems return a single fragment `(vec![0; natoms], 1)`.
 pub(crate) fn covalent_fragments(structure: &mctc::Structure) -> (Vec<usize>, usize) {
     let natoms = structure.natoms;
-    if natoms <= 1 || !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+    if natoms <= 1 || !matches!(structure.periodic, dispersion::d4::PeriodicBoundary::None) {
         return (vec![0; natoms], 1);
     }
     let cov_cutoff = |za: u8, zb: u8| -> f64 {
@@ -2980,7 +2980,7 @@ impl EnlargedGaussianBasis {
 
         let n0 = native_cols.len();
         let n_ext = trial_cols.len();
-        let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+        let lat_inv = if !matches!(structure.periodic, dispersion::d4::PeriodicBoundary::None) {
             structure
                 .lattice
                 .as_ref()
@@ -3124,7 +3124,7 @@ impl EnlargedGaussianBasis {
         // subspace via the pseudoinverse `E_tilde = E (E^T E)^{-1}` so `<embed | S | embed> == S_native`
         // holds identically.
         if let Some(native_overlap) = native_overlap {
-            if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+            if !matches!(structure.periodic, dispersion::d4::PeriodicBoundary::None) {
                 let ete = embed_mat.transpose() * &embed_mat;
                 let e_tilde = ete
                     .lu()
@@ -3667,7 +3667,7 @@ impl EnlargedGaussianBasis {
         )?;
         let n = overlap.nrows();
         let nsh = shells.len();
-        let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+        let lat_inv = if !matches!(structure.periodic, dispersion::d4::PeriodicBoundary::None) {
             structure
                 .lattice
                 .as_ref()
@@ -3845,7 +3845,7 @@ impl EnlargedGaussianBasis {
         )?;
         let n = overlap.nrows();
         let nsh = shells.len();
-        let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+        let lat_inv = if !matches!(structure.periodic, dispersion::d4::PeriodicBoundary::None) {
             structure
                 .lattice
                 .as_ref()
@@ -5435,8 +5435,8 @@ impl RiOperator {
     }
 }
 
-pub(crate) fn canonicalize_periodic_with_margin(raw: &dftd4::Structure) -> Result<dftd4::Structure> {
-    if matches!(raw.periodic, dftd4::PeriodicBoundary::None) {
+pub(crate) fn canonicalize_periodic_with_margin(raw: &dispersion::d4::Structure) -> Result<dispersion::d4::Structure> {
+    if matches!(raw.periodic, dispersion::d4::PeriodicBoundary::None) {
         return Ok(raw.clone());
     }
     let Some(lat) = raw.lattice.as_ref() else {

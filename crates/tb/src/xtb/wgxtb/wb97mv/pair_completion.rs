@@ -110,7 +110,7 @@ impl PairCompletedWgxtb {
         options: &ScfOptions,
         retained_screening: bool,
     ) -> Result<PairCompletionEnergy> {
-        if structure.periodic != dftd4::PeriodicBoundary::None {
+        if structure.periodic != dispersion::d4::PeriodicBoundary::None {
             return Err(Error::UnsupportedProperty(
                 "pair completion requires a molecular Coulomb Hamiltonian; periodic RI is unqualified".into(),
             ));

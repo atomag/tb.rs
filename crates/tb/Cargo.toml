@@ -38,8 +38,7 @@ mctc.workspace = true
 algebra.workspace = true
 spg = { path = "../spg.rs" }
 integral.workspace = true
-dftd3.workspace = true
-dftd4.workspace = true
+dispersion.workspace = true
 ndarray.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

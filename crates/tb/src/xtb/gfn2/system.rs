@@ -15,7 +15,7 @@ use crate::repulsion::r#type::RepulsionType;
 use crate::solvation::SolvationInput;
 use crate::xtb::common::{PreparedXtbSystem, XtbCommon, XtbFamily};
 use crate::xtb::h0::CoreHamiltonian;
-use dftd3::{D3Dispersion, D3Parameters};
+use dispersion::d3::{D3Dispersion, D3Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
 

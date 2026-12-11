@@ -93,7 +93,7 @@ impl GeometryMatchedWgxtb {
         orbital_tolerance: f64,
         max_iterations: usize,
     ) -> Result<Self> {
-        if structure.periodic != dftd4::PeriodicBoundary::None {
+        if structure.periodic != dispersion::d4::PeriodicBoundary::None {
             return Err(Error::UnsupportedProperty(
                 "geometry-matched wgxtb requires an isolated molecule".into(),
             ));

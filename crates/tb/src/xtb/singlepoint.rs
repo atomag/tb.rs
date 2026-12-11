@@ -6933,7 +6933,7 @@ mod tests {
         let calculator = crate::xtb::gxtb::GxtbSystem::with_d3(
             &structure,
             crate::xtb::gxtb::ResponseLevel::Gradient,
-            dftd3::D3Parameters::PBE_BJ,
+            dispersion::d3::D3Parameters::PBE_BJ,
         )
         .unwrap();
         let runtime = build_singlepoint_runtime(

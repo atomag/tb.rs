@@ -5,39 +5,18 @@ edition.workspace = true
 authors.workspace = true
 license = "LGPL-3.0-or-later"
 repository.workspace = true
-description = "DFT-D4 dispersion correction library"
-readme = "README.md"
-keywords = ["chemistry", "dispersion", "dft", "d4"]
-categories = ["science"]
+description = "Compatibility re-export shim for dispersion::d4"
 
 [lib]
-# Doc examples are documentation; behaviour is covered by unit and integration tests.
 doctest = false
 
 [lints]
 workspace = true
 
 [dependencies]
-dftd3.workspace = true
-mctc.workspace = true
-ndarray.workspace = true
-nalgebra.workspace = true
-libm.workspace = true
-bytemuck = { workspace = true, optional = true }
-wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "metal", "vulkan", "dx12", "gles", "webgpu"] }
+dispersion.workspace = true
 
 [features]
 default = []
-webgpu = ["dep:bytemuck", "dep:wgpu"]
-
-[dev-dependencies]
-pollster.workspace = true
-dftd3 = { workspace = true, features = ["webgpu"] }
-
-[[example]]
-name = "d3_d4_gpu_cost"
-required-features = ["webgpu"]
-
-[[example]]
-name = "d4_expanded_cost"
-required-features = ["webgpu"]
+webgpu = ["dispersion/webgpu"]
+precompiled-shaders = ["dispersion/precompiled-shaders"]

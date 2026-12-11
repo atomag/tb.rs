@@ -52,7 +52,7 @@ fn main() {
         .map(|entry| entry.expect("WGSL directory entry").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "wgsl"))
         .collect();
-    let d4 = package.join("../dftd4/src/shaders");
+    let d4 = package.join("../dispersion/src/d4/shaders");
     watch(&d4);
     for name in ["gxtb_response_d4_factors.wgsl", "gxtb_response_d4_geometry.wgsl", "gxtb_resident_d4_main.wgsl"] {
         paths.push(d4.join(name));

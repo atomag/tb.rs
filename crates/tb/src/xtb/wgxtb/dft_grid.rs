@@ -715,7 +715,7 @@ impl MolecularGrid {
         if positions.iter().flatten().any(|v| !v.is_finite()) {
             return Err(invalid("non-finite atomic coordinates"));
         }
-        let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+        let lat_inv = if !matches!(structure.periodic, dispersion::d4::PeriodicBoundary::None) {
             structure
                 .lattice
                 .as_ref()
@@ -932,7 +932,7 @@ impl MolecularGrid {
             .iter()
             .map(|p| [p.x, p.y, p.z])
             .collect();
-        let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+        let lat_inv = if !matches!(structure.periodic, dispersion::d4::PeriodicBoundary::None) {
             structure
                 .lattice
                 .as_ref()

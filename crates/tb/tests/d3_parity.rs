@@ -3,7 +3,7 @@
 //! `RationalDampingParam`; package version and parameters are embedded), and
 //! periodic energy, gradient, and virial against simple-dftd3 v1.2.1.
 
-use dftd3::{D3Cutoff, D3Dispersion, D3Parameters};
+use dispersion::d3::{D3Cutoff, D3Dispersion, D3Parameters};
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
 use serde_json::Value;

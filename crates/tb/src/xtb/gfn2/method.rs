@@ -12,7 +12,7 @@ use super::calculation::Gfn2Calculation;
 use super::system::Gfn2System;
 use crate::error::Result;
 use crate::solvation::SolvationInput;
-use dftd3::D3Parameters;
+use dispersion::d3::D3Parameters;
 
 /// Dispersion contribution selected before preparing GFN2-xTB.
 #[derive(Debug, Clone)]

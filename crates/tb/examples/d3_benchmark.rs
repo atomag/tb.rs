@@ -2,7 +2,7 @@ use std::env;
 use std::hint::black_box;
 use std::time::Instant;
 
-use dftd3::{D3Dispersion, D3Parameters};
+use dispersion::d3::{D3Dispersion, D3Parameters};
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 

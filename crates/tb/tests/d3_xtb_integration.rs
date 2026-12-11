@@ -1,4 +1,4 @@
-use dftd3::{D3Dispersion, D3Parameters};
+use dispersion::d3::{D3Dispersion, D3Parameters};
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use tb::container::ContainerCache;
