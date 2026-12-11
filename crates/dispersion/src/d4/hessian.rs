@@ -828,7 +828,7 @@ pub struct D4AnalyticalHessian {
     pub(crate) cn_eeq_raw: Vec<f64>,
     pub(crate) species: Vec<usize>,
     pub(crate) ref_count: Vec<usize>,
-    pub(crate) ref_c6: Vec<Vec<Vec<Vec<f64>>>>,
+    pub(crate) ref_c6: Vec<f64>,
     pub(crate) gw_jets: Vec<Vec<WeightJets>>,
     pub(crate) damping_alp: f64,
     pub(crate) cutoff_disp3: f64,
@@ -1057,9 +1057,9 @@ impl D4AnalyticalHessian {
             let cn_j = Jet1::var(cn_d4[i]);
             let mut e_min = f64::INFINITY;
             for iref in 0..nref {
-                let cn_ref = model.cn[iref][izp];
+                let cn_ref = model.ref_cn(izp, iref);
                 let d0 = cn_d4[i] - cn_ref;
-                for igw in 1..=model.ngw[izp][iref] {
+                for igw in 1..=model.ref_ngw(izp, iref) {
                     let wf = (igw as f64) * model.wf;
                     e_min = e_min.min(wf * d0 * d0);
                 }
@@ -1070,8 +1070,8 @@ impl D4AnalyticalHessian {
             let shift_j = Jet1::constant(e_min);
             let mut norm = Jet1::constant(0.0);
             for iref in 0..nref {
-                let cn_ref = model.cn[iref][izp];
-                for igw in 1..=model.ngw[izp][iref] {
+                let cn_ref = model.ref_cn(izp, iref);
+                for igw in 1..=model.ref_ngw(izp, iref) {
                     let wf = (igw as f64) * model.wf;
                     let diff = cn_j - Jet1::constant(cn_ref);
                     norm = norm + (diff * diff * (-wf) + shift_j).exp();
@@ -1084,7 +1084,7 @@ impl D4AnalyticalHessian {
                 Jet1::constant(0.0)
             };
             let maxcn = (0..nref)
-                .map(|jref| model.cn[jref][izp])
+                .map(|jref| model.ref_cn(izp, jref))
                 .fold(0.0_f64, f64::max);
 
             let zi = model.zeff[izp];
@@ -1093,10 +1093,10 @@ impl D4AnalyticalHessian {
             let q0_j = Jet1::var(zi);
 
             for iref in 0..nref {
-                let cn_ref = model.cn[iref][izp];
+                let cn_ref = model.ref_cn(izp, iref);
                 let gwk = if inv_norm_finite {
                     let mut expw = Jet1::constant(0.0);
-                    for igw in 1..=model.ngw[izp][iref] {
+                    for igw in 1..=model.ref_ngw(izp, iref) {
                         let wf = (igw as f64) * model.wf;
                         let diff = cn_j - Jet1::constant(cn_ref);
                         expw = expw + (diff * diff * (-wf) + shift_j).exp();
@@ -1119,7 +1119,7 @@ impl D4AnalyticalHessian {
                     })
                 };
 
-                let q_ref = model.q[iref][izp] + zi;
+                let q_ref = model.ref_q(izp, iref) + zi;
                 let z_j = zeta_jet1(model.ga, gi, q_ref, q_j);
                 let z0_val = zeta_jet1(model.ga, gi, q_ref, q0_j).v;
 
@@ -1153,12 +1153,12 @@ impl D4AnalyticalHessian {
             for j in 0..nat {
                 let jzp = species[j];
                 let nj = model.ref_count[jzp];
-                let block = &model.c6[izp][jzp];
+                let block = model.c6_block(izp, jzp);
                 let gw_j = &gw[j];
                 let gw0_j = &gw_neutral[j];
                 let dst_base = sp_base + j * mref;
                 for iref in 0..ni {
-                    let row = &block[iref];
+                    let row = &block[iref * mref..iref * mref + nj];
                     let mut s = WeightDerivs::default();
                     let mut s0 = [0.0_f64; 3];
                     for jref in 0..nj {

@@ -1,11 +1,12 @@
-//! Exact image neighbors for the ATM energy and derivative owners.
+//! Legacy exact image-neighbor helper retained for test-oracle compatibility.
 //!
-//! Rows retain atom order and images retain lattice order. This preserves the
-//! existing triple reduction order, including repeated atoms in periodic cells.
+//! Production ATM evaluation now uses the precomputed SoA tables in [`super::atm`].
+//! `DENSE_REFERENCE` is kept under `#[cfg(test)]` for existing unit tests.
 
 use mctc::{env::Real, io::Structure};
 use ndarray::Array2;
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Image {
     pub translation: usize,
@@ -13,6 +14,7 @@ pub(super) struct Image {
     pub squared: Real,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Row {
     pub atom: usize,
@@ -20,6 +22,7 @@ pub(super) struct Row {
     pub end: usize,
 }
 
+#[allow(dead_code)]
 #[derive(Default)]
 pub(super) struct AtmNeighbors {
     pub rows: Vec<Row>,
@@ -28,15 +31,19 @@ pub(super) struct AtmNeighbors {
 
 #[cfg(test)]
 thread_local! {
-    // Dense enumeration is a test oracle for the pruning transformation.
+    // Dense enumeration toggle retained for legacy test compatibility.
     pub(super) static DENSE_REFERENCE: std::cell::Cell<bool> = const {
         std::cell::Cell::new(false)
     };
 }
 
+#[allow(dead_code)]
 impl AtmNeighbors {
     pub fn with_capacity(atoms: usize) -> Self {
-        Self { rows: Vec::with_capacity(atoms), images: Vec::with_capacity(atoms) }
+        Self {
+            rows: Vec::with_capacity(atoms),
+            images: Vec::with_capacity(atoms),
+        }
     }
 
     pub fn update(
@@ -62,13 +69,22 @@ impl AtmNeighbors {
                     position.y + trans[[1, translation]] - origin.y,
                     position.z + trans[[2, translation]] - origin.z,
                 ];
-                let squared = super::dot3(vector, vector);
+                let squared =
+                    vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2];
                 if dense || !(squared > cutoff2 || squared < Real::EPSILON) {
-                    self.images.push(Image { translation, vector, squared });
+                    self.images.push(Image {
+                        translation,
+                        vector,
+                        squared,
+                    });
                 }
             }
             if self.images.len() != start {
-                self.rows.push(Row { atom, start, end: self.images.len() });
+                self.rows.push(Row {
+                    atom,
+                    start,
+                    end: self.images.len(),
+                });
             }
         }
     }

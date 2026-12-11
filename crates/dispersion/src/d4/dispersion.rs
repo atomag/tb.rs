@@ -166,7 +166,10 @@ pub fn compute_dispersion_energy_with_charges(
     if engine.update_for_request(structure, &mut cache, false).is_err() {
         return DispersionEnergy::zero();
     }
-    let three_body = engine.non_scf_energy(structure, &mut cache).unwrap_or(0.0);
+    let three_body = engine
+        .non_scf_energy_atomwise_prepared(structure, &mut cache)
+        .map(|(energy, _)| energy)
+        .unwrap_or(0.0);
     let two_body = engine.scf_energy(structure, &mut cache, charges).unwrap_or(0.0);
     DispersionEnergy {
         total: two_body + three_body,

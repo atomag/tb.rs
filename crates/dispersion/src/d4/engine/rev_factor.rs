@@ -37,29 +37,72 @@ fn reference_weights<const SECOND: bool>(
     let mut curvature = if SECOND { vec![0.0; count] } else { Vec::new() };
     let mut parameters = Vec::with_capacity(n);
     let mut sums = vec![[0.0; 3]; m];
+
+    // Precompute 1 / denominator once per active (species, ref), avoiding
+    // redundant tanh() and division across all atoms and partners.
+    let mut species_used = vec![false; u];
+    for &z in species {
+        species_used[z] = true;
+    }
+    let mut inv_denoms = vec![0.0; u * m];
+    for z in 0..u {
+        if !species_used[z] {
+            continue;
+        }
+        let [a, b, c, d] = model.tanh_params[z];
+        for r in 0..model.ref_count[z] {
+            let denominator = a + b * (c * model.ref_q(z, r) + d).tanh();
+            if !denominator.is_finite() || denominator == 0.0 {
+                return Err(Error::Numerical(
+                    "singular D4S-rev reference charge scale".into(),
+                ));
+            }
+            inv_denoms[z * m + r] = 1.0 / denominator;
+        }
+    }
+
     for (i, &z) in species.iter().enumerate() {
         let nr = model.ref_count[z];
         let [a, b, c, d] = model.tanh_params[z];
         parameters.push([a, b, c, d]);
-        let max_cn = (0..nr).map(|r| model.cn[r][z]).fold(0.0, Real::max);
+        let max_cn = (0..nr).map(|r| model.ref_cn(z, r)).fold(0.0, Real::max);
+        let inv_denom_row = &inv_denoms[z * m..z * m + nr];
         for partner in 0..u {
+            let wf0 = model.ref_wf(z, partner);
+            let two_wf0 = 2.0 * wf0;
             let (mut norm, mut dnorm, mut ddnorm) = (0.0, 0.0, 0.0);
             for (r, sum) in sums[..nr].iter_mut().enumerate() {
-                *sum = [0.0; 3];
-                for k in 1..=model.ngw[z][r] {
-                    let wf = k as Real * model.wf[z][partner];
-                    let w = weight_cn(wf, cn[i], model.cn[r][z]);
-                    let slope = 2.0 * wf * (model.cn[r][z] - cn[i]);
-                    norm += w;
-                    dnorm += slope * w;
-                    sum[0] += w;
-                    sum[1] += slope * w;
+                let cn_ref = model.ref_cn(z, r);
+                let ngw = model.ref_ngw(z, r);
+                if ngw == 0 {
+                    *sum = [0.0; 3];
+                    continue;
+                }
+                let diff = cn_ref - cn[i];
+                let q_step = (-wf0 * diff * diff).exp();
+                let slope0 = two_wf0 * diff;
+                let mut w = q_step;
+                let mut sum0 = 0.0;
+                let mut sum1 = 0.0;
+                let mut sum2 = 0.0;
+                for k in 1..=ngw {
+                    let kf = k as Real;
+                    let slope = kf * slope0;
+                    sum0 += w;
+                    sum1 += slope * w;
                     if SECOND {
-                        let second = (slope * slope - 2.0 * wf) * w;
-                        ddnorm += second;
-                        sum[2] += second;
+                        sum2 += (slope * slope - kf * two_wf0) * w;
+                    }
+                    if k < ngw {
+                        w *= q_step;
                     }
                 }
+                norm += sum0;
+                dnorm += sum1;
+                if SECOND {
+                    ddnorm += sum2;
+                }
+                *sum = [sum0, sum1, sum2];
             }
             norm = 1.0 / norm;
             for (r, &[expw, expd, expdd]) in sums[..nr].iter().enumerate() {
@@ -71,7 +114,7 @@ fn reference_weights<const SECOND: bool>(
                 };
                 // Retain the released high-CN limit when Gaussian weights underflow.
                 if !w.is_finite() {
-                    w = if (max_cn - model.cn[r][z]).abs() < 1e-12 {
+                    w = if (max_cn - model.ref_cn(z, r)).abs() < 1e-12 {
                         1.0
                     } else {
                         0.0
@@ -80,18 +123,13 @@ fn reference_weights<const SECOND: bool>(
                 if !dw.is_finite() {
                     dw = 0.0;
                 }
-                let denominator = a + b * (c * model.q[r][z] + d).tanh();
-                if !denominator.is_finite() || denominator == 0.0 {
-                    return Err(Error::Numerical(
-                        "singular D4S-rev reference charge scale".into(),
-                    ));
-                }
+                let inv_denom = inv_denom_row[r];
                 let offset = (i * u + partner) * m + r;
-                weights[offset] = w / denominator;
-                derivatives[offset] = dw / denominator;
+                weights[offset] = w * inv_denom;
+                derivatives[offset] = dw * inv_denom;
                 if SECOND && nr > 1 && norm.is_finite() {
                     curvature[offset] =
-                        norm * (expdd - w * ddnorm - 2.0 * dw * dnorm) / denominator;
+                        norm * (expdd - w * ddnorm - 2.0 * dw * dnorm) * inv_denom;
                 }
             }
         }
@@ -116,24 +154,33 @@ impl ReferenceWeights {
         let u = model.unique_vec.len();
         let left = (i * u + zj) * m;
         let right = (j * u + zi) * m;
+        let c6_blk = model.c6_block(zi, zj);
+        let nr_i = model.ref_count[zi];
+        let nr_j = model.ref_count[zj];
         let mut pair = [0.0; 6];
-        for r in 0..model.ref_count[zi] {
+        for r in 0..nr_i {
             let a = left + r;
-            for t in 0..model.ref_count[zj] {
+            let row = &c6_blk[r * m..r * m + nr_j];
+            let wi = self.weights[a];
+            let di = self.derivatives[a];
+            let mut sw = 0.0;
+            let mut sd = 0.0;
+            let mut sc = 0.0;
+            for (t, &c) in row.iter().enumerate() {
                 let b = right + t;
-                let c = model.reference_c6(zi, zj, r, t);
-                let wi = self.weights[a];
-                let wj = self.weights[b];
-                let di = self.derivatives[a];
-                let dj = self.derivatives[b];
-                pair[0] += wi * wj * c;
-                pair[1] += di * wj * c;
-                pair[2] += wi * dj * c;
+                sw += c * self.weights[b];
+                sd += c * self.derivatives[b];
                 if SECOND {
-                    pair[3] += self.curvature[a] * wj * c;
-                    pair[4] += di * dj * c;
-                    pair[5] += wi * self.curvature[b] * c;
+                    sc += c * self.curvature[b];
                 }
+            }
+            pair[0] += wi * sw;
+            pair[1] += di * sw;
+            pair[2] += wi * sd;
+            if SECOND {
+                pair[3] += self.curvature[a] * sw;
+                pair[4] += di * sd;
+                pair[5] += wi * sc;
             }
         }
         pair
@@ -166,10 +213,60 @@ pub(super) fn charge_scale_derivatives<const SECOND: bool>(
     let sech = 1.0 / arg.cosh();
     let first = b * c * sech * sech;
     let second = if SECOND { -2.0 * c * tanh * first } else { 0.0 };
-    [crate::d4::model::rev::charge_numerator([a, b, c, d], charge), first, second]
+    [a + b * tanh, first, second]
 }
 
 impl RevD4Factors {
+    pub(super) fn build_from_pair_cache(
+        model: &RevD4Model,
+        species: &[usize],
+        cn: &[Real],
+        pairs: &pair::PairCache,
+    ) -> Result<Self> {
+        let n = species.len();
+        if cn.len() != n || cn.iter().any(|x| !x.is_finite()) || pairs.nat != n {
+            return Err(Error::InvalidInput(
+                "invalid D4S-rev factorization geometry/CN shape".into(),
+            ));
+        }
+        let weights = reference_weights::<false>(model, species, cn)?;
+        let mut c6 = Array2::zeros((n, n));
+        let mut dc6dcn = Array2::zeros((n, n));
+        let mut kernel = Array2::zeros((n, n));
+        for i in 0..n {
+            let zi = species[i];
+            for j in 0..=i {
+                let zj = species[j];
+                let [value, deriv_i, deriv_j, ..] = weights.pair::<false>(model, (i, zi), (j, zj));
+                c6[[i, j]] = value;
+                c6[[j, i]] = value;
+                dc6dcn[[i, j]] = deriv_i;
+                dc6dcn[[j, i]] = deriv_j;
+            }
+            let (js, es) = pairs.half_row(i);
+            for (&j_u32, &e) in js.iter().zip(es.iter()) {
+                let j = j_u32 as usize;
+                let k = -e * c6[[i, j]];
+                kernel[[i, j]] = k;
+                kernel[[j, i]] = k;
+            }
+        }
+        if kernel
+            .iter()
+            .chain(c6.iter())
+            .chain(dc6dcn.iter())
+            .any(|x| !x.is_finite())
+        {
+            return Err(Error::Numerical("nonfinite D4S-rev pair factor".into()));
+        }
+        Ok(Self {
+            kernel,
+            c6,
+            dc6dcn,
+            parameters: weights.parameters,
+        })
+    }
+
     pub(super) fn build(
         owner: &D4Dispersion,
         structure: &Structure,
@@ -256,22 +353,22 @@ impl RevD4Factors {
     pub(super) fn potential_response(&self, q: &[Real], dq: &[Real]) -> Array1<Real> {
         assert_eq!(q.len(), self.parameters.len());
         assert_eq!(dq.len(), q.len());
-        let (values, first) = self.charge_values(q);
-        let n = values.len();
-        let mut second = vec![0.0; n];
-        for (i, (&qi, &[_, b, c, d])) in q.iter().zip(&self.parameters).enumerate() {
-            let arg = c * qi + d;
-            let sech = 1.0 / arg.cosh();
-            second[i] = -2.0 * b * c * c * sech * sech * arg.tanh();
+        let n = q.len();
+        let mut values = Vec::with_capacity(n);
+        let mut first = Vec::with_capacity(n);
+        let mut second = Vec::with_capacity(n);
+        let mut dn = Vec::with_capacity(n);
+        for ((&qi, &dqi), &params) in q.iter().zip(dq).zip(&self.parameters) {
+            let [v, d1, d2] = charge_scale_derivatives::<true>(params, qi);
+            values.push(v);
+            first.push(d1);
+            second.push(d2);
+            dn.push(d1 * dqi);
         }
         let mut response = Array1::zeros(n);
         for (i, row) in self.kernel.outer_iter().enumerate() {
             let kn: Real = row.iter().zip(&values).map(|(k, v)| k * v).sum();
-            let k_dn: Real = row
-                .iter()
-                .zip(first.iter().zip(dq))
-                .map(|(k, (d1, dqj))| k * d1 * dqj)
-                .sum();
+            let k_dn: Real = row.iter().zip(&dn).map(|(k, d)| k * d).sum();
             response[i] = second[i] * dq[i] * kn + first[i] * k_dn;
         }
         response

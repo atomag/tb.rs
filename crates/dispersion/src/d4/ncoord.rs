@@ -20,6 +20,7 @@
 //! with electronegativity weighting and derivatives.
 
 use mctc::data::{covalent_radius_full, electronegativity};
+use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, Array3};
 use std::f64::consts::PI;
@@ -109,6 +110,427 @@ pub fn get_coordination_number_erf(
             );
         }
         _ => ncoord_erf(nat, at, xyz, trans, cutoff, rcov, None, cn),
+    }
+}
+
+/// Compute error-function coordination numbers using precomputed species-pair
+/// tables and contiguous slice positions (zero `Array2` indexing and zero
+/// per-atom-pair `exp()` calls for electronegativity scaling).
+pub fn compute_cn_fast(
+    positions: &[[Real; 3]],
+    species: &[usize],
+    trans: &[[Real; 3]],
+    cutoff: Real,
+    rcov: &[Real],
+    en: Option<&[Real]>,
+    cn: &mut [Real],
+) {
+    let nat = positions.len();
+    assert_eq!(species.len(), nat, "CN species slice length mismatch");
+    assert_eq!(cn.len(), nat, "CN output slice length mismatch");
+    cn.fill(0.0);
+    if nat == 0 || trans.is_empty() {
+        return;
+    }
+
+    let nsp = rcov.len();
+    if let Some(en) = en {
+        assert!(
+            en.len() >= nsp,
+            "CN electronegativity table shorter than covalent-radius table"
+        );
+    }
+
+    let mut kcn_inv_rc_table = vec![0.0; nsp * nsp];
+    let mut half_den_table = vec![0.5; nsp * nsp];
+    for i in 0..nsp {
+        let ri = rcov[i];
+        for j in 0..=i {
+            let rc = ri + rcov[j];
+            let kcn_inv_rc = if rc > 0.0 { KCN / rc } else { 0.0 };
+            let half_den = en.map_or(0.5, |en| {
+                let en_diff = (en[i] - en[j]).abs();
+                0.5 * K4 * (-((en_diff + K5).powi(2)) / K6).exp()
+            });
+            kcn_inv_rc_table[i * nsp + j] = kcn_inv_rc;
+            kcn_inv_rc_table[j * nsp + i] = kcn_inv_rc;
+            half_den_table[i * nsp + j] = half_den;
+            half_den_table[j * nsp + i] = half_den;
+        }
+    }
+
+    let cutoff2 = cutoff * cutoff;
+    let is_molecular =
+        trans.len() == 1 && trans[0][0] == 0.0 && trans[0][1] == 0.0 && trans[0][2] == 0.0;
+
+    if is_molecular {
+        for iat in 0..nat {
+            let [xi, yi, zi] = positions[iat];
+            let row = species[iat] * nsp;
+            let mut cn_i = 0.0;
+            for jat in 0..iat {
+                let [xj, yj, zj] = positions[jat];
+                let dx = xi - xj;
+                let dy = yi - yj;
+                let dz = zi - zj;
+                let r2 = dx * dx + dy * dy + dz * dz;
+                if r2 > cutoff2 || r2 < 1.0e-12 {
+                    continue;
+                }
+                let pair = row + species[jat];
+                let r1 = r2.sqrt();
+                let countf =
+                    half_den_table[pair] * (1.0 + libm::erf(KCN - r1 * kcn_inv_rc_table[pair]));
+                cn_i += countf;
+                cn[jat] += countf;
+            }
+            cn[iat] += cn_i;
+        }
+    } else {
+        for iat in 0..nat {
+            let [xi, yi, zi] = positions[iat];
+            let row = species[iat] * nsp;
+            let mut cn_i = 0.0;
+            for jat in 0..=iat {
+                let [xj, yj, zj] = positions[jat];
+                let pair = row + species[jat];
+                let kcn_inv_rc = kcn_inv_rc_table[pair];
+                let half_den = half_den_table[pair];
+                let mut cn_j_add = 0.0;
+                for &[tx, ty, tz] in trans {
+                    let dx = xi - (xj + tx);
+                    let dy = yi - (yj + ty);
+                    let dz = zi - (zj + tz);
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 > cutoff2 || r2 < 1.0e-12 {
+                        continue;
+                    }
+                    let r1 = r2.sqrt();
+                    let countf = half_den * (1.0 + libm::erf(KCN - r1 * kcn_inv_rc));
+                    cn_i += countf;
+                    cn_j_add += countf;
+                }
+                if iat != jat {
+                    cn[jat] += cn_j_add;
+                }
+            }
+            cn[iat] += cn_i;
+        }
+    }
+}
+
+/// On-the-fly coordination-number chain rule accumulating `dE/dR` into `gradient`
+/// and optionally virial `dE/dε` into `sigma`, without allocating `(3, N, N)`
+/// `dcndr` or `(3, 3, N)` `dcndl` tensors.
+///
+/// Exact signs match `ncoord_derf` followed by `accumulate_d4_cn_chain_rule`
+/// for both cross-pairs (`i != j`) and periodic self-images (`i == j, t != 0`).
+#[allow(clippy::too_many_arguments)]
+pub fn accumulate_cn_gradient_sigma(
+    positions: &[[Real; 3]],
+    species: &[usize],
+    trans: &[[Real; 3]],
+    cutoff: Real,
+    rcov: &[Real],
+    en: Option<&[Real]>,
+    dedcn: &[Real],
+    gradient: &mut Array2<Real>,
+    sigma: Option<&mut Array2<Real>>,
+) {
+    let nat = positions.len();
+    assert_eq!(species.len(), nat, "CN gradient species length mismatch");
+    assert_eq!(dedcn.len(), nat, "CN gradient dedcn length mismatch");
+    assert_eq!(
+        gradient.dim(),
+        (nat, 3),
+        "CN gradient output has the wrong shape"
+    );
+    if let Some(ref s) = sigma {
+        assert_eq!(s.dim(), (3, 3), "CN sigma output has the wrong shape");
+    }
+    if nat == 0 || trans.is_empty() {
+        return;
+    }
+
+    let nsp = rcov.len();
+    if let Some(en) = en {
+        assert!(
+            en.len() >= nsp,
+            "CN electronegativity table shorter than covalent-radius table"
+        );
+    }
+
+    let neg_inv_sqrtpi = -1.0 / PI.sqrt();
+    let mut kcn_inv_rc_table = vec![0.0; nsp * nsp];
+    let mut coeff_table = vec![0.0; nsp * nsp];
+    for i in 0..nsp {
+        let ri = rcov[i];
+        for j in 0..=i {
+            let rc = ri + rcov[j];
+            let kcn_inv_rc = if rc > 0.0 { KCN / rc } else { 0.0 };
+            let den = en.map_or(1.0, |en| {
+                let en_diff = (en[i] - en[j]).abs();
+                K4 * (-((en_diff + K5).powi(2)) / K6).exp()
+            });
+            let coeff = den * neg_inv_sqrtpi * kcn_inv_rc;
+            kcn_inv_rc_table[i * nsp + j] = kcn_inv_rc;
+            kcn_inv_rc_table[j * nsp + i] = kcn_inv_rc;
+            coeff_table[i * nsp + j] = coeff;
+            coeff_table[j * nsp + i] = coeff;
+        }
+    }
+
+    let cutoff2 = cutoff * cutoff;
+    let is_molecular =
+        trans.len() == 1 && trans[0][0] == 0.0 && trans[0][1] == 0.0 && trans[0][2] == 0.0;
+
+    let mut s00 = 0.0;
+    let mut s01 = 0.0;
+    let mut s02 = 0.0;
+    let mut s11 = 0.0;
+    let mut s12 = 0.0;
+    let mut s22 = 0.0;
+
+    match (is_molecular, sigma) {
+        (true, None) => {
+            for iat in 0..nat {
+                let [xi, yi, zi] = positions[iat];
+                let dedcn_i = dedcn[iat];
+                let row = species[iat] * nsp;
+                let mut gix = 0.0;
+                let mut giy = 0.0;
+                let mut giz = 0.0;
+                for jat in 0..iat {
+                    let dedcn_sum = dedcn_i + dedcn[jat];
+                    if dedcn_sum == 0.0 {
+                        continue;
+                    }
+                    let [xj, yj, zj] = positions[jat];
+                    let dx = xi - xj;
+                    let dy = yi - yj;
+                    let dz = zi - zj;
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 > cutoff2 || r2 < 1.0e-12 {
+                        continue;
+                    }
+                    let pair = row + species[jat];
+                    let r1 = r2.sqrt();
+                    let arg = r1 * kcn_inv_rc_table[pair] - KCN;
+                    let fac = dedcn_sum * coeff_table[pair] * (-arg * arg).exp() / r1;
+                    let gx = fac * dx;
+                    let gy = fac * dy;
+                    let gz = fac * dz;
+                    gix += gx;
+                    giy += gy;
+                    giz += gz;
+                    gradient[[jat, 0]] -= gx;
+                    gradient[[jat, 1]] -= gy;
+                    gradient[[jat, 2]] -= gz;
+                }
+                gradient[[iat, 0]] += gix;
+                gradient[[iat, 1]] += giy;
+                gradient[[iat, 2]] += giz;
+            }
+        }
+        (true, Some(sigma)) => {
+            for iat in 0..nat {
+                let [xi, yi, zi] = positions[iat];
+                let dedcn_i = dedcn[iat];
+                let row = species[iat] * nsp;
+                let mut gix = 0.0;
+                let mut giy = 0.0;
+                let mut giz = 0.0;
+                for jat in 0..iat {
+                    let dedcn_sum = dedcn_i + dedcn[jat];
+                    if dedcn_sum == 0.0 {
+                        continue;
+                    }
+                    let [xj, yj, zj] = positions[jat];
+                    let dx = xi - xj;
+                    let dy = yi - yj;
+                    let dz = zi - zj;
+                    let r2 = dx * dx + dy * dy + dz * dz;
+                    if r2 > cutoff2 || r2 < 1.0e-12 {
+                        continue;
+                    }
+                    let pair = row + species[jat];
+                    let r1 = r2.sqrt();
+                    let arg = r1 * kcn_inv_rc_table[pair] - KCN;
+                    let fac = dedcn_sum * coeff_table[pair] * (-arg * arg).exp() / r1;
+                    let gx = fac * dx;
+                    let gy = fac * dy;
+                    let gz = fac * dz;
+                    gix += gx;
+                    giy += gy;
+                    giz += gz;
+                    gradient[[jat, 0]] -= gx;
+                    gradient[[jat, 1]] -= gy;
+                    gradient[[jat, 2]] -= gz;
+                    s00 += gx * dx;
+                    s01 += gx * dy;
+                    s02 += gx * dz;
+                    s11 += gy * dy;
+                    s12 += gy * dz;
+                    s22 += gz * dz;
+                }
+                gradient[[iat, 0]] += gix;
+                gradient[[iat, 1]] += giy;
+                gradient[[iat, 2]] += giz;
+            }
+            sigma[[0, 0]] += s00;
+            sigma[[0, 1]] += s01;
+            sigma[[0, 2]] += s02;
+            sigma[[1, 0]] += s01;
+            sigma[[1, 1]] += s11;
+            sigma[[1, 2]] += s12;
+            sigma[[2, 0]] += s02;
+            sigma[[2, 1]] += s12;
+            sigma[[2, 2]] += s22;
+        }
+        (false, None) => {
+            // Self-images (iat == jat) contribute zero to Cartesian gradients.
+            for iat in 0..nat {
+                let [xi, yi, zi] = positions[iat];
+                let dedcn_i = dedcn[iat];
+                let row = species[iat] * nsp;
+                let mut gix = 0.0;
+                let mut giy = 0.0;
+                let mut giz = 0.0;
+                for jat in 0..iat {
+                    let dedcn_sum = dedcn_i + dedcn[jat];
+                    if dedcn_sum == 0.0 {
+                        continue;
+                    }
+                    let [xj, yj, zj] = positions[jat];
+                    let pair = row + species[jat];
+                    let kcn_inv_rc = kcn_inv_rc_table[pair];
+                    let scaled_coeff = dedcn_sum * coeff_table[pair];
+                    let mut gjx = 0.0;
+                    let mut gjy = 0.0;
+                    let mut gjz = 0.0;
+                    for &[tx, ty, tz] in trans {
+                        let dx = xi - (xj + tx);
+                        let dy = yi - (yj + ty);
+                        let dz = zi - (zj + tz);
+                        let r2 = dx * dx + dy * dy + dz * dz;
+                        if r2 > cutoff2 || r2 < 1.0e-12 {
+                            continue;
+                        }
+                        let r1 = r2.sqrt();
+                        let arg = r1 * kcn_inv_rc - KCN;
+                        let fac = scaled_coeff * (-arg * arg).exp() / r1;
+                        let gx = fac * dx;
+                        let gy = fac * dy;
+                        let gz = fac * dz;
+                        gix += gx;
+                        giy += gy;
+                        giz += gz;
+                        gjx += gx;
+                        gjy += gy;
+                        gjz += gz;
+                    }
+                    gradient[[jat, 0]] -= gjx;
+                    gradient[[jat, 1]] -= gjy;
+                    gradient[[jat, 2]] -= gjz;
+                }
+                gradient[[iat, 0]] += gix;
+                gradient[[iat, 1]] += giy;
+                gradient[[iat, 2]] += giz;
+            }
+        }
+        (false, Some(sigma)) => {
+            for iat in 0..nat {
+                let [xi, yi, zi] = positions[iat];
+                let dedcn_i = dedcn[iat];
+                let row = species[iat] * nsp;
+                let mut gix = 0.0;
+                let mut giy = 0.0;
+                let mut giz = 0.0;
+                for jat in 0..=iat {
+                    let dedcn_sum = if iat == jat {
+                        dedcn_i
+                    } else {
+                        dedcn_i + dedcn[jat]
+                    };
+                    if dedcn_sum == 0.0 {
+                        continue;
+                    }
+                    let [xj, yj, zj] = positions[jat];
+                    let pair = row + species[jat];
+                    let kcn_inv_rc = kcn_inv_rc_table[pair];
+                    let scaled_coeff = dedcn_sum * coeff_table[pair];
+                    if iat != jat {
+                        let mut gjx = 0.0;
+                        let mut gjy = 0.0;
+                        let mut gjz = 0.0;
+                        for &[tx, ty, tz] in trans {
+                            let dx = xi - (xj + tx);
+                            let dy = yi - (yj + ty);
+                            let dz = zi - (zj + tz);
+                            let r2 = dx * dx + dy * dy + dz * dz;
+                            if r2 > cutoff2 || r2 < 1.0e-12 {
+                                continue;
+                            }
+                            let r1 = r2.sqrt();
+                            let arg = r1 * kcn_inv_rc - KCN;
+                            let fac = scaled_coeff * (-arg * arg).exp() / r1;
+                            let gx = fac * dx;
+                            let gy = fac * dy;
+                            let gz = fac * dz;
+                            gix += gx;
+                            giy += gy;
+                            giz += gz;
+                            gjx += gx;
+                            gjy += gy;
+                            gjz += gz;
+                            s00 += gx * dx;
+                            s01 += gx * dy;
+                            s02 += gx * dz;
+                            s11 += gy * dy;
+                            s12 += gy * dz;
+                            s22 += gz * dz;
+                        }
+                        gradient[[jat, 0]] -= gjx;
+                        gradient[[jat, 1]] -= gjy;
+                        gradient[[jat, 2]] -= gjz;
+                    } else {
+                        for &[tx, ty, tz] in trans {
+                            let dx = -tx;
+                            let dy = -ty;
+                            let dz = -tz;
+                            let r2 = dx * dx + dy * dy + dz * dz;
+                            if r2 > cutoff2 || r2 < 1.0e-12 {
+                                continue;
+                            }
+                            let r1 = r2.sqrt();
+                            let arg = r1 * kcn_inv_rc - KCN;
+                            let fac = scaled_coeff * (-arg * arg).exp() / r1;
+                            let gx = fac * dx;
+                            let gy = fac * dy;
+                            let gz = fac * dz;
+                            s00 += gx * dx;
+                            s01 += gx * dy;
+                            s02 += gx * dz;
+                            s11 += gy * dy;
+                            s12 += gy * dz;
+                            s22 += gz * dz;
+                        }
+                    }
+                }
+                gradient[[iat, 0]] += gix;
+                gradient[[iat, 1]] += giy;
+                gradient[[iat, 2]] += giz;
+            }
+            sigma[[0, 0]] += s00;
+            sigma[[0, 1]] += s01;
+            sigma[[0, 2]] += s02;
+            sigma[[1, 0]] += s01;
+            sigma[[1, 1]] += s11;
+            sigma[[1, 2]] += s12;
+            sigma[[2, 0]] += s02;
+            sigma[[2, 1]] += s12;
+            sigma[[2, 2]] += s22;
+        }
     }
 }
 

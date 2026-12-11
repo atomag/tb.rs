@@ -822,6 +822,7 @@ fn build_gamma_atm_jets(hess: &D4AnalyticalHessian) -> Vec<GammaAtmJet> {
 
     // 1. Precompute neutral `c6_0_3` (10 derivatives up to 3rd order) for all `j <= i`.
     let stride_sp = nat * mref;
+    let block_stride = mref * mref;
     let mut s0 = vec![[0.0_f64; 4]; nspec * stride_sp];
     for izp in 0..nspec {
         let ni = hess.ref_count[izp];
@@ -829,11 +830,11 @@ fn build_gamma_atm_jets(hess: &D4AnalyticalHessian) -> Vec<GammaAtmJet> {
         for j in 0..nat {
             let jzp = hess.species[j];
             let nj = hess.ref_count[jzp];
-            let block = &hess.ref_c6[izp][jzp];
+            let block = &hess.ref_c6[(izp * nspec + jzp) * block_stride..][..block_stride];
             let jets_j = &hess.gw_jets[j];
             let dst_base = sp_base + j * mref;
             for iref in 0..ni {
-                let row = &block[iref];
+                let row = &block[iref * mref..iref * mref + nj];
                 let mut acc = [0.0_f64; 4];
                 for jref in 0..nj {
                     let r = row[jref] * jets_j[jref].z0;
@@ -1079,7 +1080,7 @@ impl C6TangentTables {
         gw_jets: &[Vec<WeightJets>],
         species: &[usize],
         ref_count: &[usize],
-        ref_c6: &[Vec<Vec<Vec<f64>>>],
+        ref_c6: &[f64],
         c6_pairs: &[C6PairDerivs],
         dc_d4_1: &[Vec<f64>],
         q1_mat: &DMatrix<f64>,
@@ -1203,7 +1204,7 @@ impl C6TangentTables {
 fn precontract_scalar_weights(
     species: &[usize],
     ref_count: &[usize],
-    ref_c6: &[Vec<Vec<Vec<f64>>>],
+    ref_c6: &[f64],
     mref: usize,
     w: &[f64],
     wc: &[f64],
@@ -1215,17 +1216,18 @@ fn precontract_scalar_weights(
     let nat = species.len();
     let nspec = ref_count.len();
     let stride_sp = nat * mref;
+    let block_stride = mref * mref;
     for izp in 0..nspec {
         let ni = ref_count[izp];
         let sp_base = izp * stride_sp;
         for j in 0..nat {
             let jzp = species[j];
             let nj = ref_count[jzp];
-            let block = &ref_c6[izp][jzp];
+            let block = &ref_c6[(izp * nspec + jzp) * block_stride..][..block_stride];
             let j_base = j * mref;
             let dst_base = sp_base + j_base;
             for iref in 0..ni {
-                let row = &block[iref];
+                let row = &block[iref * mref..iref * mref + nj];
                 let mut av = 0.0;
                 let mut ac = 0.0;
                 let mut aq = 0.0;
@@ -1291,7 +1293,7 @@ impl SweepWorkspace {
         gw_jets: &[Vec<WeightJets>],
         species: &[usize],
         ref_count: &[usize],
-        ref_c6: &[Vec<Vec<Vec<f64>>>],
+        ref_c6: &[f64],
         tangents: &C6TangentTables,
         u_id: usize,
         v_id: usize,

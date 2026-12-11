@@ -53,6 +53,21 @@ pub trait DispersionModel {
     /// Reference C6 coefficient for species/reference indices.
     fn reference_c6(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real;
 
+    /// Flat contiguous `mref x mref` row-major reference C6 block for species pair `(isp, jsp)`.
+    fn c6_block(&self, isp: usize, jsp: usize) -> &[Real];
+
+    /// Reference coordination number for species `isp` and reference `iref`.
+    fn ref_cn(&self, isp: usize, iref: usize) -> Real;
+
+    /// Reference partial charge for species `isp` and reference `iref`.
+    fn ref_q(&self, isp: usize, iref: usize) -> Real;
+
+    /// Gaussian multiplicity for species `isp` and reference `iref`.
+    fn ref_ngw(&self, isp: usize, iref: usize) -> usize;
+
+    /// Pairwise CN-interpolation weighting factor for species pair `(isp, jsp)`.
+    fn ref_wf(&self, isp: usize, jsp: usize) -> Real;
+
     /// Reference dynamic polarizability for one frequency, reference, and species.
     fn reference_polarizability(
         &self,

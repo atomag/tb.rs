@@ -92,9 +92,10 @@ impl D4Dispersion {
         structure: &Structure,
         d4_cache: &mut DispersionCache,
     ) -> Result<(Real, Array1<Real>, Array2<Real>, Array2<Real>)> {
-                if d4_cache.dcndr.dim() != (3, structure.natoms, structure.natoms) {
+        if d4_cache.cn.len() != structure.natoms || d4_cache.element_indices.len() != structure.natoms
+        {
             return Err(Error::InvalidInput(
-                "D4 cache was updated without coordination derivatives".to_string(),
+                "D4 cache was not updated for this structure".to_string(),
             ));
         }
         self.compute_non_scf_gradient_sigma_atomwise(structure, d4_cache)
@@ -126,52 +127,58 @@ impl D4Dispersion {
             return Ok(());
         }
 
-                let model = &self.model;
+        let model = &self.model;
         let mref = model.max_reference_count();
-        let ncoup = model.ncoup();
         let q = normalized_charge_slice(charges, nat);
         if d4_cache.ensure_rev_scf(q.as_ref())? {
             *energy += d4_cache.cached_scf_energy.unwrap();
             return Ok(());
         }
-        // SCF asks for the accepted-density energy before it asks for that
-        // density's next potential. Build charge derivatives here so both
-        // scalars can share one D4 tensor traversal.
-        d4_cache.ensure_weight_state(model, structure, q.as_ref(), true);
-        if let Some(cached_energy) = d4_cache.cached_scf_energy {
-            *energy += cached_energy;
-            return Ok(());
-        }
 
-        if ncoup == 1 {
+        if let D4DispersionModel::D4(standard) = model {
+            // SCF asks for the accepted-density energy before it asks for that
+            // density's next potential. Compute only `gw` + `dgwdq` (no `dgwdcn`)
+            // so both scalars share one sparse factorized matvec.
+            d4_cache.ensure_standard_flat_weights(standard, q.as_ref(), false, true)?;
+            if let Some(cached_energy) = d4_cache.cached_scf_energy {
+                *energy += cached_energy;
+                return Ok(());
+            }
             if !d4_cache.cached_full_vvec_valid {
                 apply_standard_d4_cached_kernel_into(model, structure, d4_cache)?;
                 d4_cache.cached_full_vvec_valid = true;
             }
 
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
+            let gw = d4_cache.gw_flat.as_slice();
+            let dgwdq = d4_cache.dgwdq_flat.as_slice();
             let vvec = d4_cache
                 .vvec
                 .as_ref()
                 .expect("D4 cache allocation must provide vvec");
-            let dgwdq = d4_cache
-                .dgwdq
-                .as_ref()
-                .expect("D4 cache allocation must provide dgwdq");
+            let element_indices = d4_cache.element_indices.as_slice();
             let mut computed_energy = 0.0;
             let mut computed_potential = Array1::<Real>::zeros(nat);
             for iat in 0..nat {
-                for iref in 0..mref {
-                    computed_energy += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
-                    computed_potential[iat] += vvec[[iref, iat, 0]] * dgwdq[[iref, iat, 0]];
+                let nref = standard.reference_count(element_indices[iat]).min(mref);
+                let base = iat * mref;
+                let mut pot = 0.0;
+                for iref in 0..nref {
+                    let v = vvec[base + iref];
+                    computed_energy += 0.5 * v * gw[base + iref];
+                    pot += v * dgwdq[base + iref];
                 }
+                computed_potential[iat] = pot;
             }
             d4_cache.cached_scf_energy = Some(computed_energy);
             d4_cache.cached_scf_potential = Some(computed_potential);
             *energy += computed_energy;
+            return Ok(());
+        }
+
+        // Multi-coupling D4S path
+        d4_cache.ensure_weight_state(model, structure, q.as_ref(), true);
+        if let Some(cached_energy) = d4_cache.cached_scf_energy {
+            *energy += cached_energy;
             return Ok(());
         }
 
@@ -227,9 +234,8 @@ impl D4Dispersion {
         if nat == 0 || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None) {
             return Ok(Array1::zeros(nat));
         }
-                let model = &self.model;
+        let model = &self.model;
         let mref = model.max_reference_count();
-        let ncoup = model.ncoup();
         let q = normalized_charge_slice(charges, nat);
         if let Some(factors) = d4_cache.rev_factor.as_ref() {
             if q.iter().any(|x| !x.is_finite()) {
@@ -237,32 +243,35 @@ impl D4Dispersion {
             }
             return Ok(factors.energy_potential(q.as_ref()).0);
         }
-        d4_cache.ensure_weight_state(model, structure, q.as_ref(), false);
 
         let mut energies = Array1::zeros(nat);
 
-        if ncoup == 1 {
+        if let D4DispersionModel::D4(standard) = model {
+            d4_cache.ensure_standard_flat_weights(standard, q.as_ref(), false, false)?;
             if !d4_cache.cached_full_vvec_valid {
                 apply_standard_d4_cached_kernel_into(model, structure, d4_cache)?;
                 d4_cache.cached_full_vvec_valid = true;
             }
 
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
+            let gw = d4_cache.gw_flat.as_slice();
             let vvec = d4_cache
                 .vvec
                 .as_ref()
                 .expect("D4 cache allocation must provide vvec");
+            let element_indices = d4_cache.element_indices.as_slice();
             for iat in 0..nat {
-                for iref in 0..mref {
-                    energies[iat] += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
+                let nref = standard.reference_count(element_indices[iat]).min(mref);
+                let base = iat * mref;
+                let mut e_i = 0.0;
+                for iref in 0..nref {
+                    e_i += 0.5 * vvec[base + iref] * gw[base + iref];
                 }
+                energies[iat] = e_i;
             }
             return Ok(energies);
         }
 
+        d4_cache.ensure_weight_state(model, structure, q.as_ref(), false);
         let gwvec = d4_cache
             .gwvec
             .as_ref()
@@ -303,7 +312,16 @@ impl D4Dispersion {
         d4_cache: &mut DispersionCache,
         charges: &[Real],
     ) -> Result<Array2<Real>> {
-        Ok(self.scf_gradient_sigma(structure, d4_cache, charges)?.0)
+        let nat = structure.natoms;
+        let mut gradient = Array2::zeros((nat, 3));
+        self.accumulate_scf_gradient_maybe_sigma(
+            structure,
+            d4_cache,
+            charges,
+            &mut gradient,
+            None,
+        )?;
+        Ok(gradient)
     }
 
     pub fn accumulate_scf_gradient_sigma(
@@ -314,55 +332,165 @@ impl D4Dispersion {
         gradient: &mut Array2<Real>,
         sigma: &mut Array2<Real>,
     ) -> Result<()> {
+        self.accumulate_scf_gradient_maybe_sigma(
+            structure,
+            d4_cache,
+            charges,
+            gradient,
+            Some(sigma),
+        )
+    }
+
+    fn accumulate_scf_gradient_maybe_sigma(
+        &self,
+        structure: &Structure,
+        d4_cache: &mut DispersionCache,
+        charges: &[Real],
+        gradient: &mut Array2<Real>,
+        mut sigma: Option<&mut Array2<Real>>,
+    ) -> Result<()> {
         let nat = structure.natoms;
         if nat == 0 || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None) {
             return Ok(());
         }
 
-                let q = normalized_charge_slice(charges, nat);
+        let q = normalized_charge_slice(charges, nat);
         let model = &self.model;
-        d4_cache.ensure_q_state(model, structure, q.as_ref());
-        let (c6, dc6dcn, dc6dq) = d4_cache.cached_state();
         let gradient_debug = d4_gradient_debug_enabled();
         let deriv_debug = d4_deriv_debug_enabled();
         let pair_debug = gradient_debug || deriv_debug;
 
+        // Fast zero-N^2-C6 hot path for standard D4 (`ncoup == 1`) when debug
+        // snapshots are not enabled.
+        if let D4DispersionModel::D4(standard) = model {
+            if !pair_debug {
+                d4_cache.ensure_standard_flat_weights(standard, q.as_ref(), true, false)?;
+                let _ = self.ensure_pair_cache_with_grad(structure, d4_cache)?;
+                let debug_pair_split = d4_pair_split_debug_enabled();
+                let mut split = debug_pair_split.then(|| pair::PairSplitDebug::new(nat));
+                let mut dedcn = Array1::zeros(nat);
+                let mref = standard.max_reference_count();
+                {
+                    let pairs = d4_cache
+                        .pair_cache
+                        .as_ref()
+                        .expect("pair_cache was ensured");
+                    pairs.accumulate_derivatives_flat(
+                        standard,
+                        &d4_cache.element_indices,
+                        &d4_cache.gw_flat,
+                        &d4_cache.dgwdcn_flat,
+                        mref,
+                        gradient,
+                        sigma.as_deref_mut(),
+                        &mut dedcn,
+                        split.as_mut(),
+                    );
+                }
+                if let Some(split) = split.as_ref() {
+                    debug_print_d4_gradient_if_requested(
+                        "pair_self",
+                        &Array2::zeros((nat, 3)),
+                        &split.self_sigma,
+                        Some(&split.self_dedcn),
+                    );
+                    debug_print_d4_gradient_if_requested(
+                        "pair_cross",
+                        gradient,
+                        &split.cross_sigma,
+                        Some(&split.cross_dedcn),
+                    );
+                }
+                self.accumulate_cn_chain_rule(
+                    structure,
+                    d4_cache,
+                    dedcn.as_slice().expect("contiguous dedcn"),
+                    gradient,
+                    sigma,
+                )?;
+                return Ok(());
+            }
+        }
+
+        d4_cache.ensure_q_state(model, structure, q.as_ref());
+        let _ = self.ensure_pair_cache_with_grad(structure, d4_cache)?;
         let mut dedcn = Array1::zeros(nat);
+
         if pair_debug {
             let mut pair_gradient = Array2::zeros((nat, 3));
             let mut pair_sigma = Array2::zeros((3, 3));
-            self.accumulate_two_body_derivatives(
-                structure,
-                c6,
-                dc6dcn,
-                d4_cache.disp_lattice_points.as_ref(),
-                &mut pair_gradient,
-                &mut pair_sigma,
-                &mut dedcn,
-            )?;
+            {
+                let (c6, dc6dcn, _) = d4_cache.cached_state();
+                let pairs = d4_cache
+                    .pair_cache
+                    .as_ref()
+                    .expect("pair_cache was ensured");
+                let debug_pair_split = d4_pair_split_debug_enabled();
+                let mut split = debug_pair_split.then(|| pair::PairSplitDebug::new(nat));
+                pairs.accumulate_derivatives_dense(
+                    c6,
+                    dc6dcn,
+                    &mut pair_gradient,
+                    Some(&mut pair_sigma),
+                    &mut dedcn,
+                    split.as_mut(),
+                );
+                if let Some(split) = split.as_ref() {
+                    debug_print_d4_gradient_if_requested(
+                        "pair_self",
+                        &Array2::zeros((nat, 3)),
+                        &split.self_sigma,
+                        Some(&split.self_dedcn),
+                    );
+                    debug_print_d4_gradient_if_requested(
+                        "pair_cross",
+                        &pair_gradient,
+                        &split.cross_sigma,
+                        Some(&split.cross_dedcn),
+                    );
+                }
+            }
             debug_print_d4_gradient_if_requested("pair", &pair_gradient, &pair_sigma, Some(&dedcn));
             *gradient += &pair_gradient;
-            *sigma += &pair_sigma;
+            if let Some(sig) = sigma.as_deref_mut() {
+                *sig += &pair_sigma;
+            }
 
             let mut chain_gradient = Array2::zeros((nat, 3));
             let mut chain_sigma = Array2::zeros((3, 3));
-            accumulate_d4_cn_chain_rule(d4_cache, &dedcn, &mut chain_gradient, &mut chain_sigma);
+            self.accumulate_cn_chain_rule(
+                structure,
+                d4_cache,
+                dedcn.as_slice().expect("contiguous dedcn"),
+                &mut chain_gradient,
+                Some(&mut chain_sigma),
+            )?;
             *gradient += &chain_gradient;
-            *sigma += &chain_sigma;
+            if let Some(sig) = sigma.as_deref_mut() {
+                *sig += &chain_sigma;
+            }
 
-            let gwdcn = d4_cache
-                .cached_gwdcn
-                .as_ref()
-                .expect("cached_gwdcn must be allocated");
-            let gwdcn0 = gwdcn.index_axis(Axis(2), 0).to_owned();
             debug_print_d4_gradient_if_requested(
                 "chain",
                 &chain_gradient,
                 &chain_sigma,
                 Some(&dedcn),
             );
-            debug_print_d4_gradient_if_requested("total", gradient, sigma, Some(&dedcn));
+            let total_sigma_fallback;
+            let total_sigma_ref = if let Some(sig) = sigma.as_deref() {
+                sig
+            } else {
+                total_sigma_fallback = &pair_sigma + &chain_sigma;
+                &total_sigma_fallback
+            };
+            debug_print_d4_gradient_if_requested("total", gradient, total_sigma_ref, Some(&dedcn));
             if deriv_debug {
+                let (_, dc6dcn, dc6dq) = d4_cache.cached_state();
+                let gwdcn0 = d4_cache
+                    .cached_gwdcn
+                    .as_ref()
+                    .map(|g| g.index_axis(Axis(2), 0).to_owned())
+                    .unwrap_or_else(|| Array2::zeros((model.max_reference_count(), nat)));
                 let q_owned = Array1::from_vec(q.into_owned());
                 debug_print_d4_deriv_if_requested(
                     &q_owned,
@@ -375,16 +503,44 @@ impl D4Dispersion {
                 );
             }
         } else {
-            self.accumulate_two_body_derivatives(
+            let debug_pair_split = d4_pair_split_debug_enabled();
+            let mut split = debug_pair_split.then(|| pair::PairSplitDebug::new(nat));
+            {
+                let (c6, dc6dcn, _) = d4_cache.cached_state();
+                let pairs = d4_cache
+                    .pair_cache
+                    .as_ref()
+                    .expect("pair_cache was ensured");
+                pairs.accumulate_derivatives_dense(
+                    c6,
+                    dc6dcn,
+                    gradient,
+                    sigma.as_deref_mut(),
+                    &mut dedcn,
+                    split.as_mut(),
+                );
+            }
+            if let Some(split) = split.as_ref() {
+                debug_print_d4_gradient_if_requested(
+                    "pair_self",
+                    &Array2::zeros((nat, 3)),
+                    &split.self_sigma,
+                    Some(&split.self_dedcn),
+                );
+                debug_print_d4_gradient_if_requested(
+                    "pair_cross",
+                    gradient,
+                    &split.cross_sigma,
+                    Some(&split.cross_dedcn),
+                );
+            }
+            self.accumulate_cn_chain_rule(
                 structure,
-                c6,
-                dc6dcn,
-                d4_cache.disp_lattice_points.as_ref(),
+                d4_cache,
+                dedcn.as_slice().expect("contiguous dedcn"),
                 gradient,
                 sigma,
-                &mut dedcn,
             )?;
-            accumulate_d4_cn_chain_rule(d4_cache, &dedcn, gradient, sigma);
         }
 
         Ok(())
@@ -426,7 +582,7 @@ impl D4Dispersion {
             return Ok(());
         }
 
-                let q = normalized_charge_slice(base_charges, nat);
+        let q = normalized_charge_slice(base_charges, nat);
         let dq = normalized_charge_slice(response_charges, nat);
         if q.iter().any(|x| !x.is_finite()) || dq.iter().any(|x| !x.is_finite()) {
             return Err(Error::InvalidInput(
@@ -448,16 +604,22 @@ impl D4Dispersion {
             &mut dc6dcn_response,
         );
         let mut dedcn = Array1::zeros(nat);
-        self.accumulate_two_body_derivatives(
+        self.accumulate_two_body_derivatives_dense(
             structure,
+            d4_cache,
             &c6_response,
             &dc6dcn_response,
-            d4_cache.disp_lattice_points.as_ref(),
             gradient,
-            sigma,
+            Some(sigma),
             &mut dedcn,
         )?;
-        accumulate_d4_cn_chain_rule(d4_cache, &dedcn, gradient, sigma);
+        self.accumulate_cn_chain_rule(
+            structure,
+            d4_cache,
+            dedcn.as_slice().expect("contiguous dedcn"),
+            gradient,
+            Some(sigma),
+        )?;
         Ok(())
     }
 
@@ -542,9 +704,14 @@ impl D4Dispersion {
             )));
         }
 
-                if d4_cache.disp_kernel.is_none() {
+        let has_pairs = d4_cache
+            .pair_cache
+            .as_ref()
+            .map(|p| p.has_symmetric_adjacency())
+            .unwrap_or(false);
+        if !has_pairs {
             return Err(Error::InvalidInput(
-                "D4 dispersion kernel cache not available after update".to_string(),
+                "D4 dispersion pair cache not available after update".to_string(),
             ));
         }
 
@@ -552,7 +719,7 @@ impl D4Dispersion {
         let dq = normalized_charge_slice(response_charges, nat);
         let q = q.as_ref();
         let dq = dq.as_ref();
-        d4_cache.ensure_weight_state(&self.model, structure, q, true);
+        d4_cache.ensure_standard_flat_weights(standard, q, false, true)?;
         if !d4_cache.cached_full_vvec_valid {
             apply_standard_d4_cached_kernel_into(&self.model, structure, d4_cache)?;
             d4_cache.cached_full_vvec_valid = true;
@@ -562,62 +729,58 @@ impl D4Dispersion {
         let element_indices = d4_cache.element_indices_for(nat)?;
         let species_atoms = d4_cache.species_atoms_for(standard.unique_vec.len())?;
 
-        let gwvec = d4_cache
-            .gwvec
-            .as_ref()
-            .expect("D4 cache allocation must provide gwvec");
-        let dgwdq = d4_cache
-            .dgwdq
-            .as_ref()
-            .expect("D4 cache allocation must provide dgwdq");
+        let gw = d4_cache.gw_flat.as_slice();
+        let dgwdq = d4_cache.dgwdq_flat.as_slice();
         let vvec = d4_cache
             .vvec
             .as_ref()
             .expect("D4 cache allocation must provide vvec");
-        let kernel = d4_cache
-            .disp_kernel
+        let pairs = d4_cache
+            .pair_cache
             .as_ref()
-            .expect("standard D4 response requires scalar kernel cache");
+            .expect("standard D4 response requires pair cache");
 
-        let mut dgwvec = Array2::<Real>::zeros((mref, nat));
-        let mut d2gwdq = Array2::<Real>::zeros((mref, nat));
+        let mut dgw_flat = vec![0.0; nat * mref];
+        let mut d2gwdq_flat = vec![0.0; nat * mref];
         for iat in 0..nat {
             let izp = element_indices[iat];
             let zi = standard.zeff[izp];
             let gi = standard.eta[izp] * standard.gc;
             let qmod = q[iat] + zi;
             let qstep = dq[iat];
+            let base = iat * mref;
             for iref in 0..standard.reference_count(izp).min(mref) {
-                dgwvec[[iref, iat]] = dgwdq[[iref, iat, 0]] * qstep;
-                let qref = standard.q[iref][izp] + zi;
+                dgw_flat[base + iref] = dgwdq[base + iref] * qstep;
+                let qref = standard.ref_q(izp, iref) + zi;
                 let zeta_value = zeta(standard.ga, gi, qref, qmod);
                 let gwk = if zeta_value.abs() > Real::EPSILON {
-                    gwvec[[iref, iat, 0]] / zeta_value
+                    gw[base + iref] / zeta_value
                 } else {
                     0.0
                 };
-                d2gwdq[[iref, iat]] = gwk * d2zeta_dq2(standard.ga, gi, qref, qmod) * qstep;
+                d2gwdq_flat[base + iref] = gwk * d2zeta_dq2(standard.ga, gi, qref, qmod) * qstep;
             }
         }
 
-        let mut dvvec = Array2::<Real>::zeros((mref, nat));
-        let mut scratch = Array2::<Real>::zeros((mref, nat));
-        apply_dispersion_kernel_factorized_with_species_into(
+        let mut dvvec = vec![0.0; nat * mref];
+        let mut scratch = vec![0.0; nat * mref];
+        pairs.apply_factorized_flat(
             &self.model,
             element_indices,
             species_atoms,
-            kernel,
-            dgwvec.view(),
+            &dgw_flat,
             1.0,
-            scratch.view_mut(),
-            dvvec.view_mut(),
+            &mut scratch,
+            &mut dvvec,
+            mref,
         );
 
         for iat in 0..active_nat {
             let izp = element_indices[iat];
+            let base = iat * mref;
             for iref in 0..standard.reference_count(izp).min(mref) {
-                potential[iat] += dvvec[[iref, iat]] * dgwdq[[iref, iat, 0]]
-                    + vvec[[iref, iat, 0]] * d2gwdq[[iref, iat]];
+                potential[iat] += dvvec[base + iref] * dgwdq[base + iref]
+                    + vvec[base + iref] * d2gwdq_flat[base + iref];
             }
         }
 
@@ -636,9 +799,8 @@ impl D4Dispersion {
             return Ok(());
         }
 
-                let model = &self.model;
+        let model = &self.model;
         let mref = model.max_reference_count();
-        let ncoup = model.ncoup();
         let q = normalized_charge_slice(charges, structure.natoms);
         if d4_cache.ensure_rev_scf(q.as_ref())? {
             d4_cache.debug_potential_calls += 1;
@@ -652,23 +814,87 @@ impl D4Dispersion {
             return Ok(());
         }
 
-        // First check that the geometry-side dispersion storage exists and
-        // compute weight references if needed.
-        let storage_exists = if ncoup == 1 {
-            d4_cache.disp_kernel.is_some()
-        } else {
-            d4_cache.dispmat.is_some()
-        };
+        if let D4DispersionModel::D4(standard) = model {
+            let storage_exists = d4_cache
+                .pair_cache
+                .as_ref()
+                .map(|p| p.has_symmetric_adjacency())
+                .unwrap_or(false);
+            if !storage_exists {
+                return Err(Error::InvalidInput(
+                    "D4 dispersion cache not available after update".to_string(),
+                ));
+            }
 
-        if !storage_exists {
+            d4_cache.debug_potential_calls += 1;
+            let debug_iter = d4_cache.debug_potential_calls;
+
+            d4_cache.ensure_standard_flat_weights(standard, q.as_ref(), false, true)?;
+            if let Some(cached_potential) = d4_cache.cached_scf_potential.as_ref() {
+                if cached_potential.len() >= nat {
+                    for iat in 0..nat {
+                        potential[iat] += cached_potential[iat];
+                    }
+                    return Ok(());
+                }
+            }
+
+            if !d4_cache.cached_full_vvec_valid {
+                apply_standard_d4_cached_kernel_into(model, structure, d4_cache)?;
+                d4_cache.cached_full_vvec_valid = true;
+            }
+            let gw = d4_cache.gw_flat.as_slice();
+            let dgwdq = d4_cache.dgwdq_flat.as_slice();
+            let vvec = d4_cache
+                .vvec
+                .as_ref()
+                .expect("D4 cache allocation must provide vvec");
+            let element_indices = d4_cache.element_indices.as_slice();
+            let mut computed_energy = 0.0;
+            let mut computed_potential = Array1::<Real>::zeros(nat);
+            for iat in 0..nat {
+                let nref = standard.reference_count(element_indices[iat]).min(mref);
+                let base = iat * mref;
+                let mut pot = 0.0;
+                for iref in 0..nref {
+                    let v = vvec[base + iref];
+                    pot += v * dgwdq[base + iref];
+                    computed_energy += 0.5 * v * gw[base + iref];
+                }
+                potential[iat] += pot;
+                computed_potential[iat] = pot;
+            }
+            if nat == structure.natoms {
+                d4_cache.cached_scf_energy = Some(computed_energy);
+                d4_cache.cached_scf_potential = Some(computed_potential);
+            }
+
+            if env_flag_set("TB_DEBUG_D4_POT") {
+                let full_nat = structure.natoms;
+                let gwvec0 = flat_to_array2(gw, mref, full_nat);
+                let dgwdq0 = flat_to_array2(dgwdq, mref, full_nat);
+                let vvec0 = flat_to_array2(vvec, mref, full_nat);
+                let vvec_eff = &vvec0 * &dgwdq0;
+                debug_print_d4_potential_if_requested(
+                    debug_iter,
+                    q.as_ref(),
+                    &gwvec0,
+                    &dgwdq0,
+                    &vvec_eff,
+                    potential,
+                );
+            }
+            return Ok(());
+        }
+
+        // Multi-coupling D4S path
+        if d4_cache.dispmat.is_none() {
             return Err(Error::InvalidInput(
                 "D4 dispersion cache not available after update".to_string(),
             ));
         }
 
         d4_cache.debug_potential_calls += 1;
-        let debug_iter = d4_cache.debug_potential_calls;
-
         d4_cache.ensure_weight_state(model, structure, q.as_ref(), true);
         if let Some(cached_potential) = d4_cache.cached_scf_potential.as_ref() {
             if cached_potential.len() >= nat {
@@ -678,107 +904,47 @@ impl D4Dispersion {
                 return Ok(());
             }
         }
-        // Now cache is guaranteed to have valid gwvec, gwdcn, dgwdq.
-        if ncoup > 1 {
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
-            let dgwdq = d4_cache
-                .dgwdq
-                .as_ref()
-                .expect("D4 cache allocation must provide dgwdq");
-            let dispmat = d4_cache.dispmat.as_ref().expect("dispmat must exist");
-            let element_indices = d4_cache.element_indices_for(structure.natoms)?;
-            if d4_cache.active_dispersion_partners.len() != structure.natoms {
-                return Err(Error::InvalidInput(format!(
-                    "D4 multi-coupling active-pair cache has {} rows, expected {}",
-                    d4_cache.active_dispersion_partners.len(),
-                    structure.natoms
-                )));
-            }
-            let mut computed_energy = 0.0;
-            let mut computed_potential = Array1::<Real>::zeros(nat);
-            for iat in 0..nat {
-                let izp = element_indices[iat];
-                for &jat in &d4_cache.active_dispersion_partners[iat] {
-                    let jzp = element_indices[jat];
-                    for iref in 0..model.reference_count(izp).min(mref) {
-                        for jref in 0..model.reference_count(jzp).min(mref) {
-                            let dispersion_element = dispmat[[iref, iat, jref, jat]];
-                            let partner_weight = gwvec[[jref, jat, iat]];
-                            let potential_value =
-                                dispersion_element * dgwdq[[iref, iat, jat]] * partner_weight;
-                            potential[iat] += potential_value;
-                            computed_potential[iat] += potential_value;
-                            computed_energy +=
-                                0.5 * dispersion_element * gwvec[[iref, iat, jat]] * partner_weight;
-                        }
+
+        let gwvec = d4_cache
+            .gwvec
+            .as_ref()
+            .expect("D4 cache allocation must provide gwvec");
+        let dgwdq = d4_cache
+            .dgwdq
+            .as_ref()
+            .expect("D4 cache allocation must provide dgwdq");
+        let dispmat = d4_cache.dispmat.as_ref().expect("dispmat must exist");
+        let element_indices = d4_cache.element_indices_for(structure.natoms)?;
+        if d4_cache.active_dispersion_partners.len() != structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "D4 multi-coupling active-pair cache has {} rows, expected {}",
+                d4_cache.active_dispersion_partners.len(),
+                structure.natoms
+            )));
+        }
+        let mut computed_energy = 0.0;
+        let mut computed_potential = Array1::<Real>::zeros(nat);
+        for iat in 0..nat {
+            let izp = element_indices[iat];
+            for &jat in &d4_cache.active_dispersion_partners[iat] {
+                let jzp = element_indices[jat];
+                for iref in 0..model.reference_count(izp).min(mref) {
+                    for jref in 0..model.reference_count(jzp).min(mref) {
+                        let dispersion_element = dispmat[[iref, iat, jref, jat]];
+                        let partner_weight = gwvec[[jref, jat, iat]];
+                        let potential_value =
+                            dispersion_element * dgwdq[[iref, iat, jat]] * partner_weight;
+                        potential[iat] += potential_value;
+                        computed_potential[iat] += potential_value;
+                        computed_energy +=
+                            0.5 * dispersion_element * gwvec[[iref, iat, jat]] * partner_weight;
                     }
                 }
             }
-            if nat == structure.natoms {
-                d4_cache.cached_scf_energy = Some(computed_energy);
-                d4_cache.cached_scf_potential = Some(computed_potential);
-            }
-        } else {
-            if !d4_cache.cached_full_vvec_valid {
-                apply_standard_d4_cached_kernel_into(model, structure, d4_cache)?;
-                d4_cache.cached_full_vvec_valid = true;
-            }
-            let dgwdq = d4_cache
-                .dgwdq
-                .as_ref()
-                .expect("D4 cache allocation must provide dgwdq");
-            let vvec = d4_cache
-                .vvec
-                .as_ref()
-                .expect("D4 cache allocation must provide vvec");
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
-            let mut computed_energy = 0.0;
-            let mut computed_potential = Array1::<Real>::zeros(nat);
-            for iat in 0..nat {
-                for iref in 0..mref {
-                    let potential_value = vvec[[iref, iat, 0]] * dgwdq[[iref, iat, 0]];
-                    potential[iat] += potential_value;
-                    computed_potential[iat] += potential_value;
-                    computed_energy += 0.5 * vvec[[iref, iat, 0]] * gwvec[[iref, iat, 0]];
-                }
-            }
-            if nat == structure.natoms {
-                d4_cache.cached_scf_energy = Some(computed_energy);
-                d4_cache.cached_scf_potential = Some(computed_potential);
-            }
         }
-
-        if ncoup == 1 && env_flag_set("TB_DEBUG_D4_POT") {
-            let gwvec = d4_cache
-                .gwvec
-                .as_ref()
-                .expect("D4 cache allocation must provide gwvec");
-            let dgwdq = d4_cache
-                .dgwdq
-                .as_ref()
-                .expect("D4 cache allocation must provide dgwdq");
-            let vvec = d4_cache
-                .vvec
-                .as_ref()
-                .expect("D4 cache allocation must provide vvec");
-            let vvec0 = vvec.index_axis(Axis(2), 0);
-            let dgwdq0 = dgwdq.index_axis(Axis(2), 0);
-            let gwvec0 = gwvec.index_axis(Axis(2), 0);
-            let vvec_eff = (&vvec0 * &dgwdq0).to_owned();
-            debug_print_d4_potential_if_requested(
-                debug_iter,
-                q.as_ref(),
-                &gwvec0.to_owned(),
-                &dgwdq0.to_owned(),
-                &vvec_eff,
-                potential,
-            );
+        if nat == structure.natoms {
+            d4_cache.cached_scf_energy = Some(computed_energy);
+            d4_cache.cached_scf_potential = Some(computed_potential);
         }
 
         Ok(())

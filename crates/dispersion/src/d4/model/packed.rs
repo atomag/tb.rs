@@ -32,9 +32,9 @@ impl Model {
             return Err("D4 reference dimensions exceed the device contract");
         }
         let (cn, q, ngw) = match self {
-            Self::D4(m) => (&m.cn, &m.q, &m.ngw),
-            Self::D4S(m) => (&m.cn, &m.q, &m.ngw),
-            Self::D4SRev(m) => (&m.cn, &m.q, &m.ngw),
+            Self::D4(m) => (&m.cn[..], &m.q[..], &m.ngw[..]),
+            Self::D4S(m) => (&m.cn[..], &m.q[..], &m.ngw[..]),
+            Self::D4SRev(m) => (&m.cn[..], &m.q[..], &m.ngw[..]),
         };
         let charge_law = match self {
             Self::D4(_) => 1,
@@ -77,18 +77,10 @@ impl Model {
             };
             out.charge.push(p.map(|x| x as f32));
             for r in 0..count {
-                let c = *cn
-                    .get(r)
-                    .and_then(|row| row.get(i))
-                    .ok_or("D4 reference CN extent")?;
-                let q = *q
-                    .get(r)
-                    .and_then(|row| row.get(i))
-                    .ok_or("D4 reference charge extent")?;
-                let g = *ngw
-                    .get(i)
-                    .and_then(|row| row.get(r))
-                    .ok_or("D4 Gaussian extent")?;
+                let idx = i * m + r;
+                let c = *cn.get(idx).ok_or("D4 reference CN extent")?;
+                let q = *q.get(idx).ok_or("D4 reference charge extent")?;
+                let g = *ngw.get(idx).ok_or("D4 Gaussian extent")?;
                 if g == 0 || g > 64 {
                     return Err("D4 Gaussian multiplicity exceeds device contract");
                 }
@@ -97,16 +89,8 @@ impl Model {
             for j in 0..u {
                 let w = match self {
                     Self::D4(m) => m.wf,
-                    Self::D4S(m) => *m
-                        .wf
-                        .get(i)
-                        .and_then(|row| row.get(j))
-                        .ok_or("D4S width extent")?,
-                    Self::D4SRev(m) => *m
-                        .wf
-                        .get(i)
-                        .and_then(|row| row.get(j))
-                        .ok_or("revD4 width extent")?,
+                    Self::D4S(m) => *m.wf.get(i * u + j).ok_or("D4S width extent")?,
+                    Self::D4SRev(m) => *m.wf.get(i * u + j).ok_or("revD4 width extent")?,
                 };
                 if w <= 0.0 {
                     return Err("D4 interpolation width must be positive");
@@ -118,16 +102,20 @@ impl Model {
         out.c6
             .resize(nr.checked_mul(nr).ok_or("D4 C6 extent overflow")?, 0.0);
         for i in 0..u {
+            let ni = self.reference_count(i);
+            let row_off = out.species[i][0] as usize;
             for j in 0..u {
-                for r in 0..self.reference_count(i) {
-                    for s in 0..self.reference_count(j) {
-                        let value = self.reference_c6(i, j, r, s);
+                let nj = self.reference_count(j);
+                let col_off = out.species[j][0] as usize;
+                let block = self.c6_block(i, j);
+                for r in 0..ni {
+                    let row = &block[r * m..r * m + nj];
+                    for s in 0..nj {
+                        let value = row[s];
                         if value < 0.0 {
                             return Err("negative D4 reference C6");
                         }
-                        out.c6[(out.species[i][0] as usize + r) * nr
-                            + out.species[j][0] as usize
-                            + s] = value as f32;
+                        out.c6[(row_off + r) * nr + col_off + s] = value as f32;
                     }
                 }
             }
