@@ -6,6 +6,15 @@
 //! remain on the device. Host preparation only packs static element data and
 //! converts input coordinates. No CPU D3 evaluation or fallback is performed.
 //!
+//! Molecular device state is O(N) apart from a 1-bit ATM adjacency mask
+//! (`N * ceil(N/32) * 4` bytes): no pair records are stored. C6 coefficients are
+//! formed on the fly from per-(atom, species) reference projections
+//! `Y_a^s = W_a^T C6ref(s_a, s)`, so `C6_ab = Y_a^{s_b} . w_b`. ATM triangles are
+//! enumerated per owner atom from AND-ed mask rows, so out-of-cutoff `k` are never
+//! visited. The ATM kernel uses dimensionless cosines, one `log2`/`exp2` pair and a
+//! single division per triangle; every intermediate is bounded in
+//! `[1e-35, 1e35]` for distances in `[0.01, 4096]` bohr (SymPy-verified).
+//!
 //! The result buffer contains vec4<f32> records: [E, E_pair, E_ATM, error], three
 //! sigma rows, net gradient, then two records per atom [E_i, pair_i, ATM_i, CN_i]
 //! and [gradient.xyz, dE/dCN]. Energies/sigma are Hartree; gradients Hartree/Bohr.
@@ -23,7 +32,9 @@
 //! through 1e9 to cover the tagged v1.6 source oracle. Very high CN causing reference
 //! exponents below -700 is an explicit device error. Unsupported inputs never select the CPU implementation.
 
-use crate::d3::{reference_data as data, D3Cutoff, D3DampingParameters, D3DampingScheme, D3Parameters};
+use crate::d3::{
+    reference_data as data, D3Cutoff, D3DampingParameters, D3DampingScheme, D3Parameters,
+};
 use bytemuck::{Pod, Zeroable};
 use mctc::io::{PeriodicBoundary, Structure};
 use std::{fmt, sync::Arc};
@@ -36,7 +47,7 @@ pub use periodic::{GpuPeriodicD3, PeriodicGradientConvention, PERIODIC_WGSL};
 
 const ENTRIES: [&str; 5] = [
     "coordination_weights",
-    "c6_pairs",
+    "two_body",
     "bj_atm",
     "cn_gradient",
     "reduce_result",
@@ -308,7 +319,7 @@ pub struct GpuD3 {
     positions: wgpu::Buffer,
     output: wgpu::Buffer,
     weights: wgpu::Buffer,
-    pairs: wgpu::Buffer,
+    atm_mask: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     allocated_bytes: u64,
     static_buffers: [wgpu::Buffer; 3],
@@ -414,16 +425,17 @@ impl GpuD3 {
         let packed_positions = pack_positions(structure)?;
         let n = structure.natoms;
         let limits = context.device.limits();
-        let pair_bytes = (n as u64)
-            .checked_mul(n as u64)
-            .and_then(|v| v.checked_mul(32))
-            .ok_or_else(|| error("pair buffer size overflow"))?;
-        if n > limits.max_compute_workgroups_per_dimension as usize
-            || pair_bytes > limits.max_storage_buffer_binding_size
-            || pair_bytes > limits.max_buffer_size
-        {
+        let mask_bytes = (n as u64)
+            .checked_mul((n as u64).div_ceil(32))
+            .and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| error("ATM mask size overflow"))?
+            .max(4);
+        let binding_limit = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        if n > limits.max_compute_workgroups_per_dimension as usize || mask_bytes > binding_limit {
             return Err(error(format!(
-                "{n} atoms need {pair_bytes} coefficient bytes and {n} workgroups per dimension"
+                "{n} atoms need {mask_bytes} ATM mask bytes and {n} workgroups per dimension"
             )));
         }
         let atomic_numbers: Vec<_> = structure
@@ -444,6 +456,20 @@ impl GpuD3 {
             }
         }
         let ns = species.len();
+        // Two result records per atom, then two projection records per (atom, species).
+        let partial_bytes = (n as u64)
+            .checked_mul(
+                (ns as u64)
+                    .checked_add(1)
+                    .ok_or_else(|| error("projection size overflow"))?,
+            )
+            .and_then(|v| v.checked_mul(32))
+            .ok_or_else(|| error("projection size overflow"))?;
+        if partial_bytes > binding_limit {
+            return Err(error(format!(
+                "{n} atoms and {ns} species need {partial_bytes} projection bytes"
+            )));
+        }
         let atom_data: Vec<_> = atomic_numbers
             .iter()
             .map(|&z| {
@@ -529,8 +555,8 @@ impl GpuD3 {
             })
         };
         let weights = allocate("D3 GPU weights", n as u64 * 64);
-        let pairs = allocate("D3 GPU pair coefficients", pair_bytes);
-        let partial = allocate("D3 GPU partial derivatives", n as u64 * 32);
+        let atm_mask = allocate("D3 GPU ATM adjacency mask", mask_bytes);
+        let partial = allocate("D3 GPU partials and C6 projections", partial_bytes);
         // An unevaluated buffer is explicitly invalid, rather than a plausible zero energy.
         let mut initial_output = vec![[0.0_f32; 4]; 5 + 2 * n];
         initial_output[0][3] = 1.0;
@@ -540,7 +566,7 @@ impl GpuD3 {
             storage | copy,
         );
         let buffers = [
-            &uniform, &positions, &topology, &refs, &weights, &pairs, &partial, &output,
+            &uniform, &positions, &topology, &refs, &weights, &atm_mask, &partial, &output,
         ];
         let allocated_bytes = buffers.iter().map(|b| b.size()).sum();
         let entries: Vec<_> = buffers
@@ -562,7 +588,7 @@ impl GpuD3 {
             positions,
             output,
             weights,
-            pairs,
+            atm_mask,
             bind_group,
             allocated_bytes,
             static_buffers: [uniform, topology, refs],
@@ -594,9 +620,10 @@ impl GpuD3 {
     pub fn weights_buffer(&self) -> &wgpu::Buffer {
         &self.weights
     }
-    /// Resident NxN Pair records (8 f32 each), for GPU consumers and diagnostics.
+    /// Resident ATM adjacency bitmask: `ceil(N/32)` u32 words per atom row, bit `k` of
+    /// row `i` set when `r_ik` is inside the ATM cutoff. Rebuilt by every [`Self::encode`].
     pub fn pairs_buffer(&self) -> &wgpu::Buffer {
-        &self.pairs
+        &self.atm_mask
     }
 
     /// Upload a new finite molecular geometry with unchanged topology.
@@ -654,11 +681,13 @@ impl GpuD3 {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            if i == 1 {
-                pass.dispatch_workgroups(n.div_ceil(8), n.div_ceil(8), 1);
-            } else {
-                pass.dispatch_workgroups(if i == 4 { 1 } else { n }, 1, 1);
-            }
+            // Tiled stages own 64 atoms per workgroup; ATM owns one atom per workgroup.
+            let groups = match i {
+                2 => n,
+                4 => 1,
+                _ => n.div_ceil(64),
+            };
+            pass.dispatch_workgroups(groups, 1, 1);
         }
     }
     /// Submit a full resident evaluation. Returns immediately with a queue submission index.

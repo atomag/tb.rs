@@ -8,7 +8,7 @@ const PERIODIC_ENTRIES: [&str; 9] = [
     "periodic_cell",
     "periodic_count",
     "periodic_scan",
-    "c6_pairs",
+    "periodic_c6_pairs",
     "periodic_fill",
     "periodic_atm",
     "periodic_gather",
@@ -115,12 +115,18 @@ impl PeriodicPipelines {
 /// the device edge count before growing the buffer. The maximum image extent
 /// is 32 per periodic axis. Downstream consumers must require header.w == 0.
 /// BJ, CSO and Z differentiate the periodic ATM energy including repeated images.
+///
+/// Each ATM edge record is 32 bytes (`[v, 1/r]`, `[R0, sqrt(C6), dsqrt(C6)/dCN_i, j]`).
+/// Every basis atom owns the full list of its ATM image edges and accumulates its own
+/// energy, CN derivative, gradient and virial in registers, so no per-edge scatter or
+/// gather is needed. Basis-pair C6 records (`N * N * 16` bytes) are owned by this model.
 pub struct GpuPeriodicD3 {
     base: GpuD3,
     pipelines: Arc<PeriodicPipelines>,
     workspace: std::sync::Mutex<(wgpu::BindGroup, u64)>,
     uniform: wgpu::Buffer,
     images: wgpu::Buffer,
+    pair_table: wgpu::Buffer,
     flags: PeriodicBoundary,
     convention: PeriodicGradientConvention,
     allocated_bytes: u64,
@@ -243,8 +249,13 @@ impl GpuPeriodicD3 {
         let n = structure.natoms as u64;
         let image_bytes = (8 + n) * 16;
         let partial_bytes = workspace_bytes(n, 0)?;
+        let table_bytes = n
+            .checked_mul(n)
+            .and_then(|v| v.checked_mul(16))
+            .ok_or_else(|| error("periodic C6 table size overflow"))?;
         admit(&context, partial_bytes)?;
         admit(&context, image_bytes)?;
+        admit(&context, table_bytes)?;
         let packed_damping = pack_damping(damping)?;
         let mut molecule = structure.clone();
         molecule.periodic = PeriodicBoundary::None;
@@ -298,17 +309,20 @@ impl GpuPeriodicD3 {
         };
         let images = allocate("periodic D3 lattice and neighbors", image_bytes);
         let partial = allocate("periodic D3 tile reductions", partial_bytes);
+        let pair_table = allocate("periodic D3 basis-pair C6 records", table_bytes);
         context
             .queue
             .write_buffer(&images, 0, bytemuck::cast_slice(&cell));
-        let bind_group = periodic_group(&base, &pipelines, &uniform, &partial, &images);
-        let allocated_bytes = base.allocated_bytes + image_bytes + uniform.size();
+        let bind_group =
+            periodic_group(&base, &pipelines, &uniform, &pair_table, &partial, &images);
+        let allocated_bytes = base.allocated_bytes + image_bytes + table_bytes + uniform.size();
         let model = Self {
             base,
             pipelines,
             workspace: std::sync::Mutex::new((bind_group, partial_bytes)),
             uniform,
             images,
+            pair_table,
             flags: structure.periodic,
             convention,
             allocated_bytes,
@@ -346,9 +360,10 @@ impl GpuPeriodicD3 {
     pub fn result_buffer(&self) -> &wgpu::Buffer {
         self.base.result_buffer()
     }
-    /// Resident basis C6 coefficient records for GPU diagnostics.
+    /// Resident basis-pair C6 records for GPU diagnostics: `N * N` vec4<f32>
+    /// `[sqrt(C6), (dC6/dCN_i)/sqrt(C6), (dC6/dCN_j)/sqrt(C6), 4/3 R_vdW]`.
     pub fn pairs_buffer(&self) -> &wgpu::Buffer {
-        self.base.pairs_buffer()
+        &self.pair_table
     }
     /// Upload changed coordinates and lattice after validating fixed topology and
     /// periodic axes. Submit earlier encoded work before these queue writes.
@@ -437,6 +452,7 @@ impl GpuPeriodicD3 {
                 &self.base,
                 &self.pipelines,
                 &self.uniform,
+                &self.pair_table,
                 &buffer,
                 &self.images,
             );
@@ -468,6 +484,7 @@ impl GpuPeriodicD3 {
                 0 | 2 | 8 => pass.dispatch_workgroups(1, 1, 1),
                 3 => pass.dispatch_workgroups(n.div_ceil(8), n.div_ceil(8), 1),
                 4 | 5 => pass.dispatch_workgroups(n, 4, 1),
+                6 => pass.dispatch_workgroups(n.div_ceil(64), 1, 1),
                 _ => pass.dispatch_workgroups(n, 1, 1),
             }
         }
@@ -522,10 +539,12 @@ impl GpuPeriodicD3 {
         })
     }
 }
+/// Workspace: 109 vec4 per atom (8 five-vec4 tile slots, five-vec4 totals and 64
+/// per-thread edge offsets) plus 32 bytes per ATM edge.
 fn workspace_bytes(atoms: u64, edges: u64) -> GpuResult<u64> {
     edges
-        .checked_mul(192)
-        .and_then(|bytes| bytes.checked_add(atoms * 720))
+        .checked_mul(32)
+        .and_then(|bytes| bytes.checked_add(atoms * 109 * 16))
         .ok_or_else(|| {
             error(format!(
                 "workspace overflow for {edges} edges and {atoms} atoms"
@@ -550,6 +569,7 @@ fn periodic_group(
     base: &GpuD3,
     pipelines: &PeriodicPipelines,
     uniform: &wgpu::Buffer,
+    pair_table: &wgpu::Buffer,
     partial: &wgpu::Buffer,
     images: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
@@ -559,7 +579,7 @@ fn periodic_group(
         &base.static_buffers[1],
         &base.static_buffers[2],
         &base.weights,
-        &base.pairs,
+        pair_table,
         partial,
         &base.output,
         images,

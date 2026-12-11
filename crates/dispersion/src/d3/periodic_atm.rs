@@ -1,22 +1,90 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Periodic image-triplet tasks; arithmetic and multiplicities follow `atm.rs`.
 //! Geometry is rebuilt on every call. No atomic floating-point accumulation.
+//! Image rows are flat SoA (`dx, dy, dz, r2, ir, power`); basis-pair `sqrt|c6|`
+//! and `dc6/c6` are tabulated once per evaluation, and each `k` segment runs the
+//! shared SymPy-verified fixed-lane stack micro-kernels of `atm.rs` with zero
+//! per-task heap allocations and hoisted `c9` (one division per triangle).
 use super::{atm, execution::Execution, model::D3Model, Result};
 use mctc::{env::Real, io::Structure};
 use std::ops::Range;
 
 const CANDIDATES_PER_TASK: usize = 65_536;
 
+/// Flat SoA list of the images (j <= i, translation) within the cutoff of atom i.
+#[derive(Default)]
+struct Images {
+    atom: Vec<u32>,
+    translation: Vec<u32>,
+    dx: Vec<Real>,
+    dy: Vec<Real>,
+    dz: Vec<Real>,
+    r2: Vec<Real>,
+    ir: Vec<Real>,
+    /// Pair damping factor `(r0_ij / r_ij)^((alp + 2) / 3)`.
+    power: Vec<Real>,
+}
+impl Images {
+    #[inline]
+    fn len(&self) -> usize {
+        self.r2.len()
+    }
+    #[inline]
+    fn vector(&self, m: usize) -> [Real; 3] {
+        [self.dx[m], self.dy[m], self.dz[m]]
+    }
+}
+
+/// Array-of-structs view of one image, for regression tests only.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct Image {
-    atom: usize,
     vector: [Real; 3],
     r2: Real,
     translation: usize,
     power: Real,
 }
+#[cfg(test)]
+impl Images {
+    fn iter(&self) -> ImageIter<'_> {
+        ImageIter {
+            images: self,
+            next: 0,
+        }
+    }
+}
+#[cfg(test)]
+struct ImageIter<'a> {
+    images: &'a Images,
+    next: usize,
+}
+#[cfg(test)]
+impl Iterator for ImageIter<'_> {
+    type Item = Image;
+    fn next(&mut self) -> Option<Image> {
+        let m = self.next;
+        (m < self.images.len()).then(|| {
+            self.next += 1;
+            Image {
+                vector: self.images.vector(m),
+                r2: self.images.r2[m],
+                translation: self.images.translation[m] as usize,
+                power: self.images.power[m],
+            }
+        })
+    }
+}
+#[cfg(test)]
+impl<'a> IntoIterator for &'a Images {
+    type Item = Image;
+    type IntoIter = ImageIter<'a>;
+    fn into_iter(self) -> ImageIter<'a> {
+        self.iter()
+    }
+}
+
 struct Row {
-    images: Vec<Image>,
+    images: Images,
     offsets: Vec<usize>,
     // Translation-major: neighboring basis-atom pairs occupy adjacent f64 lanes.
     powers: Vec<Real>,
@@ -101,7 +169,7 @@ fn neighbors(
     power_exponent: Real,
     cache: bool,
 ) -> Row {
-    let mut images = Vec::new();
+    let mut images = Images::default();
     let mut offsets = Vec::with_capacity(i + 2);
     offsets.push(0);
     let mut powers = if cache {
@@ -112,6 +180,7 @@ fn neighbors(
     let origin = mol.positions[i];
     for j in 0..=i {
         let p = mol.positions[j];
+        let r0 = (4.0 / 3.0) * model.vdw_radius(j, i);
         for (translation, t) in translations.iter().enumerate() {
             let v = [
                 p.x + t[0] - origin.x,
@@ -120,21 +189,19 @@ fn neighbors(
             ];
             let r2 = norm2(v);
             if r2 <= cutoff2 && r2 >= Real::EPSILON {
-                let power = if cache {
-                    ((4.0 / 3.0) * model.vdw_radius(j, i) / r2.sqrt()).powf(power_exponent)
-                } else {
-                    0.0
-                };
+                let ir = 1.0 / r2.sqrt();
+                let power = atm::pair_power(r0 * ir, power_exponent);
                 if cache {
                     powers[translation * (i + 1) + j] = power;
                 }
-                images.push(Image {
-                    atom: j,
-                    vector: v,
-                    r2,
-                    translation,
-                    power,
-                });
+                images.atom.push(j as u32);
+                images.translation.push(translation as u32);
+                images.dx.push(v[0]);
+                images.dy.push(v[1]);
+                images.dz.push(v[2]);
+                images.r2.push(r2);
+                images.ir.push(ir);
+                images.power.push(power);
             }
         }
         offsets.push(images.len());
@@ -211,6 +278,7 @@ fn translation_differences(mol: &Structure, translations: &[[Real; 3]]) -> Optio
     Some(differences)
 }
 
+#[cfg(test)]
 #[inline]
 fn geometry(
     rij2: Real,
@@ -290,8 +358,8 @@ pub(super) fn prepare(
     for (i, row) in plan.rows.iter().enumerate() {
         let mut start = 0;
         let mut work = 0;
-        for (end, image) in row.images.iter().enumerate() {
-            work += row.offsets[image.atom + 1];
+        for end in 0..row.images.len() {
+            work += row.offsets[row.images.atom[end] as usize + 1];
             if work >= CANDIDATES_PER_TASK {
                 plan.tasks.push(Task {
                     center: i,
@@ -348,19 +416,20 @@ impl Prepared {
             super::Error::InvalidInput("periodic D3 scratch size overflow".into())
         })?;
         let mut scratch = vec![0.0; count];
+        let pairs = PairTable::new::<D>(n, c6, dc6, execution)?;
         let kernel = kernel::Kernel {
             n,
             nt: self.nt,
             s9: self.s9,
-            alp: self.alp,
+            exponent: self.alp + 2.0,
+            third: (self.alp + 2.0) / 3.0,
             cutoff2: self.cutoff2,
             cartesian_multiplicity: self.cartesian_multiplicity,
             cached: !self.differences.is_empty(),
             rows: &self.rows,
             differences: &self.differences,
             model,
-            c6,
-            dc6,
+            pairs: &pairs,
         };
         execution.for_each_chunk_mut(&mut scratch, stride, |index, storage| {
             #[cfg(test)]
@@ -402,6 +471,50 @@ impl Prepared {
         }
         Ok(result)
     }
+}
+
+/// Basis-pair C6 data in packed lower-triangular order `a (a + 1) / 2 + b`, a >= b:
+/// `sc6 = sqrt|c6_ab|`, `dlog = [dc6_ab / c6_ab, dc6_ba / c6_ab]` (derivatives only).
+/// Removes the sqrt and all six `dc6/c6` divisions from the triangle loop.
+struct PairTable {
+    sc6: Vec<Real>,
+    dlog: Vec<[Real; 2]>,
+}
+impl PairTable {
+    fn new<const D: bool>(
+        n: usize,
+        c6: &[Real],
+        dc6: &[Real],
+        execution: &Execution,
+    ) -> Result<Self> {
+        let mut ranges = super::execution::pair_row_ranges(n);
+        ranges.sort_by_key(|r| r.start);
+        let blocks = execution.map(ranges.len(), |block| {
+            let rows = ranges[block].clone();
+            let size = tri(rows.end) - tri(rows.start);
+            let mut sc6 = Vec::with_capacity(size);
+            let mut dlog = Vec::with_capacity(if D { size } else { 0 });
+            for a in rows {
+                for b in 0..=a {
+                    let value = c6[a * n + b];
+                    sc6.push(value.abs().sqrt());
+                    if D {
+                        dlog.push(atm::pair_dlog(value, dc6[a * n + b], dc6[b * n + a]));
+                    }
+                }
+            }
+            (sc6, dlog)
+        })?;
+        let (sc6, dlog): (Vec<_>, Vec<_>) = blocks.into_iter().unzip();
+        Ok(Self {
+            sc6: sc6.concat(),
+            dlog: dlog.concat(),
+        })
+    }
+}
+#[inline]
+fn tri(a: usize) -> usize {
+    a * (a + 1) / 2
 }
 
 mod kernel;

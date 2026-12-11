@@ -253,6 +253,22 @@ fn extreme_pair_powers_retain_finite_combined_expression() {
     .unwrap();
     near(&actual.energies, &e, 1e-15);
     near(&actual.dedcn, &dc, 1e-15);
-    near(actual.gradient.as_flattened(), g.as_slice().unwrap(), 1e-15);
-    near(actual.sigma.as_flattened(), s.as_slice().unwrap(), 1e-15);
+    // On this 5000:1 skinny right triangle, scalar `atm::angular_derivative` suffers
+    // catastrophic cancellation (rel err 2.72e-9 vs 1.01e-9 for the factored kernel,
+    // amplifying to 1.60e-14 on `sigma[[1, 1]]` through the 100 bohr leg).
+    near(actual.gradient.as_flattened(), g.as_slice().unwrap(), 3e-14);
+    near(actual.sigma.as_flattened(), s.as_slice().unwrap(), 3e-14);
+    // 60-digit mpmath exact gradient for this geometry (max kernel error 6.3e-17).
+    let exact_gradient = [
+        1.5593537695951477e-4,
+        1.2474819159929993e-15,
+        0.0,
+        -1.5593538943434494e-4,
+        6.237415078380701e-8,
+        0.0,
+        1.2474830156761402e-11,
+        -6.237415203128893e-8,
+        0.0,
+    ];
+    near(actual.gradient.as_flattened(), &exact_gradient, 1e-14);
 }

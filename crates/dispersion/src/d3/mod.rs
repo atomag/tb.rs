@@ -452,7 +452,10 @@ impl D3Dispersion {
 
     /// Evaluate atom-resolved D3 energies whose sum is the total energy.
     pub fn energy_atomwise(&self, structure: &Structure) -> Result<Array1<Real>> {
-        if structure.periodic == PeriodicBoundary::None {
+        if structure.periodic == PeriodicBoundary::None
+            && structure.natoms < model::PARALLEL_MIN_ATOMS
+        {
+            // Tiny molecules take the serial reference paths; skip the pool hand-off.
             self.energy_atomwise_impl(structure)
         } else {
             self.execution
@@ -471,7 +474,8 @@ impl D3Dispersion {
                 &self.model.covalent_radii,
                 &self.execution,
             )?;
-            Ok(self.model.atomic_c6_values(&coordination))
+            self.model
+                .atomic_c6_values_parallel(&coordination, &self.execution)
         };
         let (c6, prepared) = if canonical.periodic == PeriodicBoundary::None {
             (coefficients()?, None)
@@ -649,7 +653,9 @@ impl D3Dispersion {
     }
 
     fn evaluate_derivatives(&self, structure: &Structure) -> Result<D3Evaluation> {
-        if structure.periodic == PeriodicBoundary::None {
+        if structure.periodic == PeriodicBoundary::None
+            && structure.natoms < model::PARALLEL_MIN_ATOMS
+        {
             self.evaluate_derivatives_impl(structure)
         } else {
             self.execution
@@ -668,7 +674,8 @@ impl D3Dispersion {
                 &self.model.covalent_radii,
                 &self.execution,
             )?;
-            Ok(self.model.atomic_c6_with_derivatives(&coordination))
+            self.model
+                .atomic_c6_with_derivatives_parallel(&coordination, &self.execution)
         };
         let (c6, prepared) = if canonical.periodic == PeriodicBoundary::None {
             (coefficients()?, None)
