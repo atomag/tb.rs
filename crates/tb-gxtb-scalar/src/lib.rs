@@ -35,8 +35,8 @@ mod tests {
 
     fn dispersion(charges: &[f64; 2], coefficient: &[f64; 1], parameters: &[f64; 8]) -> f64 {
         let [ai, bi, ci, di, aj, bj, cj, dj] = *parameters;
-        let left = dftd4::model::rev::charge_numerator([ai, bi, ci, di], charges[0]);
-        let right = dftd4::model::rev::charge_numerator([aj, bj, cj, dj], charges[1]);
+        let left = dispersion::d4::model::rev::charge_numerator([ai, bi, ci, di], charges[0]);
+        let right = dispersion::d4::model::rev::charge_numerator([aj, bj, cj, dj], charges[1]);
         coefficient[0] * left * right
     }
 

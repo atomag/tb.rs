@@ -5,7 +5,6 @@ members = [
     "crates/mctc",
     "crates/dispersion",
     "crates/dftd3",
-    "crates/dftd4",
     "crates/tb",
     "crates/tb-core",
     "crates/tb-scf",
@@ -93,6 +92,5 @@ tb-wgxtb = { path = "crates/tb-wgxtb", default-features = false }
 mctc = { version = "0.1.0", path = "crates/mctc", default-features = false }
 dispersion = { version = "0.1.0", path = "crates/dispersion", default-features = false }
 dftd3 = { version = "0.1.0", path = "crates/dftd3", default-features = false }
-dftd4 = { version = "0.1.0", path = "crates/dftd4", default-features = false }
 tb = { version = "0.1.0", path = "crates/tb", default-features = false }
 stda = { version = "0.1.0", path = "crates/stda", default-features = false }

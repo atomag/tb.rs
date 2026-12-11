@@ -10,5 +10,5 @@ description = "Scalar g-xTB energies and their Raman field-pair derivatives"
 mctc.workspace = true
 
 [dev-dependencies]
-dftd4.workspace = true
+dispersion.workspace = true
 tb-gxtb.workspace = true

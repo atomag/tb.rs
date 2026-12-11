@@ -7,6 +7,7 @@ use mctc::hyperdual::HyperDual;
 use mctc::io::Structure;
 use nalgebra::{Complex, Matrix3, Vector3};
 use ndarray::{Array2, Array4};
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -65,10 +66,7 @@ fn finish(partials: Partials) -> Vec<ImageRow<Matrix3<f64>>> {
             }
         }
     }
-    partials
-        .par_iter()
-        .enumerate()
-        .map(|(i, row)| {
+    let compute_row = |(i, row): (usize, &ImageRow<Partial>)| {
             let mut output = ImageRow::new();
             for (&key, p) in row {
                 if p.xx != Matrix3::zeros() {
@@ -96,8 +94,15 @@ fn finish(partials: Partials) -> Vec<ImageRow<Matrix3<f64>>> {
                 }
             }
             output
-        })
-        .collect()
+        };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        partials.par_iter().enumerate().map(compute_row).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        partials.iter().enumerate().map(compute_row).collect()
+    }
 }
 
 // The Cartesian part of one term is d²E/dr² projected along the edges,

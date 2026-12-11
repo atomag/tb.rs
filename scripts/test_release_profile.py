@@ -41,7 +41,7 @@ def test_unused_logging_dependencies_are_not_declared():
     for manifest_path in [
         "app/Cargo.toml",
         "crates/mctc/Cargo.toml",
-        "crates/dftd4/Cargo.toml",
+        "crates/dispersion/Cargo.toml",
         "crates/tb/Cargo.toml",
     ]:
         manifest = load_manifest(manifest_path)
@@ -50,7 +50,7 @@ def test_unused_logging_dependencies_are_not_declared():
 
 def test_internal_dependencies_disable_defaults_by_default():
     root = load_manifest("Cargo.toml")
-    for dep_name in ["mctc", "dftd4", "tb"]:
+    for dep_name in ["mctc", "dispersion", "tb"]:
         dep = root["workspace"]["dependencies"][dep_name]
         assert dep["default-features"] is False
 
