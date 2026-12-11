@@ -77,10 +77,9 @@ impl PeriodicPipelines {
             #[cfg(not(feature = "precompiled-shaders"))]
             source: wgpu::ShaderSource::Wgsl(source.into()),
             #[cfg(feature = "precompiled-shaders")]
-            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/d3_periodic.spv"
-            )))),
+            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(
+                crate::webgpu::precompiled_spv("d3_periodic"),
+            )),
         });
         let pipelines = PERIODIC_ENTRIES
             .iter()

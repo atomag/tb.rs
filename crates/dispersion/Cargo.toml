@@ -31,6 +31,7 @@ rayon = "1.11"
 default = []
 webgpu = ["dep:bytemuck", "dep:wgpu", "dep:pollster"]
 precompiled-shaders = ["webgpu", "wgpu/spirv", "dep:naga"]
+external-shader-pack = ["precompiled-shaders"]
 
 [build-dependencies]
 naga = { workspace = true, features = ["spv-out"], optional = true }

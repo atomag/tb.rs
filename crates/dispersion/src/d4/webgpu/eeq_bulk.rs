@@ -130,10 +130,7 @@ impl Kernels {
         #[cfg(feature = "precompiled-shaders")]
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("periodic EEQ SPIR-V"),
-            source: wgpu::util::make_spirv(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/d4_eeq_bulk.spv"
-            ))),
+            source: wgpu::util::make_spirv(crate::webgpu::precompiled_spv("d4_eeq_bulk")),
         });
         #[cfg(not(feature = "precompiled-shaders"))]
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

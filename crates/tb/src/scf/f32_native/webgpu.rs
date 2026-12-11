@@ -1167,7 +1167,8 @@ impl WebGpuShared {
         #[cfg(feature = "precompiled-shaders")]
         let source = wgpu::ShaderSource::SpirV(Cow::Owned(
             kernel
-                .spirv
+                .spirv_bytes()
+                .unwrap_or_else(|err| panic!("{err}"))
                 .chunks_exact(4)
                 .map(|word| u32::from_le_bytes(word.try_into().expect("SPIR-V word")))
                 .collect(),

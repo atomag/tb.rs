@@ -64,6 +64,7 @@ webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:tb-shaders", "dep:nag
 # Native product builds compile checked-in WGSL to SPIR-V in build.rs and do
 # not retain the shader text in the linked binary.
 precompiled-shaders = ["webgpu", "tb-shaders/precompiled-shaders"]
+external-shader-pack = ["precompiled-shaders", "tb-shaders/external-shader-pack"]
 openblas-eigensolver = ["algebra/system-openblas"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []

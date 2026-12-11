@@ -68,10 +68,7 @@ impl Kernels {
         #[cfg(feature = "precompiled-shaders")]
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("EEQ2019 projected CG and response SPIR-V"),
-            source: wgpu::util::make_spirv(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/d4_eeq2019.spv"
-            ))),
+            source: wgpu::util::make_spirv(crate::webgpu::precompiled_spv("d4_eeq2019")),
         });
         #[cfg(not(feature = "precompiled-shaders"))]
         let module = {

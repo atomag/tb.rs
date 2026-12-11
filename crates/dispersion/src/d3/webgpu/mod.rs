@@ -264,10 +264,9 @@ impl GpuD3Context {
             #[cfg(not(feature = "precompiled-shaders"))]
             source: wgpu::ShaderSource::Wgsl(WGSL.into()),
             #[cfg(feature = "precompiled-shaders")]
-            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/d3_molecular.spv"
-            )))),
+            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(
+                crate::webgpu::precompiled_spv("d3_molecular"),
+            )),
         });
         let pipelines = ENTRIES
             .iter()

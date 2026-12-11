@@ -171,15 +171,10 @@ impl GpuD4Context {
             layouts.push(layout);
         }
         #[cfg(feature = "precompiled-shaders")]
-        let modules = [
-            include_bytes!(concat!(env!("OUT_DIR"), "/d4_standalone.spv")).as_slice(),
-            include_bytes!(concat!(env!("OUT_DIR"), "/d4_reference.spv")).as_slice(),
-            include_bytes!(concat!(env!("OUT_DIR"), "/d4_geometry.spv")).as_slice(),
-        ]
-        .map(|bytes| {
+        let modules = ["d4_standalone", "d4_reference", "d4_geometry"].map(|name| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("canonical D4 SPIR-V"),
-                source: wgpu::util::make_spirv(bytes),
+                source: wgpu::util::make_spirv(crate::webgpu::precompiled_spv(name)),
             })
         });
         #[cfg(not(feature = "precompiled-shaders"))]
@@ -262,10 +257,7 @@ impl GpuD4Context {
         #[cfg(feature = "precompiled-shaders")]
         let periodic_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("periodic fast D4 SPIR-V"),
-            source: wgpu::util::make_spirv(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/d4_periodic_fast.spv"
-            ))),
+            source: wgpu::util::make_spirv(crate::webgpu::precompiled_spv("d4_periodic_fast")),
         });
         #[cfg(not(feature = "precompiled-shaders"))]
         let periodic_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

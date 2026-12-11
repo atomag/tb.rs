@@ -15,6 +15,7 @@ workspace = true
 default = []
 wgxtb = []
 precompiled-shaders = ["naga/spv-out"]
+external-shader-pack = ["precompiled-shaders"]
 
 [build-dependencies]
 naga = { workspace = true, features = ["wgsl-in"] }
