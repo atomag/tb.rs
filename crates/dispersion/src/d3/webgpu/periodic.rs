@@ -16,6 +16,10 @@ const PERIODIC_ENTRIES: [&str; 9] = [
     "periodic_result",
 ];
 
+// One owner per scan lane. The next batch reuses the same edge storage.
+const BATCH_ROWS: u32 = 64;
+const LANE_OFFSETS: u32 = 64;
+
 /// Cartesian-gradient convention for repeated basis indices in ATM image triples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeriodicGradientConvention {
@@ -108,8 +112,8 @@ impl PeriodicPipelines {
 /// All lattice inverse/image bounds, neighbor distances/lists, CN, C6, energy,
 /// gradient and virial stages execute on the GPU. Cell input is three packed
 /// vec4<f32> lattice columns in bohr; each fourth component is unused. Repeated
-/// resident evaluations reuse the admitted workspace. Geometry admission reads
-/// the device edge count before growing the buffer. The maximum image extent
+/// evaluations reuse one ATM buffer for 64 owners at a time. The device
+/// scan rejects overflow without a count readback. The maximum image extent
 /// is 32 per periodic axis. Downstream consumers must require header.w == 0.
 /// BJ, CSO and Z differentiate the periodic ATM energy including repeated images.
 ///
@@ -118,10 +122,10 @@ impl PeriodicPipelines {
 /// energy, CN derivative, gradient and virial in registers, so no per-edge scatter or
 /// gather is needed. Basis-pair C6 records (`N * N * 16` bytes) are owned by this model.
 pub struct GpuPeriodicD3 {
-    base: GpuD3,
+    base: DeviceData,
     pipelines: Arc<PeriodicPipelines>,
     workspace: std::sync::Mutex<(wgpu::BindGroup, u64)>,
-    uniform: wgpu::Buffer,
+    atm_cutoff: f32,
     images: wgpu::Buffer,
     pair_table: wgpu::Buffer,
     flags: PeriodicBoundary,
@@ -244,56 +248,24 @@ impl GpuPeriodicD3 {
             return Err(error("BJ requires energy-consistent periodic ATM forces"));
         }
         let n = structure.natoms as u64;
-        let image_bytes = (8 + n) * 16;
-        let partial_bytes = workspace_bytes(n, 0)?;
-        let table_bytes = n
-            .checked_mul(n)
-            .and_then(|v| v.checked_mul(16))
-            .ok_or_else(|| error("periodic C6 table size overflow"))?;
-        admit(&context, partial_bytes)?;
+        let packed = pack_damping(damping)?;
+        let atm_cutoff = atm_radius(packed, cutoff)?;
+        let atm = atm_cutoff > 0.0;
+        let partial_bytes = cell.workspace(&context, n, atm_cutoff)?;
+        let image_bytes = (8 + if atm { n } else { 0 }) * 16;
+        let table_bytes = n * n * 16;
         admit(&context, image_bytes)?;
         admit(&context, table_bytes)?;
-        let packed_damping = pack_damping(damping)?;
-        let mut molecule = structure.clone();
-        molecule.periodic = PeriodicBoundary::None;
-        molecule.lattice = None;
-        let base = GpuD3::new_with_damping(Arc::clone(&context), &molecule, damping, cutoff)?;
+        let base = DeviceData::new(
+            Arc::clone(&context),
+            structure,
+            packed,
+            cutoff,
+            cell.mask,
+            row_stride(n, atm),
+            convention == PeriodicGradientConvention::EnergyDerivative,
+        )?;
         let pipelines = PeriodicPipelines::get(&context).await?;
-        let ns = base
-            .atomic_numbers
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
-        let axis_mask = match structure.periodic {
-            PeriodicBoundary::Chain => 1,
-            PeriodicBoundary::Slab => 3,
-            PeriodicBoundary::Bulk => 7,
-            PeriodicBoundary::None => unreachable!(),
-        };
-        let config = Config {
-            dims: [n as u32, ns as u32, 0, axis_mask],
-            scales: packed_damping.scales,
-            damping: packed_damping.parameters,
-            cutoffs: [
-                (cutoff.coordination * cutoff.coordination) as f32,
-                (cutoff.two_body * cutoff.two_body) as f32,
-                (cutoff.three_body * cutoff.three_body) as f32,
-                0.0,
-            ],
-            flags: [
-                packed_damping.scheme,
-                u32::from(convention == PeriodicGradientConvention::EnergyDerivative),
-                0,
-                0,
-            ],
-        };
-        let uniform = context
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("periodic D3 config"),
-                contents: bytemuck::bytes_of(&config),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
         let allocate = |label, size| {
             context.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -309,27 +281,25 @@ impl GpuPeriodicD3 {
         let pair_table = allocate("periodic D3 basis-pair C6 records", table_bytes);
         context
             .queue
-            .write_buffer(&images, 0, bytemuck::cast_slice(&cell));
-        let bind_group =
-            periodic_group(&base, &pipelines, &uniform, &pair_table, &partial, &images);
-        let allocated_bytes = base.allocated_bytes + image_bytes + table_bytes + uniform.size();
+            .write_buffer(&images, 0, bytemuck::cast_slice(&cell.columns));
+        let bind_group = periodic_group(&base, &pipelines, &pair_table, &partial, &images);
+        let allocated_bytes = base.allocated_bytes + image_bytes + table_bytes;
         let model = Self {
             base,
             pipelines,
             workspace: std::sync::Mutex::new((bind_group, partial_bytes)),
-            uniform,
+            atm_cutoff,
             images,
             pair_table,
             flags: structure.periodic,
             convention,
             allocated_bytes,
         };
-        model.reserve_neighbors().await?;
         Ok(model)
     }
     /// Atom count of the fixed periodic basis.
     pub fn natoms(&self) -> usize {
-        self.base.natoms()
+        self.base.atomic_numbers.len()
     }
     /// Chosen Cartesian-gradient convention.
     pub fn gradient_convention(&self) -> PeriodicGradientConvention {
@@ -339,23 +309,52 @@ impl GpuPeriodicD3 {
     pub fn allocated_bytes(&self) -> u64 {
         self.allocated_bytes + self.workspace.lock().unwrap().1
     }
+
+    /// Device storage for a new periodic model, excluding readback staging.
+    pub fn resident_bytes(
+        context: &GpuD3Context,
+        structure: &Structure,
+        damping: D3DampingParameters,
+        cutoff: D3Cutoff,
+    ) -> GpuResult<u64> {
+        let cell = cell_data(structure)?;
+        let n = structure.natoms as u64;
+        let radius = atm_radius(pack_damping(damping)?, cutoff)?;
+        let atm = radius > 0.0;
+        let workspace = cell.workspace(context, n, radius)?;
+        let pairs = 16 * n * n;
+        admit(context, pairs)?;
+        let mut elements = [false; 256];
+        for element in &structure.elements {
+            elements[usize::from(element.atomic_number())] = true;
+        }
+        let species = elements.into_iter().filter(|&present| present).count() as u64;
+        // Config, topology, positions, weights, results and reference tables.
+        let base = std::mem::size_of::<Config>() as u64
+            + n * (std::mem::size_of::<Atom>() as u64 + 16 + 64)
+            + 16 * (5 + 2 * n)
+            + 200 * species * species;
+        let images = 16 * (8 + if atm { n } else { 0 });
+        Ok(base + images + pairs + workspace)
+    }
     /// Shared device context for encoder and consumer composition.
     pub fn context(&self) -> &Arc<GpuD3Context> {
-        self.base.context()
+        &self.base.context
     }
     /// GPU Cartesian positions in the same packed vec4 format as molecular D3.
     pub fn positions_buffer(&self) -> &wgpu::Buffer {
-        self.base.positions_buffer()
+        &self.base.positions
     }
     /// First 48 bytes contain three packed lattice columns. GPU producers must
-    /// write only this header; the rest is owned by D3's image workspace.
+    /// write only this header. At byte 112 the device reports four u32
+    /// words for peak batch edges (low, high), overflow and next owner.
     pub fn cell_buffer(&self) -> &wgpu::Buffer {
         &self.images
     }
     /// Resident result buffer with the same layout as [`GpuD3::result_buffer`].
     /// Sigma includes explicit periodic image vectors.
     pub fn result_buffer(&self) -> &wgpu::Buffer {
-        self.base.result_buffer()
+        &self.base.output
     }
     /// Resident basis-pair C6 records for GPU diagnostics: `N * N` vec4<f32>
     /// `[sqrt(C6), (dC6/dCN_i)/sqrt(C6), (dC6/dCN_j)/sqrt(C6), 4/3 R_vdW]`.
@@ -369,122 +368,61 @@ impl GpuPeriodicD3 {
             return Err(error("periodic axes changed"));
         }
         let cell = cell_data(structure)?;
-        let mut molecule = structure.clone();
-        molecule.periodic = PeriodicBoundary::None;
-        molecule.lattice = None;
-        self.base.update_geometry(&molecule)?;
-        self.context()
-            .queue
-            .write_buffer(&self.images, 0, bytemuck::cast_slice(&cell));
-        #[cfg(not(target_arch = "wasm32"))]
-        pollster::block_on(self.reserve_neighbors())?;
-        Ok(())
-    }
-
-    /// Count the current resident geometry and admit its compact workspace.
-    /// Submit GPU input writes before this call. Browser callers must await
-    /// admission after uploading a geometry that needs more neighbor records.
-    pub async fn reserve_neighbors(&self) -> GpuResult<()> {
-        use std::task::{Poll, Waker};
         let context = self.context();
-        let mut encoder = context.device.create_command_encoder(&Default::default());
-        self.encode_stages(&mut encoder, 0..3);
-        context.queue.submit([encoder.finish()]);
-        let state = Arc::new(std::sync::Mutex::new((None, None::<Waker>)));
-        let result = Arc::clone(&state);
-        wgpu::util::DownloadBuffer::read_buffer(
-            &context.device,
-            &context.queue,
-            &self.images.slice(112..120),
-            move |value| {
-                let mut slot = result.lock().unwrap();
-                slot.0 =
-                    Some(value.map(|bytes| u64::from_le_bytes(bytes[..8].try_into().unwrap())));
-                if let Some(waker) = slot.1.take() {
-                    waker.wake();
-                }
-            },
-        );
-        #[cfg(not(target_arch = "wasm32"))]
+        let bytes = cell.workspace(context, self.natoms() as u64, self.atm_cutoff)?;
+        self.base.update_geometry(structure)?;
         context
-            .device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(110)),
-            })
-            .map_err(error)?;
-        let count = std::future::poll_fn(|cx| {
-            let mut slot = state.lock().unwrap();
-            if let Some(value) = slot.0.take() {
-                Poll::Ready(value)
-            } else {
-                slot.1 = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        })
-        .await
-        .map_err(error)?;
-        let bytes = workspace_bytes(self.natoms() as u64, count)?;
-        admit(context, bytes)?;
+            .queue
+            .write_buffer(&self.images, 0, bytemuck::cast_slice(&cell.columns));
         let mut workspace = self.workspace.lock().unwrap();
         if bytes > workspace.1 {
-            let scope = context
-                .device
-                .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let buffer = context.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("periodic D3 compact image workspace"),
+                label: Some("periodic D3 image workspace"),
                 size: bytes,
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             });
-            let status = scope.pop();
-            // Release the lock before awaiting the device allocation status.
-            drop(workspace);
-            if let Some(cause) = status.await {
-                return Err(error(format!(
-                    "cannot allocate {bytes} periodic workspace bytes: {cause}"
-                )));
-            }
             let group = periodic_group(
                 &self.base,
                 &self.pipelines,
-                &self.uniform,
                 &self.pair_table,
                 &buffer,
                 &self.images,
             );
-            workspace = self.workspace.lock().unwrap();
-            if bytes > workspace.1 {
-                *workspace = (group, bytes);
-            }
+            *workspace = (group, bytes);
         }
         Ok(())
     }
-    /// Encode complete periodic evaluation, without buffer allocation, submission,
-    /// readback, CPU neighbor construction or CPU dispersion evaluation.
+    /// Encode the complete evaluation with no allocation or host synchronization.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        self.encode_stages(encoder, 0..PERIODIC_ENTRIES.len());
-    }
-
-    fn encode_stages(&self, encoder: &mut wgpu::CommandEncoder, stages: std::ops::Range<usize>) {
         let n = self.natoms() as u32;
         let workspace = self.workspace.lock().unwrap();
-        for index in stages {
-            let pipeline = &self.pipelines.pipelines[index];
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(PERIODIC_ENTRIES[index]),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &workspace.0, &[]);
-            match index {
-                0 | 2 | 8 => pass.dispatch_workgroups(1, 1, 1),
-                3 => pass.dispatch_workgroups(n.div_ceil(8), n.div_ceil(8), 1),
-                4 | 5 => pass.dispatch_workgroups(n, 4, 1),
-                6 => pass.dispatch_workgroups(n.div_ceil(64), 1, 1),
-                _ => pass.dispatch_workgroups(n, 1, 1),
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("D3 periodic dispersion"),
+            timestamp_writes: None,
+        });
+        pass.set_bind_group(0, &workspace.0, &[]);
+        let mut dispatch = |stage: usize, x, y| {
+            pass.set_pipeline(&self.pipelines.pipelines[stage]);
+            pass.dispatch_workgroups(x, y, 1);
+        };
+        dispatch(0, 1, 1);
+        dispatch(1, n, 1);
+        dispatch(3, n.div_ceil(8), n.div_ceil(8));
+        let stripes = n.div_ceil(64).min(4);
+        if self.atm_cutoff > 0.0 {
+            for start in (0..n).step_by(BATCH_ROWS as usize) {
+                let rows = (n - start).min(BATCH_ROWS);
+                dispatch(2, 1, 1);
+                dispatch(4, rows, stripes);
+                dispatch(5, rows, 4);
             }
+        } else {
+            dispatch(4, n, stripes);
         }
+        dispatch(6, n.div_ceil(64), 1);
+        dispatch(7, n, 1);
+        dispatch(8, 1, 1);
     }
     /// Encode copies of GPU-resident positions and cell, followed by the full D3
     /// graph. No host round trip; both sources must belong to this context's device.
@@ -536,17 +474,59 @@ impl GpuPeriodicD3 {
         })
     }
 }
-/// Workspace: 109 vec4 per atom (8 five-vec4 tile slots, five-vec4 totals and 64
-/// per-thread edge offsets) plus 32 bytes per ATM edge.
-fn workspace_bytes(atoms: u64, edges: u64) -> GpuResult<u64> {
-    edges
-        .checked_mul(32)
-        .and_then(|bytes| bytes.checked_add(atoms * 109 * 16))
-        .ok_or_else(|| {
-            error(format!(
-                "workspace overflow for {edges} edges and {atoms} atoms"
-            ))
-        })
+
+fn atm_radius(damping: PackedDamping, cutoff: D3Cutoff) -> GpuResult<f32> {
+    if damping.scales[2] == 0.0 {
+        return Ok(0.0);
+    }
+    let r = cutoff.three_body as f32;
+    if !r.is_finite() || r <= 0.0 {
+        return Err(error("invalid f32 ATM cutoff"));
+    }
+    Ok(r)
+}
+
+struct CellData {
+    mask: u32,
+    columns: [[f32; 4]; 3],
+    spacing: [f32; 3],
+}
+
+impl CellData {
+    fn workspace(&self, context: &GpuD3Context, n: u64, cutoff: f32) -> GpuResult<u64> {
+        // At most 63 images per axis pass the shader's extent check.
+        // Both the edge count per row and the 4N² pair words must fit u32.
+        let max_images = 63u64.pow(self.mask.count_ones());
+        if n == 0 || n > u64::from(u32::MAX) / max_images || n > 32_767 {
+            return Err(error("periodic D3 atom count outside the row index domain"));
+        }
+        let header = 16 * n * u64::from(row_stride(n, cutoff != 0.0));
+        admit(context, header)?;
+        if cutoff == 0.0 {
+            return Ok(header);
+        }
+        // Project each lattice vector off the remaining columns. With earlier
+        // indices fixed, a sphere intersects at most floor(2R/h)+1 planes
+        // spaced h apart. Only accepted edges need storage. The wider search
+        // intervals for unwrapped inputs do not change the physical cutoff.
+        let mut edges = n * n.min(u64::from(BATCH_ROWS));
+        for &h in &self.spacing[..self.mask.count_ones() as usize] {
+            let width = 2.0 * cutoff / h;
+            let rounded = width + 16.0 * f32::EPSILON * (1.0 + width);
+            edges *= rounded.floor().min(62.0) as u64 + 1;
+        }
+        let limits = context.device.limits();
+        let limit = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        let room = (limit - header) / 32;
+        Ok(header + 32 * edges.min(room))
+    }
+}
+
+fn row_stride(n: u64, atm: bool) -> u32 {
+    let pair_slots = 5 * n.div_ceil(64).min(4) as u32;
+    pair_slots + if atm { LANE_OFFSETS } else { 0 }
 }
 
 fn admit(context: &GpuD3Context, bytes: u64) -> GpuResult<()> {
@@ -563,15 +543,14 @@ fn admit(context: &GpuD3Context, bytes: u64) -> GpuResult<()> {
 }
 
 fn periodic_group(
-    base: &GpuD3,
+    base: &DeviceData,
     pipelines: &PeriodicPipelines,
-    uniform: &wgpu::Buffer,
     pair_table: &wgpu::Buffer,
     partial: &wgpu::Buffer,
     images: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     let buffers = [
-        uniform,
+        &base.static_buffers[0],
         &base.positions,
         &base.static_buffers[1],
         &base.static_buffers[2],
@@ -598,31 +577,58 @@ fn periodic_group(
         })
 }
 
-fn cell_data(structure: &Structure) -> GpuResult<[[f32; 4]; 3]> {
-    crate::d3::validate_coordinates(structure).map_err(error)?;
-    if structure.periodic == PeriodicBoundary::None {
-        return Err(error("periodic D3 needs active lattice directions"));
-    }
-    let cell = structure
+fn cell_data(structure: &Structure) -> GpuResult<CellData> {
+    let mask = match structure.periodic {
+        PeriodicBoundary::Chain => 1u32,
+        PeriodicBoundary::Slab => 3,
+        PeriodicBoundary::Bulk => 7,
+        PeriodicBoundary::None => return Err(error("periodic D3 needs active lattice directions")),
+    };
+    let lattice = structure
         .lattice
         .as_ref()
-        .ok_or_else(|| error("periodic D3 needs a lattice"))?;
-    if cell
-        .vectors
-        .iter()
-        .any(|x| !x.is_finite() || x.abs() > 4096.0)
-        || cell.vectors.determinant().abs() < 1e-3
+        .ok_or_else(|| error("missing D3 cell"))?;
+    let mut columns = [[0.0; 4]; 3];
+    for (i, column) in columns
+        .iter_mut()
+        .enumerate()
+        .take(mask.count_ones() as usize)
     {
-        return Err(error("invalid or singular periodic lattice"));
+        for r in 0..3 {
+            let x = lattice.vectors[(r, i)] as f32;
+            if !x.is_finite() || x.abs() > 4096.0 {
+                return Err(error("invalid periodic lattice"));
+            }
+            column[r] = x;
+        }
     }
-    Ok(std::array::from_fn(|c| {
-        [
-            cell.vectors[(0, c)] as f32,
-            cell.vectors[(1, c)] as f32,
-            cell.vectors[(2, c)] as f32,
-            0.0,
-        ]
-    }))
+    let [a, b, c] = columns.map(|v| nalgebra::Vector3::new(v[0], v[1], v[2]));
+    let (measure, spacing) = match structure.periodic {
+        PeriodicBoundary::Chain => {
+            let length = a.norm();
+            (length, [length, 0.0, 0.0])
+        }
+        PeriodicBoundary::Slab => {
+            let area = a.cross(&b).norm();
+            let h = b.norm();
+            (area, [area / h, h, 0.0])
+        }
+        _ => {
+            let bc = b.cross(&c);
+            let volume = a.dot(&bc).abs();
+            let area = bc.norm();
+            let h = c.norm();
+            (volume, [volume / area, area / h, h])
+        }
+    };
+    if !measure.is_finite() || measure < 1e-3 {
+        return Err(error("singular periodic lattice"));
+    }
+    Ok(CellData {
+        mask,
+        columns,
+        spacing,
+    })
 }
 #[cfg(test)]
 mod tests;

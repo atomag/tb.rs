@@ -278,11 +278,13 @@ impl D3AnalyticalHessian {
         } else {
             0.0
         });
+        let model = D3Dispersion::new(parameters, structure)?.with_cutoff(cutoff)?;
+        let canonical = model.validated_structure(structure)?.into_owned();
         // Both translation representations coexist during phase packing. A row can
         // contain every atom in every ATM image, including spare Vec capacity.
-        let images = geometry::image_count(structure, max_cutoff).map_err(Error::InvalidInput)?;
+        let images = geometry::image_count(&canonical, max_cutoff).map_err(Error::InvalidInput)?;
         let atm_images = if atm_active {
-            geometry::image_count(structure, cutoff.three_body).map_err(Error::InvalidInput)?
+            geometry::image_count(&canonical, cutoff.three_body).map_err(Error::InvalidInput)?
         } else {
             0
         };
@@ -293,8 +295,6 @@ impl D3AnalyticalHessian {
                 .saturating_mul(3 * row_bytes),
         );
         admit(structure.natoms, 8, image_bytes)?;
-        let model = D3Dispersion::new(parameters, structure)?.with_cutoff(cutoff)?;
-        let canonical = model.validated_structure(structure)?.into_owned();
         let translations = super::d3_translations_for_cutoff(&canonical, cutoff.coordination)?;
         let cn = super::ncoord::coordination_numbers_parallel(
             &canonical,
@@ -305,7 +305,7 @@ impl D3AnalyticalHessian {
         )?;
         let pairs = model.model.c6_curvature(&cn);
         let mut wraps = vec![Vector3::zeros(); structure.natoms];
-        if let Some(l) = &structure.lattice {
+        if let Some(l) = &canonical.lattice {
             if structure.periodic != mctc::io::PeriodicBoundary::None {
                 let inv = l
                     .vectors

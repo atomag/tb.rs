@@ -45,10 +45,9 @@ struct PeriodicParams {
     cutoffs: [f32; 4],
     pair: [f32; 4],
     atm: [f32; 4],
-    widths: [f32; 4],
+    widths: [f32; 2],
+    batch: [u32; 2],
 }
-
-const STATUS_ATM_OVERFLOW: u32 = 16;
 
 /// Largest atom count whose pair planes stay inside 32-bit shader indices.
 const INDEX_ATOMS: u64 = 23_170;
@@ -56,9 +55,31 @@ const INDEX_ATOMS: u64 = 23_170;
 const C6_ENTRY_BYTES: u64 = 16;
 /// Bytes per periodic ATM neighbor slot: three vec4 precomputed edge records and one index.
 const ATM_SLOT_BYTES: u64 = 52;
-/// Per-atom device records: descriptor, metadata, species, response scratch,
-/// high/low result, retained readback, coordinates and charge.
-const ATOM_BYTES: u64 = 64 + 16 + 4 + 2 * 128 + 2 * 2 * 128 + 16 + 4;
+const ATM_OWNERS: usize = 64;
+const PARAM_BYTES: usize = size_of::<PeriodicParams>();
+
+fn uniform_bytes(n: usize, atm: bool, stride: usize) -> usize {
+    let batches = if atm { n.div_ceil(ATM_OWNERS) } else { 1 };
+    (batches - 1) * stride + PARAM_BYTES
+}
+const TOTAL_BYTES: u64 = 2 * 128;
+const STATUS_BYTES: u64 = 4;
+
+#[derive(Clone, Copy)]
+pub(super) enum Terminal {
+    Fixed,
+    Refined,
+    Molecular,
+}
+impl Terminal {
+    fn bytes(self, n: usize) -> usize {
+        match self {
+            Self::Fixed => 0,
+            Self::Refined => 4 * n + 16,
+            Self::Molecular => 68 * n + 32,
+        }
+    }
+}
 
 /// Resident dense C6 planes: the live plane, plus a neutral-charge plane when
 /// an active ATM term uses neutral references.
@@ -74,61 +95,137 @@ pub(super) fn binding_limit(limits: &wgpu::Limits) -> u64 {
         .min(limits.max_buffer_size)
 }
 
-/// Largest atom count the device holds: the C6 planes are the only O(N^2)
-/// buffer and must fit one storage binding and the 32-bit pair index.
+/// Upper bound from the C6 storage binding and 32-bit pair indices.
+/// The cell-dependent ATM and EEQ buffers have separate limits.
 pub(super) fn admitted_atoms(limits: &wgpu::Limits, planes: u64) -> u64 {
     (binding_limit(limits) / (C6_ENTRY_BYTES * planes))
         .isqrt()
         .min(INDEX_ATOMS)
 }
 
-/// First periodic ATM neighbor row length: twice the mean neighbor count of
-/// the ATM sphere, with a floor that covers dense local environments. Rows
-/// grow on device-reported overflow.
-fn atm_rows(natoms: usize, volume: f64, disp3: f64) -> usize {
-    let mean = if volume > 1.0e-6 {
-        let sphere = (4.0 / 3.0) * std::f64::consts::PI * disp3.powi(3);
-        ((natoms as f64 / volume) * sphere * 2.0).ceil() as usize
-    } else {
-        0
+// A ball of diameter D intersects at most floor(D/h)+1 parallel lattice
+// planes at spacing h. Repeat within each plane and then along each line.
+// The smallest bound over column orders handles skew cells without a density
+// assumption. Only the origin image of the central atom is always absent.
+fn atm_rows(
+    n: usize,
+    cell: &nalgebra::Matrix3<f32>,
+    boundary: PeriodicBoundary,
+    cutoff: f32,
+) -> usize {
+    let diameter = 2. * super::geometry::padded_cutoff(cutoff);
+    let count = |spacing: f32| ((diameter / spacing).floor() as usize).saturating_add(1);
+    let d = match boundary {
+        PeriodicBoundary::None => return 0,
+        PeriodicBoundary::Chain => 1,
+        PeriodicBoundary::Slab => 2,
+        PeriodicBoundary::Bulk => 3,
     };
-    mean.max(2048)
+    let mut images = usize::MAX;
+    for i in 0..d {
+        let length = cell.column(i).norm();
+        let line = count(length);
+        if d == 1 {
+            images = line;
+        }
+        for j in 0..d {
+            if i == j {
+                continue;
+            }
+            let area = cell.column(i).cross(&cell.column(j)).norm();
+            let mut bound = line.saturating_mul(count(area / length));
+            if d == 3 {
+                bound = bound.saturating_mul(count(cell.determinant().abs() / area));
+            }
+            images = images.min(bound);
+        }
+    }
+    n.saturating_mul(images).saturating_sub(1).max(1)
 }
 
-/// Model of the retained device bytes before any ATM row growth:
-/// `planes * 16 * N^2` C6 planes, `N * 868` per-atom records and, for a
-/// periodic ATM term, `52 * N * rows` neighbor slots. `cell_volume` is the
-/// periodic cell volume in Bohr^3, `None` for a molecule.
-pub(super) fn resident_bytes(
-    natoms: usize,
-    options: &Options,
-    cell_volume: Option<f64>,
-) -> GpuResult<u64> {
+/// Estimate the standard EEQ-D4 pass. The image box bounds the pruned stencil.
+/// EEQ owns the position and charge buffers and accounts for them separately.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn resident_bytes(s: &Structure, options: &Options) -> GpuResult<u64> {
+    validate_topology(s)?;
     let (_, atm, _) = options.packed()?;
-    let n = natoms as u64;
-    let rows = cell_volume.filter(|_| atm[2] != 0.0).map_or(0, |volume| {
-        atm_rows(natoms, volume, options.cutoff.disp3) as u64
-    });
-    Ok((c6_planes(options)? * C6_ENTRY_BYTES)
-        .saturating_mul(n)
-        .saturating_mul(n)
-        .saturating_add(n.saturating_mul(ATOM_BYTES + ATM_SLOT_BYTES * rows)))
+    let n = s.natoms as u64;
+    let periodic = s.periodic != PeriodicBoundary::None;
+    let active = atm[2] != 0.0;
+    let planes =
+        1 + u64::from(options.atm_charges == AtmCharges::Neutral && active && (periodic || n >= 3));
+    let mut counts = [0_u64; 104];
+    for e in &s.elements {
+        let z = e.atomic_number();
+        if !(1..=103).contains(&z) {
+            return Err(error("unsupported GPU EEQ atomic number"));
+        }
+        counts[z as usize] = crate::d4::reference::reference_count_for_element(z) as u64;
+    }
+    let u = counts.iter().filter(|&&c| c != 0).count() as u64;
+    let refs = counts.iter().sum::<u64>();
+    let m = counts.into_iter().max().unwrap_or(0);
+    let tables = 32 * u + 16 * refs + 4 * (u * u + refs * refs);
+    let neighbors = if periodic {
+        0
+    } else if active && n >= 256 {
+        4 * n * (2 + n.div_ceil(32))
+    } else {
+        4
+    };
+    let scratch = (8 * (1 + planes) * n * m).max(TOTAL_BYTES + 256 * n + neighbors);
+    let mut bytes = C6_ENTRY_BYTES * planes * n * n
+        + tables
+        + scratch
+        + 84 * n
+        + 2 * (TOTAL_BYTES * (1 + n) + STATUS_BYTES)
+        + Terminal::Refined.bytes(s.natoms) as u64
+        + 2 * 32;
+    if !periodic {
+        bytes += 32 + 2 * 64 + 2 * size_of::<Task>() as u64;
+    } else {
+        let cell = super::geometry::device_cell(s)?;
+        let inverse = cell
+            .try_inverse()
+            .ok_or_else(|| error("singular D4 lattice"))?;
+        let r = (options.cutoff.cn as f32)
+            .max(options.cutoff.disp2 as f32)
+            .max(if active {
+                options.cutoff.disp3 as f32
+            } else {
+                0.
+            });
+        let dim = mctc::lattice::periodic_flags(s.periodic)
+            .into_iter()
+            .filter(|&p| p)
+            .count();
+        let images = super::geometry::image_bounds(&cell, &inverse, dim, r)?.1;
+        // WebGPU guarantees uniform offsets aligned to 256 bytes or less.
+        bytes += 2 * uniform_bytes(s.natoms, active, 256) as u64 + 16 * images.min(16_777_216);
+        if active {
+            let rows = atm_rows(s.natoms, &cell, s.periodic, options.cutoff.disp3 as f32) as u64;
+            let owners = n.min(ATM_OWNERS as u64);
+            let slots = owners.saturating_mul(rows).min(u64::from(u32::MAX) / 3);
+            bytes += 4 * owners + ATM_SLOT_BYTES * slots;
+        } else {
+            bytes += 16 + 4;
+        }
+    }
+    Ok(bytes)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Stages {
+    Complete,
+    BeforeAdjoint,
+    Energy,
+    AfterEnergy,
 }
 
 struct PeriodicFastState {
     dispatch: [u32; 3],
     atm_enabled: bool,
-    atm_cap: usize,
-    hard_max_cap: usize,
-    direct_bytes: u64,
-    params_base: PeriodicParams,
-    params_sigma: wgpu::Buffer,
-    params_no_sigma: wgpu::Buffer,
-    atm_nbr_vecs: wgpu::Buffer,
-    atm_nbr_meta: wgpu::Buffer,
-    atoms: wgpu::Buffer,
-    metadata: wgpu::Buffer,
-    direct: wgpu::Buffer,
+    stride: u32,
     groups_sigma: [wgpu::BindGroup; 2],
     groups_no_sigma: [wgpu::BindGroup; 2],
 }
@@ -155,7 +252,6 @@ pub struct GpuD4 {
     dispatches: [[u32; 3]; 8],
     neighbor_active: bool,
     compact: bool,
-    eeq_terminal_tail: bool,
     positions: wgpu::Buffer,
     charges: wgpu::Buffer,
     result: wgpu::Buffer,
@@ -163,15 +259,15 @@ pub struct GpuD4 {
     factors: wgpu::Buffer,
     staging: wgpu::Buffer,
     groups: Vec<wgpu::BindGroup>,
-    group0_no_sigma: wgpu::BindGroup,
-    group2_no_sigma: wgpu::BindGroup,
+    no_sigma: Option<[wgpu::BindGroup; 2]>,
+    energy: Option<(wgpu::BindGroup, wgpu::Buffer)>,
     periodic_fast: Option<PeriodicFastState>,
-    _owned: Vec<wgpu::Buffer>,
+    allocation_count: usize,
     bytes: u64,
     owns_inputs: bool,
 }
-/// Terminal GPU output. f64 values reconstruct the retained f32 high/low pair.
-/// The reconstruction introduces no host-side numerical reduction.
+/// Terminal GPU output. Combine high and low words in f32 before widening
+/// to the public result type. Device consumers can retain both words.
 #[derive(Debug, Clone)]
 pub struct GpuD4Result {
     /// Total dispersion energy, Hartree.
@@ -207,14 +303,6 @@ impl GpuD4 {
         options: Options,
         charges: &[f64],
     ) -> GpuResult<Self> {
-        validate_topology(structure)?;
-        let canonical;
-        let structure = if structure.periodic != PeriodicBoundary::None {
-            canonical = structure.central_cell_canonicalized().map_err(error)?;
-            &canonical
-        } else {
-            structure
-        };
         Self::prepare(
             context,
             structure,
@@ -222,7 +310,7 @@ impl GpuD4 {
             options,
             Inputs::Host(charges),
             false,
-            false,
+            Terminal::Fixed,
         )
     }
 
@@ -252,13 +340,12 @@ impl GpuD4 {
             options,
             Inputs::Device { positions, charges },
             false,
-            false,
+            Terminal::Fixed,
         )
     }
 
-    /// Internal EEQ GPU path: retain atom-local interpolation features instead of
-    /// a dense NxN C6 plane. Independent GpuD4 constructors keep their public
-    /// full coefficient buffer contract.
+    /// EEQ owns the input buffers. The terminal mode determines the staging
+    /// layout. Only the explicit molecular solver supports compact C6.
     pub(super) fn from_eeq_device_inputs(
         context: Arc<GpuD4Context>,
         structure: &Structure,
@@ -267,6 +354,7 @@ impl GpuD4 {
         positions: &wgpu::Buffer,
         charges: &wgpu::Buffer,
         prefer_compact: bool,
+        terminal: Terminal,
     ) -> GpuResult<Self> {
         Self::prepare(
             context,
@@ -275,7 +363,7 @@ impl GpuD4 {
             options,
             Inputs::Device { positions, charges },
             prefer_compact,
-            true,
+            terminal,
         )
     }
 
@@ -286,28 +374,9 @@ impl GpuD4 {
         options: Options,
         inputs: Inputs<'_>,
         compact_requested: bool,
-        eeq_terminal_tail: bool,
+        terminal: Terminal,
     ) -> GpuResult<Self> {
         validate_topology(structure)?;
-        let owns_inputs = matches!(inputs, Inputs::Host(_));
-        let (packed_positions, packed_charges) = match inputs {
-            Inputs::Host(charges) => pack_inputs(structure, charges)?,
-            Inputs::Device { positions, charges } => {
-                for (buffer, size) in [
-                    (positions, structure.natoms * 16),
-                    (charges, structure.natoms * 4),
-                ] {
-                    if buffer.size() != size as u64
-                        || !buffer.usage().contains(wgpu::BufferUsages::STORAGE)
-                    {
-                        return Err(error(
-                            "D4 bound inputs require exact N*16/N*4 byte sizes and STORAGE usage",
-                        ));
-                    }
-                }
-                (Vec::new(), Vec::new())
-            }
-        };
         let (pair, atm, screened) = options.packed()?;
         let packed = model.pack_reference_data().map_err(error)?;
         let n = structure.natoms;
@@ -329,6 +398,25 @@ impl GpuD4 {
             },
             binding_limit(&limits),
         )?;
+        let owns_inputs = matches!(inputs, Inputs::Host(_));
+        let (packed_positions, packed_charges) = match inputs {
+            Inputs::Host(charges) => pack_inputs(structure, charges, &geometry)?,
+            Inputs::Device { positions, charges } => {
+                for (buffer, size) in [
+                    (positions, structure.natoms * 16),
+                    (charges, structure.natoms * 4),
+                ] {
+                    if buffer.size() != size as u64
+                        || !buffer.usage().contains(wgpu::BufferUsages::STORAGE)
+                    {
+                        return Err(error(
+                            "D4 bound inputs require exact N*16/N*4 byte sizes and STORAGE usage",
+                        ));
+                    }
+                }
+                (Vec::new(), Vec::new())
+            }
+        };
         let neutral = options.atm_charges == AtmCharges::Neutral
             && atm[2] != 0.0
             && (n >= 3 || geometry.images != 0);
@@ -363,8 +451,12 @@ impl GpuD4 {
             | if symmetric { 0x400 } else { 0 }
             | if compact { 0x800 } else { 0 };
         let mut owners = Vec::with_capacity(n);
-        let mut metadata = Vec::with_capacity(n);
-        for element in &structure.elements {
+        // Geometry leaves space for the atom descriptors before the translations.
+        let mut metadata = std::mem::take(&mut geometry.records);
+        if geometry.images == 0 {
+            metadata.resize(n, [0.; 4]);
+        }
+        for (slot, element) in metadata[..n].iter_mut().zip(&structure.elements) {
             let index = model
                 .unique_vec()
                 .iter()
@@ -385,31 +477,21 @@ impl GpuD4 {
                     .get(index)
                     .ok_or_else(|| error("radial-moment extent"))?,
                 0.0,
-            ];
-            if data
-                .iter()
-                .any(|x| !x.is_finite() || !(*x as f32).is_finite())
-                || data[0] <= 0.0
-                || data[2] <= 0.0
-            {
+            ]
+            .map(|x| x as f32);
+            if data.iter().any(|x| !x.is_finite()) || data[0] <= 0.0 || data[2] <= 0.0 {
                 return Err(error("invalid atomic reference metadata"));
             }
-            metadata.push(data.map(|x| x as f32));
+            *slot = data;
         }
-        metadata.append(&mut geometry.records);
-        geometry.records.shrink_to_fit();
         let species = packed
             .species
             .iter()
             .zip(&packed.charge)
             .map(|(&references, &charge)| Species { references, charge })
             .collect::<Vec<_>>();
-        let mut tables = packed
-            .references
-            .iter()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>();
+        let mut tables = Vec::with_capacity(4 * refs + packed.wf.len() + packed.c6.len() + 3);
+        tables.extend_from_slice(packed.references.as_flattened());
         let wf_base = tables.len();
         tables.extend_from_slice(&packed.wf);
         let c6_base = tables.len();
@@ -422,7 +504,9 @@ impl GpuD4 {
         let precision = u32::from(options.precision == Precision::Compensated);
         let config = Config {
             counts: [n as u32, packed.charge_law, precision, 0],
-            values: [options.cutoff.cn as f32, geometry.images as f32, 0.0, 0.0],
+            // Only the common reduction uses this uniform for periodic cells.
+            // All stencil counts belong to the periodic pipelines.
+            values: [options.cutoff.cn as f32, 0.0, 0.0, 0.0],
         };
         let reference_config = ReferenceConfig {
             counts: [n as u32, u as u32, m as u32, refs as u32],
@@ -445,30 +529,9 @@ impl GpuD4 {
                     0
                 },
             ],
-            cell: geometry.packed_cell(),
+            cell: [[0.; 4]; 3],
         };
         geometry_config.cell[0][3] = precision as f32;
-        geometry_config.cell[1][3] = geometry.interaction_images as f32;
-        let tasks = [options.cutoff.disp2, options.cutoff.disp3]
-            .into_iter()
-            .enumerate()
-            .map(|(i, radius)| Task {
-                atoms: [0, 0, 0, (i + 2) as u32],
-                image_j: [0; 4],
-                image_k: [0; 4],
-                parameters: [
-                    pair,
-                    atm,
-                    [screened, options.widths[i].min(radius) as f32, 0.0, 0.0],
-                    [
-                        radius as f32,
-                        0.0,
-                        if geometry.images == 0 { 0.0 } else { 1.0 },
-                        geometry.images as f32,
-                    ],
-                ],
-            })
-            .collect::<Vec<_>>();
         // Each neighbor row stores a [min_word, max_word_plus_1] header in
         // [0..2*N) followed by one bit per candidate atom in [2*N..2*N+N*words),
         // retained entirely on the device across evaluations.
@@ -480,13 +543,48 @@ impl GpuD4 {
             .checked_mul(4)
             .ok_or_else(|| error("D4 neighbor bitset size overflow"))?;
         let max_storage = binding_limit(&limits);
+        let atm_enabled = atm[2] != 0.0 && geometry.atm_images > 0;
+        let owner_rows = n.min(ATM_OWNERS);
+        let atm_cap = if atm_enabled {
+            let cell = geometry
+                .device_cell
+                .as_ref()
+                .ok_or_else(|| error("missing periodic cell"))?;
+            let rows = atm_rows(n, cell, geometry.periodic, options.cutoff.disp3 as f32)
+                .min((n * geometry.atm_images).saturating_sub(1).max(1));
+            // Each slot consumes three vec4 values and one index. The vec4
+            // binding reaches the device and index limits before the indices.
+            let slots = (max_storage / 16).min(u64::from(u32::MAX)) / 3;
+            if rows as u64 > slots / owner_rows as u64 {
+                return Err(error(
+                    "periodic D4 ATM rows exceed the device storage limit",
+                ));
+            }
+            rows
+        } else {
+            0
+        };
+        let header = if matches!(terminal, Terminal::Refined) {
+            TOTAL_BYTES as usize
+        } else {
+            0
+        };
+        let direct_bytes = 2 * n * 128;
         let neighbor_active = geometry.images == 0
             && atm[2] != 0.0
             && n >= 256
             && neighbor_bytes <= max_storage
             && neighbor_u32s <= u64::from(u32::MAX)
-            && (2 * n as u64 * 128).saturating_add(neighbor_bytes) <= max_storage
-            && neighbor_bytes <= (usize::MAX - 2 * n * 128) as u64;
+            && ((header + direct_bytes) as u64).saturating_add(neighbor_bytes) <= max_storage
+            && neighbor_bytes <= (usize::MAX - header - direct_bytes) as u64;
+        let neighbor_region = if geometry.images > 0 {
+            0
+        } else if neighbor_active {
+            neighbor_bytes as usize
+        } else {
+            4
+        };
+        let scratch_bytes = weight_bytes.max(header + direct_bytes + neighbor_region);
         // Geometry counts.w bit 1 selects the retained GPU adjacency path;
         // bit 0 retains the independent legacy ATM Cartesian convention;
         // bit 3 (8u) skips virial/sigma accumulation in d4_molecular_main.
@@ -514,15 +612,16 @@ impl GpuD4 {
         }
         let sizes = [
             n * 64,
-            weight_bytes,
+            scratch_bytes,
             factor_bytes,
-            2 * n * 128,
+            direct_bytes,
             (2 + 2 * n) * 128,
             tables.len() * 4,
             metadata.len() * 16,
         ];
+        let staging_bytes = sizes[4] + 4 + terminal.bytes(n);
         if sizes.iter().any(|&size| size as u64 > max_storage)
-            || (2 + 2 * n) as u64 * 128 + 4 > limits.max_buffer_size
+            || staging_bytes as u64 > limits.max_buffer_size
         {
             return Err(error(format!(
                 "D4 buffers for {n} atoms exceed the device storage binding limit of \
@@ -559,24 +658,9 @@ impl GpuD4 {
             bytemuck::bytes_of(&config),
             wgpu::BufferUsages::UNIFORM,
         );
-        let config_no_sigma = init(
-            "D4 coordination config (no-sigma)",
-            bytemuck::bytes_of(&config_no_sigma_data),
-            wgpu::BufferUsages::UNIFORM,
-        );
         let ref_config = init(
             "D4 reference config",
             bytemuck::bytes_of(&reference_config),
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let geo_config = init(
-            "D4 geometry config",
-            bytemuck::bytes_of(&geometry_config),
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let geo_config_no_sigma = init(
-            "D4 geometry config (no-sigma)",
-            bytemuck::bytes_of(&geo_config_no_sigma_data),
             wgpu::BufferUsages::UNIFORM,
         );
         let (positions, charges) = match inputs {
@@ -611,30 +695,12 @@ impl GpuD4 {
             bytemuck::cast_slice(&tables),
             storage,
         );
-        // Reference weights die after C6 construction. The next dispatch
-        // reuses this allocation for direct pair/ATM response records.
-        let direct_bytes = 2 * n * 128;
-        let neighbor_region = if neighbor_active {
-            neighbor_bytes as usize
-        } else {
-            4
-        };
-        // Reference weights are dead after C6 construction. Reuse the SAME
-        // scratch allocation for responses [0..direct_bytes] and a disjoint
-        // resident neighbor region [direct_bytes..], avoiding extra allocations,
-        // host copies and redundant GPU storage lifetime transitions.
         let weights = allocate(
-            "D4 reference/response/neighbor scratch",
-            weight_bytes.max(direct_bytes + neighbor_region),
-            storage | copy,
+            "D4 weights and response scratch",
+            scratch_bytes,
+            storage | wgpu::BufferUsages::COPY_SRC,
         );
         let factors = allocate("D4 dynamic C6 planes", factor_bytes, storage | copy);
-        let tasks = init(
-            "D4 damping templates",
-            bytemuck::cast_slice(&tasks),
-            storage,
-        );
-        let direct = weights.clone();
         let result = allocate("D4 result hi/lo", (2 + 2 * n) * 128, storage | copy);
         let status = init(
             "D4 terminal status",
@@ -643,139 +709,143 @@ impl GpuD4 {
         );
         let staging = allocate(
             "D4 retained readback",
-            (2 + 2 * n) * 128 + 4 + if eeq_terminal_tail { n * 64 + 16 } else { 0 },
+            staging_bytes,
             wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         );
-        let bindings: [&[&wgpu::Buffer]; 3] = [
-            &[
-                &config, &atoms, &metadata, &direct, &result, &status, &positions, &charges,
-            ],
-            &[
-                &ref_config,
-                &atoms,
-                &owners,
-                &species,
-                &tables,
-                &weights,
-                &factors,
-                &status,
-            ],
-            &[
-                &geo_config,
-                &atoms,
-                &tasks,
-                &direct,
-                &status,
-                &factors,
-                if compact { &tables } else { &metadata },
-                &direct,
-            ],
-        ];
-        let build_group = |buffers: &[&wgpu::Buffer], layout: &wgpu::BindGroupLayout| {
-            let entries = buffers
-                .iter()
-                .enumerate()
-                .map(|(i, b)| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource: if buffers.len() == 8
-                        && (i == 3 || i == 7)
-                        && std::ptr::eq(*b, &direct)
-                    {
+        // Responses share the weight scratch. The refined plan reserves two
+        // leading records for energy reduction, so the reducer can consume
+        // direct pair records without a copy or a CN derivative pass.
+        let bindings =
+            |layout: &wgpu::BindGroupLayout, ids: [u32; 8], buffers: [&wgpu::Buffer; 8]| {
+                let entries = std::array::from_fn::<_, 8, _>(|i| {
+                    let binding = ids[i];
+                    let b = buffers[i];
+                    let resource = if binding == 0 && b.size() > PARAM_BYTES as u64 {
+                        // P0 reads the first record. P1 selects the owner batch by dynamic offset.
                         wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                             buffer: b,
-                            offset: if i == 7 { direct_bytes as u64 } else { 0 },
-                            size: wgpu::BufferSize::new(if i == 7 {
-                                neighbor_region as u64
-                            } else {
-                                direct_bytes as u64
-                            }),
+                            offset: 0,
+                            size: wgpu::BufferSize::new(PARAM_BYTES as u64),
+                        })
+                    } else if std::ptr::eq(b, &weights) && matches!(binding, 3 | 7) {
+                        let (offset, size) = if binding == 7 {
+                            (header + direct_bytes, neighbor_region)
+                        } else {
+                            (header, direct_bytes)
+                        };
+                        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: b,
+                            offset: offset as u64,
+                            size: wgpu::BufferSize::new(size as u64),
                         })
                     } else {
                         b.as_entire_binding()
-                    },
+                    };
+                    wgpu::BindGroupEntry { binding, resource }
+                });
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("D4 buffers"),
+                    layout,
+                    entries: &entries,
                 })
-                .collect::<Vec<_>>();
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("independent D4 buffers"),
-                layout,
-                entries: &entries,
-            })
+            };
+        let regular = [0, 1, 2, 3, 4, 5, 6, 7];
+        let coordination = |params: &wgpu::Buffer, src: &wgpu::Buffer, dst: &wgpu::Buffer| {
+            bindings(
+                &context.layouts[0],
+                regular,
+                [
+                    params, &atoms, &metadata, src, dst, &status, &positions, &charges,
+                ],
+            )
         };
-        let groups = bindings
-            .iter()
-            .zip(&context.layouts)
-            .map(|(buffers, layout)| build_group(buffers, layout))
-            .collect();
-        let group0_no_sigma = build_group(
-            &[
-                &config_no_sigma,
-                &atoms,
-                &metadata,
-                &direct,
-                &result,
-                &status,
-                &positions,
-                &charges,
-            ],
-            &context.layouts[0],
-        );
-        let group2_no_sigma = build_group(
-            &[
-                &geo_config_no_sigma,
-                &atoms,
-                &tasks,
-                &direct,
-                &status,
-                &factors,
-                if compact { &tables } else { &metadata },
-                &direct,
-            ],
-            &context.layouts[2],
-        );
+        let mut groups = vec![
+            coordination(&config, &weights, &result),
+            bindings(
+                &context.layouts[1],
+                regular,
+                [
+                    &ref_config,
+                    &atoms,
+                    &owners,
+                    &species,
+                    &tables,
+                    &weights,
+                    &factors,
+                    &status,
+                ],
+            ),
+        ];
+        let energy =
+            (header != 0).then(|| (coordination(&config, &result, &weights), weights.clone()));
+        let mut molecular_bytes = 0;
+        let no_sigma = if geometry.images == 0 {
+            let config_no_sigma = init(
+                "D4 coordination without strain",
+                bytemuck::bytes_of(&config_no_sigma_data),
+                wgpu::BufferUsages::UNIFORM,
+            );
+            let tasks = std::array::from_fn::<_, 2, _>(|i| {
+                let radius = [options.cutoff.disp2, options.cutoff.disp3][i] as f32;
+                Task {
+                    atoms: [0, 0, 0, (i + 2) as u32],
+                    image_j: [0; 4],
+                    image_k: [0; 4],
+                    parameters: [
+                        pair,
+                        atm,
+                        [screened, (options.widths[i] as f32).min(radius), 0., 0.],
+                        [radius, 0., 0., 0.],
+                    ],
+                }
+            });
+            let tasks = init(
+                "D4 damping templates",
+                bytemuck::cast_slice(&tasks),
+                storage,
+            );
+            let geometry_group = |cfg: &GeometryConfig| {
+                let params = init(
+                    "D4 molecular geometry",
+                    bytemuck::bytes_of(cfg),
+                    wgpu::BufferUsages::UNIFORM,
+                );
+                bindings(
+                    &context.layouts[2],
+                    regular,
+                    [
+                        &params,
+                        &atoms,
+                        &tasks,
+                        &weights,
+                        &status,
+                        &factors,
+                        if compact { &tables } else { &metadata },
+                        &weights,
+                    ],
+                )
+            };
+            groups.push(geometry_group(&geometry_config));
+            molecular_bytes =
+                config_no_sigma.size() + tasks.size() + 2 * size_of::<GeometryConfig>() as u64;
+            Some([
+                coordination(&config_no_sigma, &weights, &result),
+                geometry_group(&geo_config_no_sigma_data),
+            ])
+        } else {
+            None
+        };
+        let mut periodic_bytes = 0;
         let periodic_fast = if geometry.images > 0 {
-            let p_dispatch =
-                super::geometry::dispatch(n as u64, limits.max_compute_workgroups_per_dimension)?;
-            let atm_enabled = atm[2] != 0.0 && geometry.atm_images > 0;
-            let max_atm_sites = n * geometry.atm_images;
-            let max_vecs_elems = (max_storage / 16).min(u64::from(u32::MAX)) / 3;
-            let max_cap_by_vecs = (max_vecs_elems / n as u64) as usize;
-            let max_meta_elems = (max_storage / 4).min(u64::from(u32::MAX));
-            let max_cap_by_meta = (max_meta_elems.saturating_sub(n as u64) / n as u64) as usize;
-            let hard_max_cap = if atm_enabled {
-                max_atm_sites.min(max_cap_by_vecs).min(max_cap_by_meta)
-            } else {
-                0
-            };
-            if atm_enabled && hard_max_cap == 0 {
-                return Err(error(
-                    "D4 periodic ATM neighbor buffer exceeds device storage limit",
-                ));
-            }
-            let atm_cap = if atm_enabled {
-                let vol = geometry
-                    .cell
-                    .as_ref()
-                    .map_or(0.0, |c| c.determinant().abs());
-                atm_rows(n, vol, options.cutoff.disp3).min(hard_max_cap)
-            } else {
-                0
-            };
-            let vecs_bytes = if atm_enabled {
-                3 * n * atm_cap * 16
-            } else {
-                48
-            };
+            let p_dispatch = dispatches[0];
+            let vecs_bytes = (48 * owner_rows * atm_cap).max(16);
             let meta_bytes = if atm_enabled {
-                (n + n * atm_cap) * 4
+                4 * owner_rows * (1 + atm_cap)
             } else {
                 4
             };
             let atm_nbr_vecs = allocate("D4 periodic ATM neighbor vecs", vecs_bytes, storage);
-            let atm_nbr_meta = allocate(
-                "D4 periodic ATM neighbor meta",
-                meta_bytes,
-                storage | wgpu::BufferUsages::COPY_SRC,
-            );
+            let atm_nbr_meta = allocate("D4 periodic ATM neighbor meta", meta_bytes, storage);
             let c6_mode = if neutral { 1_u32 } else { 2_u32 };
             let params_base = PeriodicParams {
                 counts0: [n as u32, packed.charge_law, precision, 0],
@@ -795,71 +865,65 @@ impl GpuD4 {
                 pair,
                 atm,
                 widths: [
-                    options.widths[0].min(options.cutoff.disp2) as f32,
-                    options.widths[1].min(options.cutoff.disp3) as f32,
-                    0.0,
-                    0.0,
+                    (options.widths[0] as f32).min(options.cutoff.disp2 as f32),
+                    (options.widths[1] as f32).min(options.cutoff.disp3 as f32),
                 ],
+                batch: [0, (if atm_enabled { owner_rows } else { n }) as u32],
             };
-            let mut params_no_sigma_data = params_base;
-            params_no_sigma_data.flags[2] = 0;
-            let params_sigma = init(
-                "D4 periodic fast params (sigma)",
-                bytemuck::bytes_of(&params_base),
-                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            );
-            let params_no_sigma = init(
-                "D4 periodic fast params (no-sigma)",
-                bytemuck::bytes_of(&params_no_sigma_data),
-                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            );
-            let direct_len = direct_bytes as u64;
-            let groups_sigma = build_periodic_bind_groups(
-                device,
-                &context.periodic_layouts,
-                &params_sigma,
-                &atoms,
-                &metadata,
-                &direct,
-                direct_len,
-                &result,
-                &status,
-                &positions,
-                &charges,
-                &factors,
-                &atm_nbr_vecs,
-                &atm_nbr_meta,
-            );
-            let groups_no_sigma = build_periodic_bind_groups(
-                device,
-                &context.periodic_layouts,
-                &params_no_sigma,
-                &atoms,
-                &metadata,
-                &direct,
-                direct_len,
-                &result,
-                &status,
-                &positions,
-                &charges,
-                &factors,
-                &atm_nbr_vecs,
-                &atm_nbr_meta,
-            );
+            let stride =
+                PARAM_BYTES.next_multiple_of(limits.min_uniform_buffer_offset_alignment as usize);
+            let params = |sigma: bool| {
+                let mut data = vec![0_u8; uniform_bytes(n, atm_enabled, stride)];
+                let mut record = params_base;
+                record.flags[2] = u32::from(sigma);
+                for (batch, chunk) in data.chunks_mut(stride).enumerate() {
+                    record.batch[0] = (batch * ATM_OWNERS) as u32;
+                    chunk[..PARAM_BYTES].copy_from_slice(bytemuck::bytes_of(&record));
+                }
+                init(
+                    "D4 periodic owner batches",
+                    &data,
+                    wgpu::BufferUsages::UNIFORM,
+                )
+            };
+            let params_sigma = params(true);
+            let params_no_sigma = params(false);
+            let periodic_groups = |params: &wgpu::Buffer| {
+                [
+                    bindings(
+                        &context.periodic_layouts[0],
+                        regular,
+                        [
+                            params, &atoms, &metadata, &weights, &result, &status, &positions,
+                            &charges,
+                        ],
+                    ),
+                    bindings(
+                        &context.periodic_layouts[1],
+                        [0, 1, 2, 3, 5, 8, 9, 10],
+                        [
+                            params,
+                            &atoms,
+                            &metadata,
+                            &weights,
+                            &status,
+                            &factors,
+                            &atm_nbr_vecs,
+                            &atm_nbr_meta,
+                        ],
+                    ),
+                ]
+            };
+            let groups_sigma = periodic_groups(&params_sigma);
+            let groups_no_sigma = periodic_groups(&params_no_sigma);
+            periodic_bytes = params_sigma.size()
+                + params_no_sigma.size()
+                + atm_nbr_vecs.size()
+                + atm_nbr_meta.size();
             Some(PeriodicFastState {
                 dispatch: p_dispatch,
                 atm_enabled,
-                atm_cap,
-                hard_max_cap,
-                direct_bytes: direct_len,
-                params_base,
-                params_sigma,
-                params_no_sigma,
-                atm_nbr_vecs,
-                atm_nbr_meta,
-                atoms: atoms.clone(),
-                metadata: metadata.clone(),
-                direct: direct.clone(),
+                stride: stride as u32,
                 groups_sigma,
                 groups_no_sigma,
             })
@@ -872,32 +936,17 @@ impl GpuD4 {
                 "device cannot hold the D4 buffers for {n} atoms: {e}"
             )));
         }
-        let owned = vec![
-            config,
-            config_no_sigma,
-            ref_config,
-            geo_config,
-            geo_config_no_sigma,
-            atoms,
-            metadata,
-            owners,
-            species,
-            tables,
-            weights,
-            tasks,
+        let owned = [
+            config, ref_config, atoms, metadata, owners, species, tables, weights,
         ];
-        let periodic_bytes = periodic_fast.as_ref().map_or(0, |pf| {
-            pf.params_sigma.size()
-                + pf.params_no_sigma.size()
-                + pf.atm_nbr_vecs.size()
-                + pf.atm_nbr_meta.size()
-        });
+        // Bind groups retain their resources. No parallel list of handles is needed.
         let bytes = owned
             .iter()
             .chain([&factors, &result, &status, &staging])
             .map(wgpu::Buffer::size)
             .sum::<u64>()
             + periodic_bytes
+            + molecular_bytes
             + if owns_inputs {
                 positions.size() + charges.size()
             } else {
@@ -914,7 +963,6 @@ impl GpuD4 {
             dispatches,
             neighbor_active,
             compact,
-            eeq_terminal_tail,
             positions,
             charges,
             result,
@@ -922,10 +970,10 @@ impl GpuD4 {
             factors,
             staging,
             groups,
-            group0_no_sigma,
-            group2_no_sigma,
+            no_sigma,
+            energy,
             periodic_fast,
-            _owned: owned,
+            allocation_count: owned.len(),
             bytes,
             owns_inputs,
         })
@@ -956,9 +1004,9 @@ impl GpuD4 {
     }
     /// Number of owned GPU allocations, excluding shared pipelines and borrowed inputs.
     pub fn allocated_buffer_count(&self) -> usize {
-        self._owned.len()
+        self.allocation_count
             + 4
-            + if self.periodic_fast.is_some() { 4 } else { 0 }
+            + 4 // Molecular templates or periodic parameters and neighbor buffers.
             + if self.owns_inputs { 2 } else { 0 }
     }
     /// Shared device context.
@@ -986,7 +1034,17 @@ impl GpuD4 {
     pub fn c6_plane_count(&self) -> usize {
         self.factors.size() as usize / (self.natoms() * self.natoms() * 16)
     }
-    /// Transactionally validate and upload new same-topology molecular inputs.
+    pub(super) fn matches_topology(&self, structure: &Structure) -> bool {
+        self.geometry.matches(structure)
+            && structure.natoms == self.natoms()
+            && structure
+                .elements
+                .iter()
+                .map(|e| e.atomic_number())
+                .eq(self.atomic_numbers.iter().copied())
+    }
+
+    /// Transactionally validate and upload new same-topology inputs.
     /// Existing state is preserved on a host validation error. Successful upload
     /// invalidates the last terminal result until the next encode completes.
     pub fn update_inputs(&mut self, structure: &Structure, charges: &[f64]) -> GpuResult<()> {
@@ -995,60 +1053,17 @@ impl GpuD4 {
                 "update caller-owned D4 inputs through their producer, then encode",
             ));
         }
-        if !self.geometry.matches(structure) {
+        if !self.matches_topology(structure) {
             return Err(error(
-                "D4 lattice or periodicity changed; prepare a new pass for the new cell",
+                "D4 lattice, boundary or species changed. Prepare a new pass.",
             ));
         }
-        let canonical;
-        let structure = if structure.periodic != PeriodicBoundary::None {
-            canonical = structure.central_cell_canonicalized().map_err(error)?;
-            &canonical
-        } else {
-            structure
-        };
-        validate_host_inputs(structure, charges)?;
-        if !structure
-            .elements
-            .iter()
-            .map(|e| e.atomic_number())
-            .eq(self.atomic_numbers.iter().copied())
-        {
-            return Err(error("a D4 pass requires unchanged atom topology"));
-        }
+        validate_topology(structure)?;
+        let (positions, charges) = pack_inputs(structure, charges, &self.geometry)?;
         let queue = &self.context.queue;
         queue.write_buffer(&self.status, 0, bytemuck::bytes_of(&1_u32));
-        // Pack directly into wgpu's upload staging; no temporary Vec or extra
-        // host-to-staging copy. Native wgpu still owns its staging allocations.
-        {
-            let mut staging = queue
-                .write_buffer_with(
-                    &self.positions,
-                    0,
-                    wgpu::BufferSize::new(self.positions.size())
-                        .expect("validated nonempty coordinates"),
-                )
-                .ok_or_else(|| error("coordinate staging allocation failed"))?;
-            for (i, position) in centered_positions(structure).enumerate() {
-                staging
-                    .slice(16 * i..16 * (i + 1))
-                    .copy_from_slice(bytemuck::bytes_of(&position));
-            }
-        }
-        {
-            let mut staging = queue
-                .write_buffer_with(
-                    &self.charges,
-                    0,
-                    wgpu::BufferSize::new(self.charges.size()).expect("validated nonempty charges"),
-                )
-                .ok_or_else(|| error("charge staging allocation failed"))?;
-            for (i, &charge) in charges.iter().enumerate() {
-                staging
-                    .slice(4 * i..4 * (i + 1))
-                    .copy_from_slice(&(charge as f32).to_ne_bytes());
-            }
-        }
+        queue.write_buffer(&self.positions, 0, bytemuck::cast_slice(&positions));
+        queue.write_buffer(&self.charges, 0, bytemuck::cast_slice(&charges));
         Ok(())
     }
     /// Copy centered device coordinates (vec4<f32>) and charges (f32), then encode.
@@ -1079,7 +1094,7 @@ impl GpuD4 {
         self.encode(encoder);
         Ok(())
     }
-    /// Record six ordered dispatches in one compute pass. No D4 buffer/pipeline
+    /// Record the ordered dispatches in one compute pass. No D4 buffer/pipeline
     /// allocation, queue submission, host wait, or readback occurs here. WebGPU
     /// tracks storage hazards between dispatches. Previous outputs are
     /// overwritten; unsupported numerical input sets terminal status.
@@ -1087,73 +1102,127 @@ impl GpuD4 {
         self.encode_internal(encoder, true);
     }
 
-    pub(super) fn encode_internal(&self, encoder: &mut wgpu::CommandEncoder, compute_sigma: bool) {
-        encoder.clear_buffer(&self.status, 0, None);
+    pub(super) fn encode_internal(&self, encoder: &mut wgpu::CommandEncoder, stress: bool) {
+        self.encode_stages(encoder, stress, Stages::Complete);
+    }
 
+    pub(super) fn encode_reduction(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("D4 reduction with EEQ response"),
+            timestamp_writes: None,
+        });
+        self.reduce(&mut pass, &self.groups[0]);
+    }
+
+    fn reduce(&self, pass: &mut wgpu::ComputePass<'_>, group: &wgpu::BindGroup) {
+        pass.set_pipeline(&self.context.pipelines[7]);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+
+    pub(super) fn encode_stages(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        stress: bool,
+        stages: Stages,
+    ) {
+        let resume = matches!(stages, Stages::AfterEnergy);
+        let chain = !matches!(stages, Stages::Energy);
+        encoder.clear_buffer(&self.status, 0, None);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("independent D4 stages"),
             timestamp_writes: None,
         });
+        // Energy leaves the C6 planes and direct records intact. Forces
+        // need only the CN derivative. Strain needs new pair records.
         if let Some(pf) = &self.periodic_fast {
-            let pg = if compute_sigma {
+            let pg = if stress {
                 &pf.groups_sigma
             } else {
                 &pf.groups_no_sigma
             };
             let [px, py, pz] = pf.dispatch;
-            // 1. Parallel periodic coordination number over [0..cn_images)
-            pass.set_pipeline(&self.context.periodic_pipelines[0]);
-            pass.set_bind_group(0, &pg[0], &[]);
-            pass.dispatch_workgroups(px, py, pz);
-            // 2. Reference weights
-            pass.set_pipeline(&self.context.pipelines[1]);
-            pass.set_bind_group(0, &self.groups[LAYOUTS[1]], &[]);
-            let [x, y, z] = self.dispatches[1];
-            pass.dispatch_workgroups(x, y, z);
-            // 3. Dynamic C6 planes
-            pass.set_pipeline(&self.context.pipelines[2]);
-            pass.set_bind_group(0, &self.groups[LAYOUTS[2]], &[]);
-            let [x, y, z] = self.dispatches[2];
-            pass.dispatch_workgroups(x, y, z);
-            // 4. Compact periodic ATM neighbor list over [0..atm_images)
-            if pf.atm_enabled {
-                pass.set_pipeline(&self.context.periodic_pipelines[1]);
-                pass.set_bind_group(0, &pg[1], &[]);
+            if !resume {
+                pass.set_pipeline(&self.context.periodic_pipelines[0]);
+                pass.set_bind_group(0, &pg[0], &[]);
+                pass.dispatch_workgroups(px, py, pz);
+                for i in [1, 2] {
+                    pass.set_pipeline(&self.context.pipelines[i]);
+                    pass.set_bind_group(0, &self.groups[1], &[]);
+                    let [x, y, z] = self.dispatches[i];
+                    pass.dispatch_workgroups(x, y, z);
+                }
+            }
+            if !resume || stress {
+                if pf.atm_enabled {
+                    // The next batch overwrites the rows only after the pair
+                    // kernel stores both response words at global atom indices.
+                    let n = self.natoms();
+                    let batches = n.div_ceil(ATM_OWNERS);
+                    for step in 0..batches {
+                        // Stress after energy starts with the last batch. Its
+                        // neighbor rows are still resident and independent of strain.
+                        let batch = if resume { batches - 1 - step } else { step };
+                        let rows = (n - batch * ATM_OWNERS).min(ATM_OWNERS) as u32;
+                        let offset = batch as u32 * pf.stride;
+                        if !resume || step != 0 {
+                            pass.set_pipeline(&self.context.periodic_pipelines[1]);
+                            pass.set_bind_group(0, &pg[1], &[offset]);
+                            pass.dispatch_workgroups(rows, 1, 1);
+                        }
+                        pass.set_pipeline(&self.context.periodic_pipelines[2]);
+                        pass.set_bind_group(0, &pg[1], &[offset]);
+                        pass.dispatch_workgroups(rows, 1, 1);
+                    }
+                } else {
+                    pass.set_pipeline(&self.context.periodic_pipelines[2]);
+                    pass.set_bind_group(0, &pg[1], &[0]);
+                    pass.dispatch_workgroups(px, py, pz);
+                }
+            }
+            if chain {
+                // Each CN derivative reads direct potentials from every owner.
+                pass.set_pipeline(&self.context.periodic_pipelines[3]);
+                pass.set_bind_group(0, &pg[0], &[]);
                 pass.dispatch_workgroups(px, py, pz);
             }
-            // 5. Periodic 2-body pair over [0..pair_images) + compact 3-body ATM
-            pass.set_pipeline(&self.context.periodic_pipelines[2]);
-            pass.set_bind_group(0, &pg[1], &[]);
-            pass.dispatch_workgroups(px, py, pz);
-            // 6. Parallel periodic CN-chain over [0..cn_images)
-            pass.set_pipeline(&self.context.periodic_pipelines[3]);
-            pass.set_bind_group(0, &pg[0], &[]);
-            pass.dispatch_workgroups(px, py, pz);
-            // 7. Terminal reduction
-            pass.set_pipeline(&self.context.pipelines[7]);
-            pass.set_bind_group(0, &self.groups[LAYOUTS[7]], &[]);
-            let [x, y, z] = self.dispatches[7];
-            pass.dispatch_workgroups(x, y, z);
-            return;
-        }
-        for (i, pipeline) in self.context.pipelines.iter().enumerate() {
-            // The bit adjacency is rebuilt on-device after coordination; no
-            // host readback or neighbor-list transfer on geometry changes.
-            if (i == 2 && self.compact)
-                || (i == 3 && !self.compact)
-                || (i == 4 && !self.neighbor_active)
-            {
-                continue;
-            }
-            pass.set_pipeline(pipeline);
-            let group = match (compute_sigma, LAYOUTS[i]) {
-                (false, 0) => &self.group0_no_sigma,
-                (false, 2) => &self.group2_no_sigma,
-                (_, layout) => &self.groups[layout],
+        } else {
+            let no_sigma = self.no_sigma.as_ref().expect("molecular bindings");
+            let start = if resume {
+                if stress {
+                    5
+                } else {
+                    6
+                }
+            } else {
+                0
             };
-            pass.set_bind_group(0, group, &[]);
-            let [x, y, z] = self.dispatches[i];
-            pass.dispatch_workgroups(x, y, z);
+            let end = if chain { 7 } else { 6 };
+            for i in start..end {
+                if (i == 2 && self.compact)
+                    || (i == 3 && !self.compact)
+                    || (i == 4 && !self.neighbor_active)
+                {
+                    continue;
+                }
+                pass.set_pipeline(&self.context.pipelines[i]);
+                let group = match (stress, LAYOUTS[i]) {
+                    (false, 0) => &no_sigma[0],
+                    (false, 2) => &no_sigma[1],
+                    (_, layout) => &self.groups[layout],
+                };
+                pass.set_bind_group(0, group, &[]);
+                let [x, y, z] = self.dispatches[i];
+                pass.dispatch_workgroups(x, y, z);
+            }
+        }
+        match stages {
+            Stages::Complete => self.reduce(&mut pass, &self.groups[0]),
+            Stages::Energy => self.reduce(
+                &mut pass,
+                &self.energy.as_ref().expect("energy reduction").0,
+            ),
+            Stages::BeforeAdjoint | Stages::AfterEnergy => {}
         }
     }
     /// Submit a complete device evaluation and return its queue submission index.
@@ -1257,242 +1326,65 @@ impl GpuD4 {
     /// are required.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn evaluate_with_sigma(&mut self, compute_sigma: bool) -> GpuResult<GpuD4Result> {
-        for attempt in 0..2 {
-            let mut encoder = self
-                .context
-                .device
-                .create_command_encoder(&Default::default());
-            self.encode_internal(&mut encoder, compute_sigma);
-            self.encode_readback(&mut encoder);
-            let submission = self.context.queue.submit([encoder.finish()]);
-            match self.readback_payload_or_overflow(submission, 0)? {
-                ReadbackOutcome::Ready((result, _)) => return Ok(result),
-                ReadbackOutcome::AtmOverflow if attempt == 0 => {
-                    self.grow_periodic_atm_neighbors()?;
-                }
-                ReadbackOutcome::AtmOverflow => {
-                    return Err(error(
-                        "periodic D4 ATM neighbor buffer overflow persisted after resize",
-                    ));
-                }
-            }
-        }
-        unreachable!()
+        let mut encoder = self
+            .context
+            .device
+            .create_command_encoder(&Default::default());
+        self.encode_internal(&mut encoder, compute_sigma);
+        self.readback_encoded(encoder)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn grow_periodic_atm_neighbors(&mut self) -> GpuResult<()> {
-        use std::{sync::mpsc, time::Duration};
-        let n = self.natoms();
-        let copy_bytes = (n * 4) as u64;
-        let (hard_max_cap, current_cap) = {
-            let pf = self
-                .periodic_fast
-                .as_ref()
-                .ok_or_else(|| error("missing periodic state during ATM resize"))?;
-            let mut encoder = self
-                .context
-                .device
-                .create_command_encoder(&Default::default());
-            encoder.copy_buffer_to_buffer(&pf.atm_nbr_meta, 0, &self.staging, 0, copy_bytes);
-            let submission = self.context.queue.submit([encoder.finish()]);
-            let (sender, receiver) = mpsc::sync_channel(1);
-            self.staging
-                .map_async(wgpu::MapMode::Read, 0..copy_bytes, move |r| {
-                    let _ = sender.send(r);
-                });
-            let max_count = (|| {
-                self.context
-                    .device
-                    .poll(wgpu::PollType::Wait {
-                        submission_index: Some(submission),
-                        timeout: Some(Duration::from_secs(8)),
-                    })
-                    .map_err(error)?;
-                receiver
-                    .recv_timeout(Duration::from_secs(8))
-                    .map_err(error)?
-                    .map_err(error)?;
-                let view = self
-                    .staging
-                    .get_mapped_range(0..copy_bytes)
-                    .map_err(error)?;
-                let counts: &[u32] = bytemuck::try_cast_slice(&view).map_err(error)?;
-                Ok(counts.iter().copied().max().unwrap_or(0) as usize)
-            })();
-            self.staging.unmap();
-            (pf.hard_max_cap, (pf.atm_cap, max_count?))
+    fn readback_encoded(&self, encoder: wgpu::CommandEncoder) -> GpuResult<GpuD4Result> {
+        self.finish(encoder, false, |values, _| decode(values, self.natoms()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn staging(&self, totals_only: bool) -> (&wgpu::Buffer, u64) {
+        let bytes = if totals_only {
+            TOTAL_BYTES
+        } else {
+            self.result.size()
         };
-        let (old_cap, needed) = current_cap;
-        if needed <= old_cap || needed > hard_max_cap {
-            return Err(error(format!(
-                "periodic D4 ATM neighbor count ({needed}) exceeds device buffer capacity ({hard_max_cap})"
-            )));
-        }
-        let new_cap = (needed + needed / 8 + 16).min(hard_max_cap);
-        let device = &self.context.device;
-        let storage = wgpu::BufferUsages::STORAGE;
-        let new_vecs = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("D4 periodic ATM neighbor vecs (grown)"),
-            size: (3 * n * new_cap * 16) as u64,
-            usage: storage,
-            mapped_at_creation: false,
-        });
-        let new_meta = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("D4 periodic ATM neighbor meta (grown)"),
-            size: ((n + n * new_cap) * 4) as u64,
-            usage: storage | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let pf = self
-            .periodic_fast
-            .as_mut()
-            .ok_or_else(|| error("missing periodic state during ATM resize"))?;
-        let old_bytes = pf.atm_nbr_vecs.size() + pf.atm_nbr_meta.size();
-        let new_bytes = new_vecs.size() + new_meta.size();
-        pf.atm_cap = new_cap;
-        pf.atm_nbr_vecs = new_vecs;
-        pf.atm_nbr_meta = new_meta;
-        pf.params_base.flags[1] = new_cap as u32;
-        let mut params_no_sigma_data = pf.params_base;
-        params_no_sigma_data.flags[2] = 0;
-        self.context
-            .queue
-            .write_buffer(&pf.params_sigma, 0, bytemuck::bytes_of(&pf.params_base));
-        self.context.queue.write_buffer(
-            &pf.params_no_sigma,
-            0,
-            bytemuck::bytes_of(&params_no_sigma_data),
-        );
-        pf.groups_sigma[1] = build_periodic_p1_bind_group(
-            device,
-            &self.context.periodic_layouts[1],
-            &pf.params_sigma,
-            &pf.atoms,
-            &pf.metadata,
-            &pf.direct,
-            pf.direct_bytes,
-            &self.status,
-            &self.factors,
-            &pf.atm_nbr_vecs,
-            &pf.atm_nbr_meta,
-        );
-        pf.groups_no_sigma[1] = build_periodic_p1_bind_group(
-            device,
-            &self.context.periodic_layouts[1],
-            &pf.params_no_sigma,
-            &pf.atoms,
-            &pf.metadata,
-            &pf.direct,
-            pf.direct_bytes,
-            &self.status,
-            &self.factors,
-            &pf.atm_nbr_vecs,
-            &pf.atm_nbr_meta,
-        );
-        self.bytes = self.bytes - old_bytes + new_bytes;
-        Ok(())
+        (&self.staging, bytes + STATUS_BYTES)
     }
 
+    /// Map only the requested records. Decode EEQ directly from the same mapping.
     #[cfg(not(target_arch = "wasm32"))]
-    fn readback_encoded(&mut self, mut encoder: wgpu::CommandEncoder) -> GpuResult<GpuD4Result> {
-        self.encode_readback(&mut encoder);
-        let submission = self.context.queue.submit([encoder.finish()]);
-        self.readback_submitted(submission)
-    }
-
-    /// Record a terminal copy; subsequent GPU consumers may execute before the host wait.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn encode_readback(&self, encoder: &mut wgpu::CommandEncoder) {
-        let size = self.result.size();
-        encoder.copy_buffer_to_buffer(&self.result, 0, &self.staging, 0, size);
-        encoder.copy_buffer_to_buffer(&self.status, 0, &self.staging, size, 4);
-    }
-
-    /// Internal GPU EEQ tail is copied after the D4 status word. All final
-    /// outputs share a single mapped staging range and host completion wait.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn eeq_staging(&self) -> GpuResult<(&wgpu::Buffer, u64)> {
-        if !self.eeq_terminal_tail {
-            return Err(error("D4 pass has no EEQ response staging tail"));
-        }
-        Ok((&self.staging, self.result.size() + 4))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn readback_combined_submitted(
-        &mut self,
-        submission: wgpu::SubmissionIndex,
-    ) -> GpuResult<(GpuD4Result, Vec<f32>)> {
-        if !self.eeq_terminal_tail {
-            return Err(error("D4 pass has no EEQ response staging tail"));
-        }
-        let (result, response) = self.readback_payload(submission, self.natoms() * 64 + 16)?;
-        Ok((
-            result,
-            response.ok_or_else(|| error("missing combined EEQ payload"))?,
-        ))
-    }
-
-    /// Combined readback for a periodic pass. `None` means the ATM neighbor
-    /// rows overflowed and were grown: the caller encodes the evaluation again.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn readback_combined_or_grow(
-        &mut self,
-        submission: wgpu::SubmissionIndex,
-    ) -> GpuResult<Option<(GpuD4Result, Vec<f32>)>> {
-        if !self.eeq_terminal_tail {
-            return Err(error("D4 pass has no EEQ response staging tail"));
-        }
-        match self.readback_payload_or_overflow(submission, self.natoms() * 64 + 16)? {
-            ReadbackOutcome::Ready((result, response)) => Ok(Some((
-                result,
-                response.ok_or_else(|| error("missing combined EEQ payload"))?,
-            ))),
-            ReadbackOutcome::AtmOverflow => {
-                self.grow_periodic_atm_neighbors()?;
-                Ok(None)
-            }
-        }
-    }
-
-    /// Materialize an already submitted result with the same validation as `evaluate`.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn readback_submitted(
-        &mut self,
-        submission: wgpu::SubmissionIndex,
-    ) -> GpuResult<GpuD4Result> {
-        self.readback_payload(submission, 0)
-            .map(|(result, _)| result)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn readback_payload(
-        &mut self,
-        submission: wgpu::SubmissionIndex,
-        extra: usize,
-    ) -> GpuResult<(GpuD4Result, Option<Vec<f32>>)> {
-        match self.readback_payload_or_overflow(submission, extra)? {
-            ReadbackOutcome::Ready(v) => Ok(v),
-            ReadbackOutcome::AtmOverflow => Err(error(format!(
-                "unevaluated or invalid device state (status={STATUS_ATM_OVERFLOW:#x})"
-            ))),
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn readback_payload_or_overflow(
-        &mut self,
-        submission: wgpu::SubmissionIndex,
-        extra: usize,
-    ) -> GpuResult<ReadbackOutcome> {
+    pub(super) fn finish<T>(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        totals_only: bool,
+        unpack: impl FnOnce(&[f32], &[f32]) -> GpuResult<T>,
+    ) -> GpuResult<T> {
         use std::{sync::mpsc, time::Duration};
-        let size = self.result.size();
-        let can_retry_atm = self.periodic_fast.as_ref().is_some_and(|pf| pf.atm_enabled);
+        let (_, offset) = self.staging(totals_only);
+        let size = offset - STATUS_BYTES;
+        let end = self.staging.size() - (self.result.size() - size);
+        let result = if totals_only {
+            &self.energy.as_ref().expect("energy reduction").1
+        } else {
+            &self.result
+        };
+        encoder.copy_buffer_to_buffer(result, 0, &self.staging, 0, size);
+        encoder.copy_buffer_to_buffer(&self.status, 0, &self.staging, size, STATUS_BYTES);
+        if totals_only {
+            // Validate the original status in staging. Invalidate any older full
+            // result on the device before a downstream command can consume it.
+            encoder.copy_buffer_to_buffer(
+                &self.context.energy_only_status,
+                0,
+                &self.status,
+                0,
+                STATUS_BYTES,
+            );
+        }
+        let submission = self.context.queue.submit([encoder.finish()]);
         let (sender, receiver) = mpsc::sync_channel(1);
-        self.staging.map_async(wgpu::MapMode::Read, .., move |r| {
-            let _ = sender.send(r);
-        });
+        self.staging
+            .map_async(wgpu::MapMode::Read, 0..end, move |r| {
+                let _ = sender.send(r);
+            });
         let mapped = (|| {
             self.context
                 .device
@@ -1505,182 +1397,27 @@ impl GpuD4 {
                 .recv_timeout(Duration::from_secs(8))
                 .map_err(error)?
                 .map_err(error)?;
-            let view = self.staging.get_mapped_range(..).map_err(error)?;
+            let view = self.staging.get_mapped_range(0..end).map_err(error)?;
             let status = u32::from_ne_bytes(
-                view[size as usize..size as usize + 4]
+                view[size as usize..offset as usize]
                     .try_into()
                     .map_err(error)?,
             );
-            if status == STATUS_ATM_OVERFLOW && can_retry_atm {
-                return Ok(ReadbackOutcome::AtmOverflow);
-            }
             if status != 0 {
-                return Err(error(format!(
-                    "unevaluated or invalid device state (status={status:#x})"
-                )));
+                return Err(error(format!("invalid device state (status={status:#x})")));
             }
             let values: &[f32] = bytemuck::try_cast_slice(&view[..size as usize]).map_err(error)?;
             if values.iter().any(|v| !v.is_finite()) {
                 return Err(error("nonfinite terminal D4 result"));
             }
-            let result = decode(values, self.natoms())?;
-            let response = if extra != 0 {
-                let start = size as usize + 4;
-                let end = start + extra;
-                let floats: &[f32] = bytemuck::try_cast_slice(
-                    view.get(start..end)
-                        .ok_or_else(|| error("EEQ tail out of range"))?,
-                )
-                .map_err(error)?;
-                Some(floats.to_vec())
-            } else {
-                None
-            };
-            Ok(ReadbackOutcome::Ready((result, response)))
+            let tail = bytemuck::try_cast_slice(&view[offset as usize..]).map_err(error)?;
+            unpack(values, tail)
         })();
         self.staging.unmap();
         mapped
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-enum ReadbackOutcome {
-    Ready((GpuD4Result, Option<Vec<f32>>)),
-    AtmOverflow,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_periodic_p1_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    params: &wgpu::Buffer,
-    atoms: &wgpu::Buffer,
-    metadata: &wgpu::Buffer,
-    direct: &wgpu::Buffer,
-    direct_bytes: u64,
-    status: &wgpu::Buffer,
-    factors: &wgpu::Buffer,
-    atm_nbr_vecs: &wgpu::Buffer,
-    atm_nbr_meta: &wgpu::Buffer,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("periodic fast D4 P1 buffers"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: params.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: atoms.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: metadata.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: direct,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(direct_bytes),
-                }),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: status.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 8,
-                resource: factors.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 9,
-                resource: atm_nbr_vecs.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 10,
-                resource: atm_nbr_meta.as_entire_binding(),
-            },
-        ],
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_periodic_bind_groups(
-    device: &wgpu::Device,
-    layouts: &[wgpu::BindGroupLayout; 2],
-    params: &wgpu::Buffer,
-    atoms: &wgpu::Buffer,
-    metadata: &wgpu::Buffer,
-    direct: &wgpu::Buffer,
-    direct_bytes: u64,
-    result: &wgpu::Buffer,
-    status: &wgpu::Buffer,
-    positions: &wgpu::Buffer,
-    charges: &wgpu::Buffer,
-    factors: &wgpu::Buffer,
-    atm_nbr_vecs: &wgpu::Buffer,
-    atm_nbr_meta: &wgpu::Buffer,
-) -> [wgpu::BindGroup; 2] {
-    let p0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("periodic fast D4 P0 buffers"),
-        layout: &layouts[0],
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: params.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: atoms.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: metadata.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: direct,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(direct_bytes),
-                }),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: result.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: status.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: positions.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 7,
-                resource: charges.as_entire_binding(),
-            },
-        ],
-    });
-    let p1 = build_periodic_p1_bind_group(
-        device,
-        &layouts[1],
-        params,
-        atoms,
-        metadata,
-        direct,
-        direct_bytes,
-        status,
-        factors,
-        atm_nbr_vecs,
-        atm_nbr_meta,
-    );
-    [p0, p1]
-}
 /// Native error-scope futures resolve without a reactor.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn resolved<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
@@ -1690,13 +1427,11 @@ pub(super) fn resolved<T>(future: impl std::future::Future<Output = T>) -> Optio
         Poll::Pending => None,
     }
 }
-fn decode(v: &[f32], n: usize) -> GpuResult<GpuD4Result> {
+pub(super) fn decode(v: &[f32], n: usize) -> GpuResult<GpuD4Result> {
     if v.len() != (2 + 2 * n) * 32 {
         return Err(error("invalid D4 result record extent"));
     }
-    let value = |high: usize, low: usize, k: usize| {
-        f64::from(v[32 * high + k]) + f64::from(v[32 * low + k])
-    };
+    let value = |high: usize, low: usize, k: usize| f64::from(v[32 * high + k] + v[32 * low + k]);
     let mut out = GpuD4Result {
         energy: value(0, 1, 3),
         two_body_energy: value(0, 1, 7),
@@ -1737,44 +1472,48 @@ fn validate_topology(structure: &Structure) -> GpuResult<()> {
     }
     Ok(())
 }
-fn validate_host_inputs(structure: &Structure, charges: &[f64]) -> GpuResult<()> {
-    validate_topology(structure)?;
-    let n = structure.natoms;
-    if charges.len() != n {
+pub(super) fn centered_positions(structure: &Structure) -> impl Iterator<Item = [f32; 4]> + '_ {
+    let origin = structure.positions[0].coords.cast::<f32>();
+    structure.positions.iter().map(move |position| {
+        let p = position.coords.cast::<f32>() - origin;
+        [p.x, p.y, p.z, 0.]
+    })
+}
+
+fn pack_inputs(
+    structure: &Structure,
+    charges: &[f64],
+    geometry: &super::geometry::Geometry,
+) -> GpuResult<(Vec<[f32; 4]>, Vec<f32>)> {
+    if charges.len() != structure.natoms {
         return Err(error("D4 requires one supplied charge per atom"));
     }
+    let charges: Vec<f32> = charges.iter().map(|&q| q as f32).collect();
     if charges.iter().any(|q| !q.is_finite() || q.abs() > 128.0) {
         return Err(error("D4 charges must be finite with |q|<=128"));
     }
-    let origin = structure.positions[0];
-    for position in &structure.positions {
-        let p = [
-            position.x - origin.x,
-            position.y - origin.y,
-            position.z - origin.z,
-            0.0,
-        ];
+    let flags = mctc::lattice::periodic_flags(geometry.periodic);
+    let mut positions = Vec::with_capacity(structure.natoms);
+    for [x, y, z, _] in centered_positions(structure) {
+        let mut p = nalgebra::Vector3::new(x, y, z);
+        if let (Some(cell), Some(dual)) = (&geometry.device_cell, &geometry.inverse) {
+            if p.iter().any(|x| !x.is_finite() || x.abs() > 4096.0) {
+                return Err(error("centered D4 coordinates exceed +/-4096 Bohr"));
+            }
+            let fractional = dual * p;
+            let shift = nalgebra::Vector3::from_fn(|a, _| {
+                if flags[a] {
+                    fractional[a].round_ties_even()
+                } else {
+                    0.
+                }
+            });
+            p -= cell * shift;
+        }
         if p.iter().any(|x| !x.is_finite() || x.abs() > 4096.0) {
             return Err(error("centered D4 coordinates exceed +/-4096 Bohr"));
         }
+        positions.push([p.x, p.y, p.z, 0.]);
     }
-    Ok(())
-}
-pub(super) fn centered_positions(structure: &Structure) -> impl Iterator<Item = [f32; 4]> + '_ {
-    let origin = structure.positions[0];
-    structure.positions.iter().map(move |position| {
-        [
-            (position.x - origin.x) as f32,
-            (position.y - origin.y) as f32,
-            (position.z - origin.z) as f32,
-            0.0,
-        ]
-    })
-}
-fn pack_inputs(structure: &Structure, charges: &[f64]) -> GpuResult<(Vec<[f32; 4]>, Vec<f32>)> {
-    validate_host_inputs(structure, charges)?;
-    Ok((
-        centered_positions(structure).collect(),
-        charges.iter().map(|&q| q as f32).collect(),
-    ))
+    Ok((positions, charges))
 }

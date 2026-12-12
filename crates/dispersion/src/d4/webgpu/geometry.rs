@@ -1,21 +1,96 @@
 //! Geometry-only image plan. Pair/ATM/CN evaluation remains device resident.
 use super::{error, GpuResult};
 use crate::d4::{PeriodicBoundary, Structure};
-use nalgebra::Matrix3;
+use nalgebra::{Matrix3, Vector3};
 
-const PRUNE_MARGIN: f64 = 1.0e-3;
 const MAX_CANDIDATE_BOX: u64 = 64_000_000;
 
+// The shader subtracts two coordinates in [-4096, 4096] bohr and a translation.
+// Allow for rounding of the differences, translation and squared norm.
+pub(super) fn padded_cutoff(radius: f32) -> f32 {
+    radius + 16.0 * f32::EPSILON * (8192.0 + radius)
+}
+
+/// Open coordinates use unit normals. The input padding only sets the stress volume.
+pub(super) fn device_cell(s: &Structure) -> GpuResult<Matrix3<f32>> {
+    let invalid = || error("missing or dependent periodic D4 lattice vectors");
+    let mut cell = s
+        .lattice
+        .as_ref()
+        .ok_or_else(invalid)?
+        .vectors
+        .cast::<f32>();
+    if matches!(s.periodic, PeriodicBoundary::Chain | PeriodicBoundary::Slab) {
+        let a = cell.column(0).try_normalize(0.0).ok_or_else(invalid)?;
+        if s.periodic == PeriodicBoundary::Chain {
+            let b = a.cross(&Vector3::ith(a.iamin(), 1.0)).normalize();
+            cell.set_column(1, &b);
+        }
+        let normal = a
+            .cross(&cell.column(1))
+            .try_normalize(0.0)
+            .ok_or_else(invalid)?;
+        cell.set_column(2, &normal);
+    }
+    if !cell.iter().all(|x| x.is_finite()) {
+        return Err(invalid());
+    }
+    Ok(cell)
+}
+
+/// The memory estimate and plan use the same conservative image limits.
+pub(super) fn image_bounds(
+    cell: &Matrix3<f32>,
+    inverse: &Matrix3<f32>,
+    dim: usize,
+    max_cutoff: f32,
+) -> GpuResult<([i32; 3], u64)> {
+    let max_limit = padded_cutoff(max_cutoff);
+    // For B = computed inverse, x = B A x + (I - B A) x.
+    // Include rounding in the three-term dot products and the residual.
+    let residual = (Matrix3::<f32>::identity() - inverse * cell).abs()
+        + (inverse.abs() * cell.abs()) * (8.0 * f32::EPSILON);
+    let row_error = residual.column_sum();
+    let uncertainty = row_error.max();
+    if !uncertainty.is_finite() || uncertainty >= 1.0 {
+        return Err(error("D4 lattice is ill-conditioned in single precision"));
+    }
+    let norms = Vector3::from_fn(|i, _| inverse.row(i).norm());
+    let width = norms.max() / (1.0 - uncertainty);
+    let mut bounds = [0_i32; 3];
+    for (a, bound) in bounds.iter_mut().enumerate().take(dim) {
+        // Wrapped fractional pair differences have magnitude below one.
+        let reach = norms[a] + row_error[a] * width;
+        let b = (max_limit * reach * (1.0 + 8.0 * f32::EPSILON)).floor() + 1.0;
+        if !b.is_finite() || b >= 16_777_216.0 {
+            return Err(error("D4 image index overflow"));
+        }
+        *bound = b as i32;
+    }
+    let box_count = bounds
+        .iter()
+        .try_fold(1_u64, |n, &b| n.checked_mul((2 * i64::from(b) + 1) as u64))
+        .ok_or_else(|| error("D4 image count overflow"))?;
+    if box_count > MAX_CANDIDATE_BOX {
+        return Err(error(
+            "D4 image plan exceeds device buffer or shader index capacity",
+        ));
+    }
+    Ok((bounds, box_count))
+}
+
 pub(super) struct Geometry {
+    /// Preserve the original API values for exact equality on updates.
     pub cell: Option<Matrix3<f64>>,
+    pub(super) device_cell: Option<Matrix3<f32>>,
+    pub(super) inverse: Option<Matrix3<f32>>,
     pub periodic: PeriodicBoundary,
-    /// Cartesian translation records followed by bitcast integer lattice indices.
+    /// N atom descriptors followed by one translation vector in bohr per image.
     pub records: Vec<[f32; 4]>,
     pub images: usize,
     pub atm_images: usize,
     pub cn_images: usize,
     pub pair_images: usize,
-    pub interaction_images: usize,
 }
 impl Geometry {
     pub fn new(
@@ -28,141 +103,97 @@ impl Geometry {
         if s.periodic == PeriodicBoundary::None {
             return Ok(Self {
                 cell: None,
+                device_cell: None,
+                inverse: None,
                 periodic: s.periodic,
                 records: Vec::new(),
                 images: 0,
                 atm_images: 0,
                 cn_images: 0,
                 pair_images: 0,
-                interaction_images: 0,
             });
         }
-        let cell = s
-            .lattice
-            .as_ref()
-            .ok_or_else(|| error("periodic D4 requires lattice vectors"))?
-            .vectors;
-        if cell.iter().any(|x| !x.is_finite()) {
-            return Err(error("nonfinite D4 lattice"));
-        }
+        let cell = device_cell(s)?;
         let inverse = cell
             .try_inverse()
             .ok_or_else(|| error("singular D4 lattice"))?;
-        let flags = mctc::lattice::periodic_flags(s.periodic);
-        let max_cutoff = cn_cutoff.max(disp2_cutoff).max(disp3_cutoff);
-        let mut bounds = [0_i32; 3];
-        for a in 0..3 {
-            if flags[a] {
-                // Wrapped fractional pair differences have magnitude below one.
-                // |T_a| <= R*|reciprocal_row_a|+1 covers every neighbor in skew cells.
-                let b = (max_cutoff * inverse.row(a).norm()).ceil() + 1.0;
-                if !b.is_finite() || b > f64::from(i32::MAX / 4) {
-                    return Err(error("D4 image index overflow"));
-                }
-                bounds[a] = b as i32;
-            }
-        }
-        let box_count = bounds
-            .iter()
-            .try_fold(1_u64, |n, &b| n.checked_mul((2 * i64::from(b) + 1) as u64))
-            .ok_or_else(|| error("D4 image count overflow"))?;
-        if box_count > MAX_CANDIDATE_BOX {
-            return Err(error(
-                "D4 image plan exceeds device buffer or shader index capacity",
-            ));
-        }
+        let dim = mctc::lattice::periodic_flags(s.periodic)
+            .into_iter()
+            .filter(|&p| p)
+            .count();
+        let [cn_cutoff, disp2_cutoff, disp3_cutoff] =
+            [cn_cutoff, disp2_cutoff, disp3_cutoff].map(|r| r as f32);
+        let mut cutoffs = [cn_cutoff, disp2_cutoff, disp3_cutoff];
+        cutoffs.sort_unstable_by(f32::total_cmp);
+        let (bounds, _) = image_bounds(&cell, &inverse, dim, cutoffs[2])?;
+        let limits = cutoffs.map(padded_cutoff);
 
-        // Exact cell-to-cell minimum distance pruning via 3D active-set QP on
-        // the SPD Gram matrix G = A^T A. Works for arbitrary triclinic/skew
-        // cells and partial (1D/2D) periodicity.
-        let gram = cell.transpose() * cell;
-        let max_limit = max_cutoff + PRUNE_MARGIN;
-        let mut candidates: Vec<(f64, [i32; 3])> = Vec::new();
-        for a in -bounds[0]..=bounds[0] {
-            for b in -bounds[1]..=bounds[1] {
-                for c in -bounds[2]..=bounds[2] {
+        // The two opposite shifts have the same separation. Keep one index
+        // per pair until packing. Reserve the first record for the origin.
+        let capacity = (byte_limit.saturating_sub((s.natoms as u64).saturating_mul(16)) / 16)
+            .min(16_777_216)
+            .min(u64::from(u32::MAX - 64) / s.natoms.max(1) as u64);
+        let too_large = || error("D4 image plan exceeds device buffer or shader index capacity");
+        if capacity == 0 {
+            return Err(too_large());
+        }
+        // Three nested cutoffs require only three bins. A full distance sort
+        // would use extra memory and O(M log M) work for M accepted images.
+        let mut bins = [Vec::new(), Vec::new(), Vec::new()];
+        let mut images = 1_usize;
+        for a in 0..=bounds[0] {
+            let b_min = if a == 0 { 0 } else { -bounds[1] };
+            for b in b_min..=bounds[1] {
+                let c_min = if a == 0 && b == 0 { 1 } else { -bounds[2] };
+                for c in c_min..=bounds[2] {
                     let shift = [a, b, c];
-                    let d_min = min_cell_distance(&gram, flags, shift);
-                    if shift == [0, 0, 0] || d_min <= max_limit {
-                        candidates.push((d_min, shift));
+                    let distance = min_cell_distance(&cell, &inverse, dim, shift);
+                    if let Some(bin) = limits.iter().position(|&r| distance <= r) {
+                        images += 2;
+                        if images as u64 > capacity {
+                            return Err(too_large());
+                        }
+                        bins[bin].push(shift);
                     }
                 }
             }
         }
-
-        // Sort surviving shifts ascending by minimum cell-to-cell distance with
-        // the zero shift [0, 0, 0] pinned at index 0. Because d_min is sorted
-        // ascending, ATM, CN, and pair stencils are all exact contiguous prefixes
-        // [0..atm_images), [0..cn_images), [0..pair_images) regardless of cutoff
-        // ordering.
-        candidates.sort_by(|&(da, sa), &(db, sb)| {
-            (sa != [0, 0, 0])
-                .cmp(&(sb != [0, 0, 0]))
-                .then_with(|| da.total_cmp(&db))
-                .then_with(|| sa.cmp(&sb))
-        });
-
-        let count = candidates.len() as u64;
-        let metadata_bytes = (s.natoms as u64)
-            .checked_mul(16)
-            .and_then(|x| count.checked_mul(32).and_then(|y| x.checked_add(y)))
-            .ok_or_else(|| error("D4 image buffer size overflow"))?;
-        if count > 16_777_216
-            || metadata_bytes > byte_limit
-            || count
-                .checked_mul(s.natoms as u64)
-                .is_none_or(|n| n > u64::from(u32::MAX - 64))
-        {
-            return Err(error(
-                "D4 image plan exceeds device buffer or shader index capacity",
-            ));
-        }
-        let images = candidates.len();
+        // Each cutoff selects a contiguous prefix, including complete image pairs.
+        let prefix = |r: f32| {
+            let end = cutoffs.partition_point(|&c| c <= r);
+            1 + 2 * bins[..end].iter().map(Vec::len).sum::<usize>()
+        };
         let atm_images = if disp3_cutoff > 0.0 {
-            candidates
-                .iter()
-                .take_while(|&&(d, _)| d <= disp3_cutoff + PRUNE_MARGIN)
-                .count()
+            prefix(disp3_cutoff)
         } else {
             0
         };
-        let cn_images = candidates
-            .iter()
-            .take_while(|&&(d, _)| d <= cn_cutoff + PRUNE_MARGIN)
-            .count();
-        let pair_images = candidates
-            .iter()
-            .take_while(|&&(d, _)| d <= disp2_cutoff + PRUNE_MARGIN)
-            .count();
-        let interaction_images = pair_images.max(atm_images);
+        let cn_images = prefix(cn_cutoff);
+        let pair_images = prefix(disp2_cutoff);
 
         let mut records = Vec::new();
-        records.try_reserve_exact(2 * images).map_err(error)?;
-        for &(_, [a, b, c]) in &candidates {
-            let v = cell * nalgebra::Vector3::new(f64::from(a), f64::from(b), f64::from(c));
-            let xyz = [v.x as f32, v.y as f32, v.z as f32, 0.0];
-            if xyz.iter().any(|x| !x.is_finite()) {
+        records
+            .try_reserve_exact(s.natoms + images)
+            .map_err(error)?;
+        records.resize(s.natoms + 1, [0.; 4]);
+        for &shift in bins.iter().flatten() {
+            let v = cell * Vector3::from(shift.map(|i| i as f32));
+            if !v.iter().all(|x| x.is_finite()) {
                 return Err(error("D4 image translation exceeds f32 range"));
             }
-            records.push(xyz);
-        }
-        for &(_, [a, b, c]) in &candidates {
-            records.push([
-                f32::from_bits(a as u32),
-                f32::from_bits(b as u32),
-                f32::from_bits(c as u32),
-                0.0,
-            ]);
+            records.push([v.x, v.y, v.z, 0.0]);
+            records.push([-v.x, -v.y, -v.z, 0.0]);
         }
         Ok(Self {
-            cell: Some(cell),
+            cell: s.lattice.as_ref().map(|l| l.vectors),
+            device_cell: Some(cell),
+            inverse: Some(inverse),
             periodic: s.periodic,
             records,
             images,
             atm_images,
             cn_images,
             pair_images,
-            interaction_images,
         })
     }
     pub fn image_count(&self) -> usize {
@@ -185,134 +216,75 @@ impl Geometry {
                     .filter(|_| s.periodic != PeriodicBoundary::None)
                     .map(|l| l.vectors)
     }
-    pub fn packed_cell(&self) -> [[f32; 4]; 3] {
-        std::array::from_fn(|a| {
-            std::array::from_fn(|b| {
-                if b < 3 {
-                    self.cell.as_ref().map_or(0.0, |c| c[(b, a)] as f32)
-                } else {
-                    0.0
-                }
-            })
-        })
-    }
 }
 
-/// Exact minimum Euclidean distance `min_{df} ||A * (n + df)||` between any
-/// point in cell `0` and any point in cell `n`, where `df[k] in [-1, 1]` for
-/// periodic axes (`flags[k] == true`) and `df[k] in (-inf, inf)` for
-/// non-periodic axes (`flags[k] == false`).
-fn min_cell_distance(gram: &Matrix3<f64>, flags: [bool; 3], shift: [i32; 3]) -> f64 {
-    if (0..3).all(|k| !flags[k] || shift[k].abs() <= 1) {
+/// Minimize |A (n + df)| for periodic offsets |df| <= 1. Open dimensions
+/// have zero minimum separation along their unit normals.
+fn min_cell_distance(
+    cell: &Matrix3<f32>,
+    inverse: &Matrix3<f32>,
+    dim: usize,
+    shift: [i32; 3],
+) -> f32 {
+    if shift.iter().all(|i| i.abs() <= 1) {
         return 0.0;
     }
-    let n = [
-        f64::from(shift[0]),
-        f64::from(shift[1]),
-        f64::from(shift[2]),
-    ];
-    let quad = |x: [f64; 3]| -> f64 {
-        let mut sum = 0.0;
-        for i in 0..3 {
-            for j in 0..3 {
-                sum += x[i] * gram[(i, j)] * x[j];
+    let n = Vector3::from(shift.map(|i| i as f32));
+    if dim == 1 {
+        return (n.x - 1.0) * cell.column(0).norm() * (1.0 - 8.0 * f32::EPSILON);
+    }
+
+    // Outside the box the closest point lies on a face or an edge.
+    // Clamping each edge projection includes both endpoints.
+    let mut best = Vector3::zeros();
+    let mut best_sq = f32::INFINITY;
+    let mut consider = |v: Vector3<f32>| {
+        let sq = v.norm_squared();
+        if sq < best_sq {
+            best = v;
+            best_sq = sq;
+        }
+    };
+    let sides: &[f32] = if dim == 3 { &[-1.0, 1.0] } else { &[0.0] };
+    for i in 0..dim {
+        let j = (i + 1) % dim;
+        let k = if dim == 3 { (i + 2) % 3 } else { 2 };
+        let axis = cell.column(i);
+        let axis_sq = axis.norm_squared();
+        for sign in [-1.0, 1.0] {
+            if dim == 3 {
+                let dual = inverse.row(i).transpose();
+                let foot = dual * ((n[i] + sign) / dual.norm_squared());
+                let df = inverse * foot - n;
+                if df[j].abs() <= 1.0 && df[k].abs() <= 1.0 {
+                    consider(foot);
+                }
             }
-        }
-        sum
-    };
-    const FREE: i8 = 0;
-    const PERIODIC_STATES: [i8; 3] = [FREE, -1, 1];
-    const OPEN_STATES: [i8; 1] = [FREE];
-    let axis_states = |k: usize| -> &[i8] {
-        if flags[k] {
-            &PERIODIC_STATES
-        } else {
-            &OPEN_STATES
-        }
-    };
-    let mut best = f64::INFINITY;
-    for &s0 in axis_states(0) {
-        for &s1 in axis_states(1) {
-            for &s2 in axis_states(2) {
-                let st = [s0, s1, s2];
-                let mut free = [0_usize; 3];
-                let mut n_free = 0_usize;
-                let mut clamped = [0_usize; 3];
-                let mut n_clamped = 0_usize;
-                let mut x = [0.0; 3];
-                for k in 0..3 {
-                    if st[k] == FREE {
-                        free[n_free] = k;
-                        n_free += 1;
-                    } else {
-                        clamped[n_clamped] = k;
-                        n_clamped += 1;
-                        x[k] = n[k] + f64::from(st[k]);
-                    }
-                }
-                let val = match n_free {
-                    0 => quad(x),
-                    1 => {
-                        let p = free[0];
-                        let rhs = -(gram[(p, clamped[0])] * x[clamped[0]]
-                            + gram[(p, clamped[1])] * x[clamped[1]]);
-                        let xp = rhs / gram[(p, p)];
-                        let mut dfp = xp - n[p];
-                        if flags[p] {
-                            if dfp.abs() > 1.0 + 1.0e-12 {
-                                continue;
-                            }
-                            dfp = dfp.clamp(-1.0, 1.0);
-                        }
-                        x[p] = n[p] + dfp;
-                        quad(x)
-                    }
-                    2 => {
-                        let p = free[0];
-                        let q = free[1];
-                        let c = clamped[0];
-                        let rp = -gram[(p, c)] * x[c];
-                        let rq = -gram[(q, c)] * x[c];
-                        let gpp = gram[(p, p)];
-                        let gqq = gram[(q, q)];
-                        let gpq = gram[(p, q)];
-                        let det = gpp * gqq - gpq * gpq;
-                        if det <= 0.0 {
-                            continue;
-                        }
-                        let xp = (gqq * rp - gpq * rq) / det;
-                        let xq = (-gpq * rp + gpp * rq) / det;
-                        let mut dfp = xp - n[p];
-                        let mut dfq = xq - n[q];
-                        if flags[p] {
-                            if dfp.abs() > 1.0 + 1.0e-12 {
-                                continue;
-                            }
-                            dfp = dfp.clamp(-1.0, 1.0);
-                        }
-                        if flags[q] {
-                            if dfq.abs() > 1.0 + 1.0e-12 {
-                                continue;
-                            }
-                            dfq = dfq.clamp(-1.0, 1.0);
-                        }
-                        x[p] = n[p] + dfp;
-                        x[q] = n[q] + dfq;
-                        quad(x)
-                    }
-                    _ => continue,
-                };
-                if val < best {
-                    best = val;
-                }
+            let side = cell.column(j) * (n[j] + sign);
+            for &other in sides {
+                let base = side + cell.column(k) * (n[k] + other);
+                let t = -axis.dot(&base) / axis_sq;
+                consider(base + axis * t.clamp(n[i] - 1.0, n[i] + 1.0));
             }
         }
     }
-    if best.is_finite() {
-        best.max(0.0).sqrt()
-    } else {
-        0.0
+
+    // A rounded projection can select the wrong feature in a skew cell.
+    // Its unit direction still gives a lower bound by the support of the box.
+    // Allow for normalization, dot products and cancellation in the final sum.
+    if best_sq == 0.0 {
+        return 0.0;
     }
+    let direction = best / best_sq.sqrt();
+    let mut lower = 0.0;
+    let mut scale = 0.0;
+    for i in 0..dim {
+        let axis = cell.column(i);
+        let dot = direction.dot(&axis);
+        lower += n[i] * dot - dot.abs();
+        scale += (n[i].abs() + 1.0) * axis.abs().sum();
+    }
+    (lower - 32.0 * f32::EPSILON * scale).max(0.0)
 }
 
 /// Flatten large one-dimensional work sets over two legal dispatch dimensions.

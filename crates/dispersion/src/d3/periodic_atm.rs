@@ -88,6 +88,32 @@ struct Row {
     offsets: Vec<usize>,
     // Translation-major: neighboring basis-atom pairs occupy adjacent f64 lanes.
     powers: Vec<Real>,
+    // Thin cells index the image powers directly by translation rank.
+    presence: Vec<u64>,
+    // Word zero starts at rank zero. Each pair has at most 512 translations.
+    prefix: Vec<u16>,
+}
+
+impl Row {
+    #[inline]
+    fn cached_power(&self, k: usize, translation: usize, words: usize) -> Real {
+        if self.presence.is_empty() {
+            return self.powers[translation * (self.offsets.len() - 1) + k];
+        }
+        let word = translation / 64;
+        let mask = self.presence[k * words + word];
+        let bit = 1u64 << (translation % 64);
+        if mask & bit == 0 {
+            return 0.0;
+        }
+        let prior = if word == 0 {
+            0
+        } else {
+            usize::from(self.prefix[k * (words - 1) + word - 1])
+        };
+        let rank = prior + (mask & (bit - 1)).count_ones() as usize;
+        self.images.power[self.offsets[k] + rank]
+    }
 }
 struct Task {
     center: usize,
@@ -172,7 +198,19 @@ fn neighbors(
     let mut images = Images::default();
     let mut offsets = Vec::with_capacity(i + 2);
     offsets.push(0);
-    let mut powers = if cache {
+    let compact = mol.periodic != mctc::io::PeriodicBoundary::Bulk;
+    let words = translations.len().div_ceil(64);
+    let mut presence = if cache && compact {
+        vec![0; (i + 1) * words]
+    } else {
+        Vec::new()
+    };
+    let mut prefix = if cache && compact {
+        Vec::with_capacity((i + 1) * words.saturating_sub(1))
+    } else {
+        Vec::new()
+    };
+    let mut powers = if cache && !compact {
         vec![0.0; (i + 1) * translations.len()]
     } else {
         Vec::new()
@@ -182,6 +220,9 @@ fn neighbors(
         let p = mol.positions[j];
         let r0 = (4.0 / 3.0) * model.vdw_radius(j, i);
         for (translation, t) in translations.iter().enumerate() {
+            if cache && compact && translation != 0 && translation % 64 == 0 {
+                prefix.push((images.len() - offsets[j]) as u16);
+            }
             let v = [
                 p.x + t[0] - origin.x,
                 p.y + t[1] - origin.y,
@@ -191,7 +232,9 @@ fn neighbors(
             if r2 <= cutoff2 && r2 >= Real::EPSILON {
                 let ir = 1.0 / r2.sqrt();
                 let power = atm::pair_power(r0 * ir, power_exponent);
-                if cache {
+                if cache && compact {
+                    presence[j * words + translation / 64] |= 1u64 << (translation % 64);
+                } else if cache {
                     powers[translation * (i + 1) + j] = power;
                 }
                 images.atom.push(j as u32);
@@ -210,6 +253,8 @@ fn neighbors(
         images,
         offsets,
         powers,
+        presence,
+        prefix,
     }
 }
 
@@ -220,12 +265,18 @@ fn translation_differences(mol: &Structure, translations: &[[Real; 3]]) -> Optio
     if nt == 0 || nt > 512 {
         return None;
     }
-    let entries = mol
+    let bytes_per_pair = if mol.periodic == mctc::io::PeriodicBoundary::Bulk {
+        8 * nt
+    } else {
+        let words = nt.div_ceil(64);
+        8 * words + 2 * (words - 1)
+    };
+    let bytes = mol
         .natoms
         .checked_mul(mol.natoms.checked_add(1)?)?
         .checked_div(2)?
-        .checked_mul(nt)?;
-    if entries > 8_388_608 {
+        .checked_mul(bytes_per_pair)?;
+    if bytes > 64 * 1024 * 1024 {
         return None;
     }
     let inverse = mol.lattice.as_ref()?.vectors.try_inverse()?;

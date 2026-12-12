@@ -10,6 +10,7 @@ use nalgebra::{distance, DMatrix, DVector, Matrix3, Vector3};
 use std::f64::consts::PI;
 
 pub(crate) mod coulomb3;
+pub(crate) mod partial;
 #[path = "charges/periodic.rs"]
 pub(crate) mod periodic;
 mod projected;
@@ -366,7 +367,7 @@ fn eeq2019_system(
         return None;
     }
     let cn = eeq_coordination_numbers(structure)?;
-    let (a, b) = eeq2019_system_from_cn(structure, total_charge, ewald, &cn)?;
+    let (a, b, _) = eeq2019_system_from_cn(structure, total_charge, ewald, &cn)?;
     Some((a, b, cn))
 }
 
@@ -375,7 +376,7 @@ fn eeq2019_system_from_cn(
     total_charge: f64,
     ewald: Option<&periodic::Ewald>,
     cn: &[f64],
-) -> Option<(DMatrix<f64>, DVector<f64>)> {
+) -> Option<(DMatrix<f64>, DVector<f64>, Option<partial::Response>)> {
     let nat = structure.natoms;
     if nat == 0 || cn.len() != nat || !total_charge.is_finite() {
         return None;
@@ -408,12 +409,19 @@ fn eeq2019_system_from_cn(
         }
     }
 
-    if structure.periodic != PeriodicBoundary::None {
-        if structure.periodic != PeriodicBoundary::Bulk {
-            return None;
+    let partial = match structure.periodic {
+        PeriodicBoundary::None => None,
+        PeriodicBoundary::Bulk => {
+            periodic::fill_coulomb_matrix(structure, &mut a, ewald?)?;
+            None
         }
-        periodic::fill_coulomb_matrix(structure, &mut a, ewald?)?;
-    }
+        PeriodicBoundary::Chain | PeriodicBoundary::Slab => {
+            if total_charge != 0. {
+                return None;
+            }
+            Some(partial::fill(structure, &mut a)?)
+        }
+    };
 
     for i in 0..nat {
         a[(i, nat)] = 1.0;
@@ -421,7 +429,7 @@ fn eeq2019_system_from_cn(
     }
     b[nat] = total_charge;
 
-    Some((a, b))
+    Some((a, b, partial))
 }
 
 fn gaussian_coulomb_kernel(r: f64, rad_i: f64, rad_j: f64) -> f64 {

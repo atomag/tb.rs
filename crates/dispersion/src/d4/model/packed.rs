@@ -23,8 +23,7 @@ pub struct PackedReferenceData {
 impl Model {
     /// Pack immutable references for GPU evaluation, rejecting invalid extents or f32 overflow.
     ///
-    /// Reference digits remain unchanged in the f64 model. This explicit packing is
-    /// the only precision-narrowing boundary for the device reference tables.
+    /// Convert model fields before arithmetic. Packing leaves the CPU model unchanged.
     pub fn pack_reference_data(&self) -> Result<PackedReferenceData, &'static str> {
         let u = self.unique_vec().len();
         let m = self.max_reference_count();
@@ -59,43 +58,50 @@ impl Model {
                 .push([out.references.len() as u32, count as u32, 0, 0]);
             let p = match self {
                 Self::D4(m) => [
-                    m.ga,
-                    *m.eta.get(i).ok_or("D4 hardness extent")? * m.gc,
-                    *m.zeff.get(i).ok_or("D4 effective-charge extent")?,
+                    m.ga as f32,
+                    (*m.eta.get(i).ok_or("D4 hardness extent")? as f32) * (m.gc as f32),
+                    *m.zeff.get(i).ok_or("D4 effective-charge extent")? as f32,
                     0.0,
                 ],
                 Self::D4S(m) => [
-                    m.ga,
-                    *m.eta.get(i).ok_or("D4S hardness extent")? * m.gc,
-                    *m.zeff.get(i).ok_or("D4S effective-charge extent")?,
+                    m.ga as f32,
+                    (*m.eta.get(i).ok_or("D4S hardness extent")? as f32) * (m.gc as f32),
+                    *m.zeff.get(i).ok_or("D4S effective-charge extent")? as f32,
                     0.0,
                 ],
-                Self::D4SRev(m) => *m
+                Self::D4SRev(m) => m
                     .tanh_params
                     .get(i)
-                    .ok_or("revD4 charge-parameter extent")?,
+                    .ok_or("revD4 charge-parameter extent")?
+                    .map(|x| x as f32),
             };
-            out.charge.push(p.map(|x| x as f32));
+            if !p.iter().all(|x| x.is_finite()) {
+                return Err("D4 reference input exceeds finite f32 range");
+            }
+            out.charge.push(p);
             for r in 0..count {
                 let idx = i * m + r;
-                let c = *cn.get(idx).ok_or("D4 reference CN extent")?;
-                let q = *q.get(idx).ok_or("D4 reference charge extent")?;
+                let c = *cn.get(idx).ok_or("D4 reference CN extent")? as f32;
+                let q = *q.get(idx).ok_or("D4 reference charge extent")? as f32;
+                if !c.is_finite() || !q.is_finite() {
+                    return Err("D4 reference input exceeds finite f32 range");
+                }
                 let g = *ngw.get(idx).ok_or("D4 Gaussian extent")?;
                 if g == 0 || g > 64 {
                     return Err("D4 Gaussian multiplicity exceeds device contract");
                 }
-                out.references.push([c as f32, q as f32, g as f32, 0.0]);
+                out.references.push([c, q, g as f32, 0.0]);
             }
             for j in 0..u {
-                let w = match self {
+                let w = (match self {
                     Self::D4(m) => m.wf,
                     Self::D4S(m) => *m.wf.get(i * u + j).ok_or("D4S width extent")?,
                     Self::D4SRev(m) => *m.wf.get(i * u + j).ok_or("revD4 width extent")?,
-                };
-                if w <= 0.0 {
-                    return Err("D4 interpolation width must be positive");
+                }) as f32;
+                if !w.is_finite() || w <= 0.0 {
+                    return Err("D4 interpolation width must be finite and positive in f32");
                 }
-                out.wf.push(w as f32);
+                out.wf.push(w);
             }
         }
         let nr = out.references.len();
@@ -110,26 +116,19 @@ impl Model {
                 let block = self.c6_block(i, j);
                 for r in 0..ni {
                     let row = &block[r * m..r * m + nj];
-                    for s in 0..nj {
-                        let value = row[s];
-                        if value < 0.0 {
+                    let start = (row_off + r) * nr + col_off;
+                    for (dst, &src) in out.c6[start..start + nj].iter_mut().zip(row) {
+                        // Reject negative inputs even when narrowing would produce -0.
+                        if src.is_sign_negative() && src.classify() != std::num::FpCategory::Zero {
                             return Err("negative D4 reference C6");
                         }
-                        out.c6[(row_off + r) * nr + col_off + s] = value as f32;
+                        *dst = src as f32;
+                        if !dst.is_finite() {
+                            return Err("D4 reference input exceeds finite f32 range");
+                        }
                     }
                 }
             }
-        }
-        if out
-            .charge
-            .iter()
-            .flatten()
-            .chain(out.references.iter().flatten())
-            .chain(&out.wf)
-            .chain(&out.c6)
-            .any(|x| !x.is_finite())
-        {
-            return Err("D4 reference input exceeds finite f32 range");
         }
         Ok(out)
     }

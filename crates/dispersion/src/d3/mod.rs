@@ -284,12 +284,30 @@ struct D3TranslationLists {
 
 fn d3_translations_for_cutoff(structure: &Structure, cutoff: Real) -> Result<D3Translations> {
     if structure.periodic == PeriodicBoundary::None {
-        Ok(Cow::Borrowed(&ORIGIN_TRANSLATIONS))
-    } else {
-        Ok(Cow::Owned(lattice_translations_for_cutoff(
-            structure, cutoff,
-        )?))
+        return Ok(Cow::Borrowed(&ORIGIN_TRANSLATIONS));
     }
+    let mut translations = lattice_translations_for_cutoff(structure, cutoff)?;
+    if matches!(structure.periodic, PeriodicBoundary::Chain | PeriodicBoundary::Slab) {
+        // The distance between translated bounding boxes bounds every pair
+        // distance from below. Preserve the order of all retained images.
+        let mut lo = structure.positions[0];
+        let mut hi = lo;
+        for p in &structure.positions[1..] {
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        let span = hi - lo;
+        let tol = 16.0 * Real::EPSILON * (cutoff + lo.coords.norm() + hi.coords.norm());
+        let limit = (cutoff + tol).powi(2);
+        translations.retain(|t| {
+            (0..3)
+                .map(|a| (t[a].abs() - span[a]).max(0.0).powi(2))
+                .sum::<Real>() <= limit
+        });
+    }
+    Ok(Cow::Owned(translations))
 }
 
 impl D3TranslationLists {
@@ -341,6 +359,14 @@ impl D3TranslationLists {
 }
 
 impl D3Dispersion {
+    fn translation_lists(&self, structure: &Structure) -> Result<D3TranslationLists> {
+        let mut cutoff = self.cutoff;
+        if self.damping.s9().abs() < Real::EPSILON {
+            cutoff.three_body = cutoff.coordination;
+        }
+        D3TranslationLists::new(structure, cutoff)
+    }
+
     /// Construct a rational D3(BJ) model for the structure topology.
     pub fn new(parameters: D3Parameters, structure: &Structure) -> Result<Self> {
         Self::new_with_damping(D3DampingParameters::Bj(parameters), structure)
@@ -467,7 +493,7 @@ impl D3Dispersion {
 
     fn energy_atomwise_impl(&self, structure: &Structure) -> Result<Array1<Real>> {
         let canonical = self.validated_structure(structure)?;
-        let translations = D3TranslationLists::new(&canonical, self.cutoff)?;
+        let translations = self.translation_lists(&canonical)?;
         let coefficients = || -> Result<Vec<Real>> {
             let coordination = ncoord::coordination_numbers_parallel(
                 &canonical,
@@ -604,7 +630,7 @@ impl D3Dispersion {
     /// Each matrix sums to its corresponding scalar contribution.
     pub fn pairwise_energies(&self, structure: &Structure) -> Result<(Array2<Real>, Array2<Real>)> {
         let canonical = self.validated_structure(structure)?;
-        let translations = D3TranslationLists::new(&canonical, self.cutoff)?;
+        let translations = self.translation_lists(&canonical)?;
         let coordination = ncoord::coordination_numbers(
             &canonical,
             translations.coordination(),
@@ -650,7 +676,7 @@ impl D3Dispersion {
         if structure.periodic == PeriodicBoundary::None {
             Ok(Cow::Borrowed(structure))
         } else {
-            Ok(Cow::Owned(structure.central_cell_canonicalized()?))
+            Ok(Cow::Owned(crate::canonical_structure(structure)?))
         }
     }
 
@@ -667,7 +693,7 @@ impl D3Dispersion {
 
     fn evaluate_derivatives_impl(&self, structure: &Structure) -> Result<D3Evaluation> {
         let canonical = self.validated_structure(structure)?;
-        let translations = D3TranslationLists::new(&canonical, self.cutoff)?;
+        let translations = self.translation_lists(&canonical)?;
         let coefficients = || -> Result<model::AtomicC6> {
             let coordination = ncoord::coordination_numbers_parallel(
                 &canonical,

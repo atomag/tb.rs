@@ -5,8 +5,10 @@
 //! This module defines the D4Model struct, which calculates atomic polarizabilities
 //! and dispersion coefficients (C6, C8) based on coordination numbers and partial charges.
 
+use super::common::ReferenceFloat;
 use crate::d4::model::r#type::DispersionModel;
-use crate::d4::param::elements::{get_effective_charge, get_hardness, get_r4r2_val};
+use crate::d4::param::elements::{get_effective_charge, get_hardness, R4_R2};
+use crate::d4::reference_data::{CLSQ, REFCOVCN, REFQ};
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray;
@@ -75,22 +77,39 @@ impl D4Model {
 
     /// Create a D4 model with an explicit charge-scaling family and default `(ga, gc, wf)`.
     pub fn new(structure: &Structure, qmod: D4QMod) -> Self {
-        Self::with_scaling(structure, qmod, Self::GA_DEFAULT, Self::GC_DEFAULT, Self::WF_DEFAULT)
+        Self::with_scaling(
+            structure,
+            qmod,
+            Self::GA_DEFAULT,
+            Self::GC_DEFAULT,
+            Self::WF_DEFAULT,
+        )
     }
 
     /// Create a D4 model with explicit `(ga, gc, wf)` charge-scaling and CN-weighting parameters
     /// (for example `ga = 2.0, gc = 1.0, wf = 6.0` for `r2SCAN-3c`).
-    pub fn with_scaling(
+    pub fn with_scaling(structure: &Structure, qmod: D4QMod, ga: Real, gc: Real, wf: Real) -> Self {
+        Self::build(structure, qmod, ga, gc, wf)
+    }
+
+    /// Prepare GPU references in f32. Widen only for storage in the shared model.
+    pub fn with_scaling_f32(
         structure: &Structure,
         qmod: D4QMod,
         ga: Real,
         gc: Real,
         wf: Real,
     ) -> Self {
-        // Match mctc-lib/tblite species IDs: first appearance order, not sorted order.
+        Self::build(structure, qmod, ga as f32, gc as f32, wf as f32)
+    }
+
+    fn build<T: ReferenceFloat>(structure: &Structure, qmod: D4QMod, ga: T, gc: T, wf: T) -> Self {
+        // Species IDs follow the order of first appearance in mctc.
+        let mut seen = [false; 256];
         let mut unique_vec = Vec::new();
         for atomic_num in structure.elements.iter().map(|e| e.atomic_number()) {
-            if !unique_vec.contains(&atomic_num) {
+            if !seen[atomic_num as usize] {
+                seen[atomic_num as usize] = true;
                 unique_vec.push(atomic_num);
             }
         }
@@ -104,12 +123,16 @@ impl D4Model {
         let mut ref_count = Vec::with_capacity(nid);
 
         for &atomic_num in &unique_vec {
-            // Fortran dftd4 parity: get_covalent_rad = (4/3) * covalent_radius_2009.
-            rcov.push((4.0 / 3.0) * mctc::data::covalent_radius_full(atomic_num as usize));
-            en.push(mctc::data::electronegativity(atomic_num as usize));
-            zeff.push(get_effective_charge(atomic_num as usize));
-            eta.push(get_hardness(atomic_num as usize));
-            r4r2.push(get_r4r2_val(atomic_num as usize));
+            let z = atomic_num as usize;
+            let radius = T::load(mctc::data::covalent_radius_full(z));
+            rcov.push(((T::load(4.0) / T::load(3.0)) * radius).into());
+            en.push(T::load(mctc::data::electronegativity(z)).into());
+            zeff.push(T::load(get_effective_charge(z)).into());
+            eta.push(T::load(get_hardness(z)).into());
+            let raw = T::load(R4_R2[z - 1]);
+            let nuclear_charge: T = atomic_num.into();
+            let moment = (T::load(0.5) * raw * nuclear_charge.sqrt()).sqrt();
+            r4r2.push(moment.into());
             ref_count.push(reference::reference_count_for_element(atomic_num));
         }
 
@@ -117,45 +140,34 @@ impl D4Model {
         let mut ngw = vec![0usize; nid * mref];
         let mut cn = vec![0.0; nid * mref];
         let mut q = vec![0.0; nid * mref];
-        let mut aiw = vec![0.0; nid * mref * 23];
+        let mut aiw = vec![T::zero(); nid * mref * 23];
 
         for (isp, &atomic_num) in unique_vec.iter().enumerate() {
             let nref = ref_count[isp];
             let base = isp * mref;
+            let z = atomic_num as usize;
 
-            reference::set_refgw(&mut ngw[base..base + nref], atomic_num);
-            reference::set_refcn(&mut cn[base..base + nref], atomic_num);
-
-            let mut aiw_tmp = vec![vec![0.0; 23]; nref];
-            match qmod {
-                D4QMod::Gfn2 => {
-                    reference::set_refq_gfn2(&mut q[base..base + nref], atomic_num);
-                    reference::set_refalpha_gfn2(&mut aiw_tmp, ga, gc, atomic_num);
-                }
-                D4QMod::EeqBc => {
-                    reference::set_refq_eeqbc(&mut q[base..base + nref], atomic_num);
-                    reference::set_refalpha_eeqbc(&mut aiw_tmp, ga, gc, atomic_num);
-                }
-                D4QMod::Eeq => {
-                    reference::set_refq_eeq(&mut q[base..base + nref], atomic_num);
-                    reference::set_refalpha_eeq(&mut aiw_tmp, ga, gc, atomic_num);
-                }
-            }
-
-            for iref in 0..nref {
-                let dst = &mut aiw[(base + iref) * 23..][..23];
-                dst.copy_from_slice(&aiw_tmp[iref][..23]);
+            reference::gaussian_counts::<T>(&mut ngw[base..base + nref], atomic_num);
+            for i in base..base + nref {
+                let ir = i - base + 1;
+                cn[i] = T::load(REFCOVCN[ir][z]).into();
+                let charge = match qmod {
+                    D4QMod::Gfn2 => REFQ[ir][z],
+                    D4QMod::Eeq | D4QMod::EeqBc => CLSQ[ir][z],
+                };
+                q[i] = T::load(charge).into();
+                reference::alpha(&mut aiw[i * 23..][..23], ga, gc, z, ir, qmod);
             }
         }
 
-        let c6 = super::common::precompute_reference_c6(&aiw, &ref_count, mref);
+        let c6 = super::common::reference_c6(&aiw, &ref_count, mref);
 
         Self {
             ncoup: 1,
             qmod,
-            ga,
-            gc,
-            wf,
+            ga: ga.into(),
+            gc: gc.into(),
+            wf: wf.into(),
             mref,
             unique_vec,
             rcov,
@@ -167,7 +179,7 @@ impl D4Model {
             ngw,
             cn,
             q,
-            aiw,
+            aiw: aiw.into_iter().map(Into::into).collect(),
             c6,
         }
     }
@@ -879,11 +891,16 @@ pub fn zeta_dzeta(a: Real, c: Real, qref: Real, qmod: Real) -> (Real, Real) {
 /// * `qmod` - Model/actual charge (+ zeff)
 #[inline]
 pub fn zeta(a: Real, c: Real, qref: Real, qmod: Real) -> Real {
-    if qmod <= 0.0 {
+    reference_scale(a, c, qref, qmod)
+}
+
+#[inline]
+fn reference_scale<T: ReferenceFloat>(a: T, c: T, qref: T, qmod: T) -> T {
+    if qmod <= T::zero() {
         a.exp()
     } else {
-        let exp_term = (c * (1.0 - qref / qmod)).exp();
-        (a * (1.0 - exp_term)).exp()
+        let exp_term = (c * (T::one() - qref / qmod)).exp();
+        (a * (T::one() - exp_term)).exp()
     }
 }
 
@@ -908,7 +925,7 @@ pub fn trapzd(pol: &[Real; 23]) -> Real {
 }
 
 /// Precomputed trapezoidal integration weights for `FREQ`.
-const TRAPZD_WEIGHTS: [Real; 23] = {
+pub(super) const TRAPZD_WEIGHTS: [Real; 23] = {
     let mut weights = [0.0; 23];
     weights[0] = 0.5 * (FREQ[1] - FREQ[0]);
     let mut i = 1;
@@ -940,7 +957,7 @@ pub mod reference {
         SSCALE,
     };
 
-    use super::zeta;
+    use super::{reference_scale, D4QMod, ReferenceFloat};
 
     #[inline]
     fn required_atomic_num(atomic_num: u8) -> usize {
@@ -970,10 +987,14 @@ pub mod reference {
 
     /// Set number of gaussian weights (Fortran: set_refgw_num)
     pub fn set_refgw(ngw: &mut [usize], atomic_num: u8) {
-        ngw.fill(1);
+        gaussian_counts::<Real>(ngw, atomic_num);
+    }
+
+    pub(super) fn gaussian_counts<T: ReferenceFloat>(ngw: &mut [usize], atomic_num: u8) {
         let num = required_atomic_num(atomic_num);
-        let nref = reference_count_for_element(atomic_num);
+        let nref = REFN[num];
         assert!(ngw.len() >= nref, "D4 Gaussian-weight output is too short");
+        ngw[nref..].fill(1);
         if nref == 0 {
             return;
         }
@@ -982,15 +1003,15 @@ pub mod reference {
         let mut cnc = [0usize; MAX_CN + 1];
         cnc[0] = 1;
 
-        for ir in 1..=nref {
-            let icn = REFCN[ir][num].round().clamp(0.0, MAX_CN as Real) as usize;
-            cnc[icn] += 1;
+        // Keep the rounded bin in the output until all bin counts are known.
+        for (i, bin) in ngw[..nref].iter_mut().enumerate() {
+            *bin = T::load(REFCN[i + 1][num]).round().index().min(MAX_CN);
+            cnc[*bin] += 1;
         }
 
-        for ir in 1..=nref {
-            let icn = REFCN[ir][num].round().clamp(0.0, MAX_CN as Real) as usize;
-            let c = cnc[icn];
-            ngw[ir - 1] = c * (c + 1) / 2;
+        for bin in &mut ngw[..nref] {
+            let c = cnc[*bin];
+            *bin = c * (c + 1) / 2;
         }
     }
 
@@ -1021,87 +1042,62 @@ pub mod reference {
         set_refq_eeq(q, atomic_num);
     }
 
-    /// Set g-xTB DFT-revD4 reference charges (Fortran: set_refq_gxtb_num).
-    /// Set reference polarizabilities for EEQ model (Fortran: set_refalpha_eeq_num)
+    /// Apply the secondary reference correction in the selected precision.
+    /// The caller initializes inactive rows to zero.
+    pub(super) fn alpha<T: ReferenceFloat>(
+        row: &mut [T],
+        ga: T,
+        gc: T,
+        num: usize,
+        ir: usize,
+        qmod: D4QMod,
+    ) {
+        let isec = REFSYS[ir][num];
+        if isec == 0 {
+            return;
+        }
+        let iz = T::load(get_effective_charge(isec));
+        let hard = T::load(get_hardness(isec));
+        let charge = T::load(match qmod {
+            D4QMod::Gfn2 => REFH[ir][num],
+            D4QMod::Eeq | D4QMod::EeqBc => CLSH[ir][num],
+        });
+        let z = reference_scale(ga, hard * gc, iz, charge + iz);
+        let sec_scale = T::load(SSCALE[isec]);
+        let ascale = T::load(ASCALE[ir][num]);
+        let hcount = T::load(HCOUNT[ir][num]);
+        let reference = alpha_row(num, ir - 1);
+        for k in 0..23 {
+            let aiw = sec_scale * T::load(SECAIW[k][isec]) * z;
+            row[k] = (ascale * (T::load(reference[k]) - hcount * aiw)).max(T::zero());
+        }
+    }
+
+    fn fill_alpha(rows: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8, qmod: D4QMod) {
+        let num = required_atomic_num(atomic_num);
+        let nref = REFN[num];
+        assert!(
+            rows.len() >= nref && rows.iter().take(nref).all(|row| row.len() >= 23),
+            "D4 reference-polarizability output has the wrong shape"
+        );
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.fill(0.0);
+            if i < nref {
+                alpha(row, ga, gc, num, i + 1, qmod);
+            }
+        }
+    }
+
+    /// Set reference polarizabilities for EEQ.
     pub fn set_refalpha_eeq(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
-        for row in alpha.iter_mut() {
-            for v in row.iter_mut() {
-                *v = 0.0;
-            }
-        }
-
-        let num = required_atomic_num(atomic_num);
-        let nref = reference_count_for_element(atomic_num);
-        assert!(
-            alpha.len() >= nref && alpha.iter().take(nref).all(|row| row.len() >= 23),
-            "D4 reference-polarizability output has the wrong shape"
-        );
-
-        for ir in 1..=nref {
-            let isec = REFSYS[ir][num];
-            if isec == 0 {
-                continue;
-            }
-
-            let iz = get_effective_charge(isec);
-            let hard = get_hardness(isec);
-            let qmod = CLSH[ir][num] + iz;
-
-            let z = zeta(ga, hard * gc, iz, qmod);
-            let sec_scale = SSCALE[isec];
-            let ascale = ASCALE[ir][num];
-            let hcount = HCOUNT[ir][num];
-
-            let reference = alpha_row(num, ir - 1);
-            for k in 0..23 {
-                let aiw = sec_scale * SECAIW[k][isec] * z;
-                let val = ascale * (reference[k] - hcount * aiw);
-                alpha[ir - 1][k] = val.max(0.0);
-            }
-        }
+        fill_alpha(alpha, ga, gc, atomic_num, D4QMod::Eeq);
     }
 
-    /// Set reference polarizabilities for GFN2 model (Fortran: set_refalpha_gfn2_num)
+    /// Set reference polarizabilities for GFN2.
     pub fn set_refalpha_gfn2(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
-        for row in alpha.iter_mut() {
-            for v in row.iter_mut() {
-                *v = 0.0;
-            }
-        }
-
-        let num = required_atomic_num(atomic_num);
-        let nref = reference_count_for_element(atomic_num);
-        assert!(
-            alpha.len() >= nref && alpha.iter().take(nref).all(|row| row.len() >= 23),
-            "D4 reference-polarizability output has the wrong shape"
-        );
-
-        for ir in 1..=nref {
-            let isec = REFSYS[ir][num];
-            if isec == 0 {
-                continue;
-            }
-
-            let iz = get_effective_charge(isec);
-            let hard = get_hardness(isec);
-            let qmod = REFH[ir][num] + iz;
-
-            let z = zeta(ga, hard * gc, iz, qmod);
-            let sec_scale = SSCALE[isec];
-            let ascale = ASCALE[ir][num];
-            let hcount = HCOUNT[ir][num];
-
-            let reference = alpha_row(num, ir - 1);
-            for k in 0..23 {
-                let aiw = sec_scale * SECAIW[k][isec] * z;
-                let val = ascale * (reference[k] - hcount * aiw);
-                alpha[ir - 1][k] = val.max(0.0);
-            }
-        }
+        fill_alpha(alpha, ga, gc, atomic_num, D4QMod::Gfn2);
     }
 
-    /// Set g-xTB DFT-revD4 reference polarizabilities
-    /// (Fortran: set_refalpha_gxtb_num).
     /// EEQBC uses the same reference-polarizability table as EEQ.
     pub fn set_refalpha_eeqbc(alpha: &mut [Vec<Real>], ga: Real, gc: Real, atomic_num: u8) {
         set_refalpha_eeq(alpha, ga, gc, atomic_num);

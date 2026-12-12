@@ -374,19 +374,19 @@ impl Kernel<'_> {
             } else {
                 &[]
             };
-            let powers_j = &rows[j].powers;
-            let stride_j = j + 1;
+            let words = nt.div_ceil(64);
 
             let mut e_ij_sum = 0.0;
             let mut dedcn_j_k = 0.0;
             let mut grad_j = [0.0; 3];
 
-            for k in 0..=j {
-                let start = row.offsets[k];
+            // Images are grouped by basis index. Visit only occupied segments.
+            let mut next = 0;
+            while next < row.offsets[j + 1] {
+                let start = next;
+                let k = img.atom[start] as usize;
                 let end = row.offsets[k + 1];
-                if start == end {
-                    continue;
-                }
+                next = end;
                 let c9 = c9_ij * pairs.sc6[ti + k] * pairs.sc6[tj + k];
                 if c9 == 0.0 {
                     continue;
@@ -432,7 +432,7 @@ impl Kernel<'_> {
                     let power_jk = if CACHED {
                         let lookup = difference_row[trans[m] as usize];
                         if lookup != usize::MAX {
-                            powers_j[lookup * stride_j + k]
+                            rows[j].cached_power(k, lookup, words)
                         } else {
                             let r0_jk = (4.0 / 3.0) * model.vdw_radius(j, k);
                             atm::pair_power(r0_jk / r2_jk.sqrt(), third)

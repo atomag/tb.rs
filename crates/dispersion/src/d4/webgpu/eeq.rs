@@ -1,13 +1,10 @@
-//! Standalone automatic-charge D4 with molecular and bulk charge policies.
-//! Bulk cells solve the Ewald EEQ charges and their adjoint on the device.
-//! The molecular CPU-f64 path separates charge, dispersion, and adjoint stages.
-//! The explicitly requested molecular GPU-f32 path chains D4 and the EEQ adjoint
-//! in one device submission and reads only terminal results.
+//! Device-resident automatic-charge D4 with projected EEQ refinement.
+//! Only explicit terminal readback waits for GPU completion.
 use super::{
     eeq_bulk::{self, GpuEeqBulk},
     error, pass, GpuD4, GpuD4Context, GpuD4Result, GpuEeq2019, GpuResult, Options,
 };
-use crate::d4::{charges::Eeq2019State, Model, PeriodicBoundary, Structure};
+use crate::d4::{charges::Eeq2019State, D4Model, D4QMod, Model, PeriodicBoundary, Structure};
 use std::{sync::Arc, time::Instant};
 
 /// Per-evaluation wall times, including GPU synchronization and readback.
@@ -23,7 +20,7 @@ pub struct EeqEvaluationTiming {
 enum ChargeState {
     Cpu(Eeq2019State),
     Gpu(GpuEeq2019),
-    Bulk(GpuEeqBulk),
+    Refined(GpuEeqBulk),
 }
 #[derive(Clone, Copy)]
 enum C6Policy {
@@ -33,13 +30,9 @@ enum C6Policy {
 }
 /// Automatic EEQ2019 charge model for independent D4 dispersion.
 ///
-/// Molecules default to CPU-f64 EEQ and charge response for existing accuracy gates.
-/// `new_gpu` and `d4_gpu` run the molecular EEQ matrix, projected Krylov
-/// charge solution and adjoint response on GPU in f32 with a convergence gate.
-/// 3D periodic cells run the split-Ewald charge solve and its adjoint on the
-/// device with float-float iterative refinement. There is no
-/// substitution of 3D Ewald for unsupported chain/slab electrostatics.
-///
+/// The default GPU path builds the EEQ matrix on-device. Bulk cells use
+/// reciprocal structure factors. Chains and slabs use the mixed Ewald
+/// kernel. Both charge and adjoint solves use float-float residuals.
 /// The returned energy is only the dispersion correction; gradients and strain
 /// include the full \(dq/dR\) and \(dq/d\epsilon\) chain. revD4 combined with
 /// EEQ is a deliberate alternative to native g-xTB electronic charges.
@@ -49,7 +42,19 @@ pub struct EeqGpuD4 {
     charge_preparation_seconds: f64,
     timing: EeqEvaluationTiming,
     c6_policy: C6Policy,
+    energy_pending: bool,
 }
+fn device_model(structure: &Structure) -> Model {
+    D4Model::with_scaling_f32(
+        structure,
+        D4QMod::Eeq,
+        D4Model::GA_DEFAULT,
+        D4Model::GC_DEFAULT,
+        D4Model::WF_DEFAULT,
+    )
+    .into()
+}
+
 impl EeqGpuD4 {
     /// Standard D4 + automatically computed EEQ charges.
     ///
@@ -73,25 +78,10 @@ impl EeqGpuD4 {
         structure: &Structure,
         options: Options,
     ) -> GpuResult<Self> {
-        let model = crate::d4::D4Model::new(structure, crate::d4::D4QMod::Eeq).into();
-        Self::new(context, structure, &model, options)
+        Self::new(context, structure, &device_model(structure), options)
     }
-    /// Default charge policy: device-resident split-Ewald EEQ for bulk cells,
-    /// f64 EEQ2019 charge solve and response for molecules.
+    /// Create a GPU charge and adjoint plan. Evaluation solves both systems.
     pub fn new(
-        context: Arc<GpuD4Context>,
-        structure: &Structure,
-        model: &Model,
-        options: Options,
-    ) -> GpuResult<Self> {
-        if structure.periodic == PeriodicBoundary::Bulk {
-            Self::new_bulk(context, structure, model, options)
-        } else {
-            Self::new_cpu(context, structure, model, options)
-        }
-    }
-
-    fn new_bulk(
         context: Arc<GpuD4Context>,
         structure: &Structure,
         model: &Model,
@@ -100,22 +90,22 @@ impl EeqGpuD4 {
         validate_device_budget(&context, structure, &options)?;
         let start = Instant::now();
         let mut gpu = GpuEeqBulk::new(context.clone(), structure)?;
-        gpu.solve_charges()?;
         let charge_preparation_seconds = start.elapsed().as_secs_f64();
-        let canonical = structure.central_cell_canonicalized().map_err(error)?;
         let pass = GpuD4::from_eeq_device_inputs(
             context,
-            &canonical,
+            structure,
             model,
             options,
             gpu.position_buffer(),
             gpu.charge_buffer(),
             false,
+            pass::Terminal::Refined,
         )?;
-        gpu.link_d4_result(pass.result_buffer())?;
+        gpu.link_d4_result(pass.result_buffer(), pass.status_buffer())?;
         Ok(Self {
             pass,
-            state: ChargeState::Bulk(gpu),
+            state: ChargeState::Refined(gpu),
+            energy_pending: false,
             charge_preparation_seconds,
             timing: Default::default(),
             c6_policy: C6Policy::Dense,
@@ -128,10 +118,9 @@ impl EeqGpuD4 {
         structure: &Structure,
         options: Options,
     ) -> GpuResult<Self> {
-        let model = crate::d4::D4Model::new(structure, crate::d4::D4QMod::Eeq).into();
-        Self::new_gpu(context, structure, &model, options)
+        Self::new_gpu(context, structure, &device_model(structure), options)
     }
-    /// Explicit GPU charge solver for a finite molecule; no CPU charge solve.
+    /// Explicit GPU solver. Periodic cells use the refined Ewald operator.
     pub fn new_gpu(
         context: Arc<GpuD4Context>,
         structure: &Structure,
@@ -171,6 +160,12 @@ impl EeqGpuD4 {
         options: Options,
         c6_policy: C6Policy,
     ) -> GpuResult<Self> {
+        if structure.periodic != PeriodicBoundary::None {
+            if matches!(c6_policy, C6Policy::Compact) {
+                return Err(error("compact C6 is a molecular mode"));
+            }
+            return Self::new(context, structure, model, options);
+        }
         if matches!(c6_policy, C6Policy::Compact)
             && (!matches!(model, Model::D4(_)) || structure.natoms < 256)
         {
@@ -181,7 +176,6 @@ impl EeqGpuD4 {
         validate_device_budget(&context, structure, &options)?;
         let start = Instant::now();
         let mut gpu = GpuEeq2019::new_for_d4(context.clone(), structure)?;
-        gpu.solve_charges()?;
         let charge_preparation_seconds = start.elapsed().as_secs_f64();
         let pass = GpuD4::from_eeq_device_inputs(
             context,
@@ -192,17 +186,19 @@ impl EeqGpuD4 {
             gpu.charge_buffer(),
             matches!(c6_policy, C6Policy::Compact)
                 || (matches!(c6_policy, C6Policy::Auto) && structure.natoms >= 2048),
+            pass::Terminal::Molecular,
         )?;
         gpu.link_d4_result(pass.result_buffer())?;
         Ok(Self {
             pass,
             state: ChargeState::Gpu(gpu),
+            energy_pending: false,
             charge_preparation_seconds,
             timing: Default::default(),
             c6_policy,
         })
     }
-    /// Explicit reference CPU-f64 EEQ LU with GPU dispersion for a molecule.
+    /// Host f64 EEQ LU with GPU dispersion for molecules and partial cells.
     pub fn new_cpu(
         context: Arc<GpuD4Context>,
         structure: &Structure,
@@ -217,121 +213,206 @@ impl EeqGpuD4 {
         Ok(Self {
             pass,
             state: ChargeState::Cpu(state),
+            energy_pending: false,
             charge_preparation_seconds,
             timing: Default::default(),
             c6_policy: C6Policy::Dense,
         })
     }
+    /// Record the refined EEQ-D4 evaluation. Check status before using its records.
+    pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, stress: bool) -> GpuResult<()> {
+        let ChargeState::Refined(gpu) = &self.state else {
+            return Err(error("resident encoding requires the refined EEQ plan"));
+        };
+        self.energy_pending = false;
+        gpu.encode_charges(encoder);
+        self.pass
+            .encode_stages(encoder, stress, pass::Stages::BeforeAdjoint);
+        gpu.encode_adjoint(encoder, stress)?;
+        self.pass.encode_reduction(encoder);
+        Ok(())
+    }
+
+    /// Import N vec4<f32> positions in bohr from a COPY_SRC buffer.
+    /// The cell, species and total charge stay fixed. No host upload or wait.
+    pub fn encode_from_positions(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        positions: &wgpu::Buffer,
+        stress: bool,
+    ) -> GpuResult<()> {
+        let ChargeState::Refined(gpu) = &mut self.state else {
+            return Err(error("device positions require the refined EEQ plan"));
+        };
+        gpu.encode_positions(encoder, positions)?;
+        self.encode(encoder, stress)
+    }
+
+    /// Complete D4 energy, gradient and strain records after resident encoding.
+    pub fn result_buffer(&self) -> &wgpu::Buffer {
+        self.pass.result_buffer()
+    }
+
+    /// Read the u32 at byte zero before consuming the full result buffer.
+    /// Zero certifies the complete response. Energy-only leaves 0x40 here.
+    pub fn status_buffer(&self) -> &wgpu::Buffer {
+        self.pass.status_buffer()
+    }
+
+    /// Download the last submitted resident evaluation and its charge certificate.
+    pub fn readback(&mut self) -> GpuResult<GpuD4Result> {
+        if self.energy_pending {
+            return Err(error("energy-only evaluation has no charge response"));
+        }
+        let encoder = self
+            .pass
+            .context()
+            .device()
+            .create_command_encoder(&Default::default());
+        self.submit_readback(encoder, false)
+    }
+
+    fn submit_readback(
+        &mut self,
+        mut encoder: wgpu::CommandEncoder,
+        totals_only: bool,
+    ) -> GpuResult<GpuD4Result> {
+        let ChargeState::Refined(gpu) = &mut self.state else {
+            return Err(error("resident readback requires the refined EEQ plan"));
+        };
+        let (staging, offset) = self.pass.staging(totals_only);
+        gpu.encode_terminal(&mut encoder, staging, offset);
+        let n = if totals_only { 0 } else { self.pass.natoms() };
+        self.pass.finish(encoder, totals_only, |values, tail| {
+            let result = pass::decode(values, n)?;
+            gpu.decode_terminal(tail)?;
+            Ok(result)
+        })
+    }
+
+    /// Return total, two-body and ATM energy in Hartree. Omit the adjoint
+    /// and atom readback. Keep direct potentials for a force request.
+    /// Only a full evaluation refreshes the public result buffer.
+    pub fn evaluate_energy(&mut self) -> GpuResult<[f64; 3]> {
+        let ChargeState::Refined(gpu) = &self.state else {
+            return Err(error(
+                "energy-only evaluation requires the refined EEQ plan",
+            ));
+        };
+        let start = Instant::now();
+        self.energy_pending = false;
+        let mut encoder = self
+            .pass
+            .context()
+            .device()
+            .create_command_encoder(&Default::default());
+        gpu.encode_charges(&mut encoder);
+        self.pass
+            .encode_stages(&mut encoder, false, pass::Stages::Energy);
+        let result = self.submit_readback(encoder, true)?;
+        self.energy_pending = true;
+        self.timing = EeqEvaluationTiming {
+            gpu_and_readback_seconds: start.elapsed().as_secs_f64(),
+            charge_response_seconds: 0.,
+        };
+        Ok([
+            result.energy,
+            result.two_body_energy,
+            result.three_body_energy,
+        ])
+    }
+
     /// Evaluate complete dispersion energy, gradient and strain including EEQ response.
     pub fn evaluate(&mut self) -> GpuResult<GpuD4Result> {
         self.evaluate_with_options(true)
     }
-    /// Evaluate dispersion energy and gradient including EEQ response, optionally
-    /// skipping GPU sigma and CPU EEQ virial accumulation when `need_stress` is false.
+
+    /// Evaluate dispersion energy and gradient. Optionally include the strain response.
     pub fn evaluate_with_options(&mut self, need_stress: bool) -> GpuResult<GpuD4Result> {
-        let (mut result, gradient, virial, gpu_and_readback_seconds, charge_response_seconds) =
-            match &mut self.state {
-                ChargeState::Cpu(state) => {
-                    let start = Instant::now();
-                    let result = self.pass.evaluate_with_sigma(need_stress)?;
-                    let gpu_time = start.elapsed().as_secs_f64();
-                    let start = Instant::now();
-                    let (resp_grad, resp_virial) = state
-                        .contract_response_with_options(&result.charge_potential, need_stress)
-                        .ok_or_else(|| error("CPU EEQ2019 adjoint response failed"))?;
-                    let gradient = resp_grad
-                        .iter()
-                        .map(|g| [g.x, g.y, g.z])
-                        .collect::<Vec<_>>();
-                    let virial = if need_stress {
-                        std::array::from_fn(|a| std::array::from_fn(|b| resp_virial[(a, b)]))
-                    } else {
-                        [[0.0; 3]; 3]
-                    };
-                    (
-                        result,
-                        gradient,
-                        virial,
-                        gpu_time,
-                        start.elapsed().as_secs_f64(),
-                    )
-                }
-                ChargeState::Gpu(gpu) => {
-                    // D4 terminal dE/dq remains on-device and is imported directly
-                    // into the GPU adjoint. The host observes terminal outputs.
-                    let start = Instant::now();
-                    let context = self.pass.context();
-                    let mut encoder = context.device().create_command_encoder(&Default::default());
-                    self.pass.encode(&mut encoder);
-                    gpu.encode_d4_adjoint(&mut encoder)?;
-                    let (staging, offset) = self.pass.eeq_staging()?;
-                    gpu.encode_response_into(&mut encoder, staging, offset)?;
-                    self.pass.encode_readback(&mut encoder);
-                    let submission = context.queue().submit([encoder.finish()]);
-                    let (result, payload) = self.pass.readback_combined_submitted(submission)?;
-                    let (gradient, virial) = gpu.decode_combined_response(&payload)?;
-                    (result, gradient, virial, start.elapsed().as_secs_f64(), 0.0)
-                }
-                ChargeState::Bulk(gpu) => {
-                    // One submission: dispersion, dE/dq import, adjoint solve and
-                    // response. A further submission follows only when the ATM
-                    // rows grew or the adjoint needs more sweeps.
-                    let start = Instant::now();
-                    let context = self.pass.context().clone();
-                    let mut opening = true;
-                    let (result, gradient, virial) = loop {
-                        let mut encoder =
-                            context.device().create_command_encoder(&Default::default());
-                        if opening {
-                            self.pass.encode_internal(&mut encoder, need_stress);
-                        }
-                        gpu.encode_adjoint(&mut encoder, need_stress, opening)?;
-                        let (staging, offset) = self.pass.eeq_staging()?;
-                        gpu.encode_response_into(&mut encoder, staging, offset)?;
-                        self.pass.encode_readback(&mut encoder);
-                        let submission = context.queue().submit([encoder.finish()]);
-                        let Some((result, payload)) =
-                            self.pass.readback_combined_or_grow(submission)?
-                        else {
-                            opening = true;
-                            continue;
-                        };
-                        match gpu.decode_response(&payload)? {
-                            Some((gradient, virial)) => break (result, gradient, virial),
-                            None => opening = false,
-                        }
-                    };
-                    (result, gradient, virial, start.elapsed().as_secs_f64(), 0.0)
-                }
+        if let ChargeState::Refined(gpu) = &self.state {
+            let start = Instant::now();
+            let mut encoder = self
+                .pass
+                .context()
+                .device()
+                .create_command_encoder(&Default::default());
+            if self.energy_pending {
+                self.energy_pending = false;
+                self.pass
+                    .encode_stages(&mut encoder, need_stress, pass::Stages::AfterEnergy);
+                gpu.encode_adjoint(&mut encoder, need_stress)?;
+                self.pass.encode_reduction(&mut encoder);
+            } else {
+                self.encode(&mut encoder, need_stress)?;
+            }
+            let result = self.submit_readback(encoder, false)?;
+            self.timing = EeqEvaluationTiming {
+                gpu_and_readback_seconds: start.elapsed().as_secs_f64(),
+                charge_response_seconds: 0.,
             };
-        for (g, chain) in result.gradient.iter_mut().zip(gradient) {
-            for a in 0..3 {
-                g[a] += chain[a];
-            }
+            return Ok(result);
         }
-        if need_stress {
-            for a in 0..3 {
-                for b in 0..3 {
-                    result.sigma[a][b] += virial[a][b];
+        let start = Instant::now();
+        match &mut self.state {
+            ChargeState::Gpu(gpu) => {
+                let mut encoder = self
+                    .pass
+                    .context()
+                    .device()
+                    .create_command_encoder(&Default::default());
+                let (staging, offset) = self.pass.staging(false);
+                gpu.encode_d4_charges(&mut encoder, staging, offset);
+                self.pass.encode_internal(&mut encoder, need_stress);
+                gpu.encode_d4_adjoint(&mut encoder)?;
+                gpu.encode_response_into(&mut encoder, staging, offset)?;
+                let n = self.pass.natoms();
+                let result = self.pass.finish(encoder, false, |values, tail| {
+                    let mut result = pass::decode(values, n)?;
+                    gpu.decode_combined_response(tail, &mut result, need_stress)?;
+                    Ok(result)
+                })?;
+                self.timing = EeqEvaluationTiming {
+                    gpu_and_readback_seconds: start.elapsed().as_secs_f64(),
+                    charge_response_seconds: 0.,
+                };
+                Ok(result)
+            }
+            ChargeState::Cpu(state) => {
+                let mut result = self.pass.evaluate_with_sigma(need_stress)?;
+                let gpu_and_readback_seconds = start.elapsed().as_secs_f64();
+                let start = Instant::now();
+                let (gradient, virial) = state
+                    .contract_response_with_options(&result.charge_potential, need_stress)
+                    .ok_or_else(|| error("CPU EEQ2019 adjoint response failed"))?;
+                for (g, chain) in result.gradient.iter_mut().zip(gradient.iter()) {
+                    for a in 0..3 {
+                        g[a] += chain[a];
+                    }
                 }
+                if need_stress {
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            result.sigma[a][b] += virial[(a, b)];
+                        }
+                    }
+                }
+                if result
+                    .gradient
+                    .iter()
+                    .flatten()
+                    .chain(result.sigma.iter().flatten())
+                    .any(|v| !v.is_finite())
+                {
+                    return Err(error("nonfinite total D4 EEQ response"));
+                }
+                self.timing = EeqEvaluationTiming {
+                    gpu_and_readback_seconds,
+                    charge_response_seconds: start.elapsed().as_secs_f64(),
+                };
+                Ok(result)
             }
-        } else {
-            result.sigma = [[0.0; 3]; 3];
+            ChargeState::Refined(_) => unreachable!(),
         }
-        if result
-            .gradient
-            .iter()
-            .flatten()
-            .chain(result.sigma.iter().flatten())
-            .any(|v| !v.is_finite())
-        {
-            return Err(error("nonfinite total D4 EEQ response"));
-        }
-        self.timing = EeqEvaluationTiming {
-            gpu_and_readback_seconds,
-            charge_response_seconds,
-        };
-        Ok(result)
     }
     /// Update atom positions or total charge without reallocating GPU buffers.
     /// Bulk cells keep the previous charges and adjoint resident as the next
@@ -344,27 +425,36 @@ impl EeqGpuD4 {
                 self.pass.update_inputs(structure, state.charges())?;
                 self.state = ChargeState::Cpu(state);
             }
-            ChargeState::Bulk(gpu) => {
-                gpu.update_geometry(structure)?;
-                gpu.solve_charges()?;
-            }
-            ChargeState::Gpu(gpu) => {
-                gpu.update_geometry(structure)?;
-                gpu.solve_charges()?;
-            }
+            ChargeState::Refined(gpu) => gpu.update_geometry(structure)?,
+            ChargeState::Gpu(gpu) => gpu.update_geometry(structure)?,
+        }
+        self.energy_pending = false;
+        if matches!(self.state, ChargeState::Refined(_)) {
+            self.pass.context().queue().write_buffer(
+                self.pass.status_buffer(),
+                0,
+                bytemuck::bytes_of(&1_u32),
+            );
         }
         self.charge_preparation_seconds = start.elapsed().as_secs_f64();
         self.timing = Default::default();
         Ok(())
     }
-    /// Transactional cell/topology replacement; pipelines stay shared.
+    /// A position or charge update may reuse this plan when the cell and species match.
+    pub fn matches_topology(&self, structure: &Structure) -> bool {
+        self.pass.matches_topology(structure)
+    }
+
+    /// Transactional cell and topology replacement. Pipelines stay shared.
     pub fn replace_geometry(
         &mut self,
         structure: &Structure,
         model: &Model,
         options: Options,
     ) -> GpuResult<()> {
-        let replacement = if matches!(&self.state, ChargeState::Gpu(_)) {
+        let replacement = if matches!(&self.state, ChargeState::Cpu(_)) {
+            Self::new_cpu(self.pass.context().clone(), structure, model, options)?
+        } else if matches!(&self.state, ChargeState::Gpu(_)) {
             Self::new_gpu_policy(
                 self.pass.context().clone(),
                 structure,
@@ -378,12 +468,13 @@ impl EeqGpuD4 {
         *self = replacement;
         Ok(())
     }
-    /// Last successfully computed atomic charges, electron units.
+    /// Terminal charges in electron units. The refined path fills this slice
+    /// on evaluation and clears it when geometry changes.
     pub fn charges(&self) -> &[f64] {
         match &self.state {
             ChargeState::Cpu(state) => state.charges(),
             ChargeState::Gpu(state) => state.charges(),
-            ChargeState::Bulk(state) => state.charges(),
+            ChargeState::Refined(state) => state.charges(),
         }
     }
     /// Retained GPU buffers for dispersion AND charge computation.
@@ -392,14 +483,14 @@ impl EeqGpuD4 {
             + match &self.state {
                 ChargeState::Cpu(_) => 0,
                 ChargeState::Gpu(gpu) => gpu.allocated_bytes(),
-                ChargeState::Bulk(gpu) => gpu.allocated_bytes(),
+                ChargeState::Refined(gpu) => gpu.allocated_bytes(),
             }
     }
     /// Logical retained CPU dense LU bytes, excluding vectors and other metadata.
     pub fn charge_factor_bytes(&self) -> u64 {
         match &self.state {
             ChargeState::Cpu(state) => state.factor_storage_bytes(),
-            ChargeState::Gpu(_) | ChargeState::Bulk(_) => 0,
+            ChargeState::Gpu(_) | ChargeState::Refined(_) => 0,
         }
     }
     /// Most recent charge preparation or geometry update wall time.
@@ -416,20 +507,10 @@ impl EeqGpuD4 {
         Ok(pass::admitted_atoms(&context.device().limits(), pass::c6_planes(options)?) as usize)
     }
     /// Modeled retained device bytes for `structure` before allocation:
-    /// the dispersion pass plus, for a bulk cell, the periodic EEQ pass.
+    /// the dispersion pass and the refined EEQ operator.
     pub fn resident_bytes(structure: &Structure, options: &Options) -> GpuResult<u64> {
-        let periodic = structure.periodic != PeriodicBoundary::None;
-        let volume = structure
-            .lattice
-            .as_ref()
-            .filter(|_| periodic)
-            .map(|lattice| lattice.vectors.determinant().abs());
-        let charges = if structure.periodic == PeriodicBoundary::Bulk {
-            eeq_bulk::resident_bytes(structure)?
-        } else {
-            0
-        };
-        Ok(pass::resident_bytes(structure.natoms, options, volume)? + charges)
+        let dispersion = pass::resident_bytes(structure, options)?;
+        Ok(dispersion + eeq_bulk::resident_bytes(structure)?)
     }
     /// Explicit lattice image count (zero for finite molecules).
     pub fn image_count(&self) -> usize {
@@ -441,13 +522,15 @@ impl EeqGpuD4 {
     }
     /// True when both EEQ charge and adjoint responses run on the GPU.
     pub fn gpu_charge_solver(&self) -> bool {
-        matches!(self.state, ChargeState::Gpu(_) | ChargeState::Bulk(_))
+        matches!(self.state, ChargeState::Gpu(_) | ChargeState::Refined(_))
     }
     /// Periodic EEQ work of the last evaluation: reciprocal vectors K, then
     /// CG iterations of the charge and of the adjoint solve. `None` for molecules.
     pub fn periodic_charge_work(&self) -> Option<(usize, [u32; 2])> {
         match &self.state {
-            ChargeState::Bulk(gpu) => Some((gpu.reciprocal_count(), gpu.iterations())),
+            ChargeState::Refined(gpu) if self.pass.image_count() != 0 => {
+                Some((gpu.reciprocal_count(), gpu.iterations()))
+            }
             _ => None,
         }
     }
@@ -471,13 +554,12 @@ fn validate_device_budget(
 }
 fn prepare_charges(s: &Structure) -> GpuResult<Eeq2019State> {
     match s.periodic {
-        PeriodicBoundary::None => Eeq2019State::new(s, s.total_charge)
-            .ok_or_else(|| error("EEQ2019 matrix, solve or total-charge constraint failed")),
+        PeriodicBoundary::None | PeriodicBoundary::Chain | PeriodicBoundary::Slab => {
+            Eeq2019State::new(s, s.total_charge)
+                .ok_or_else(|| error("EEQ2019 matrix, solve or total-charge constraint failed"))
+        }
         PeriodicBoundary::Bulk => Err(error(
             "bulk EEQ2019 charges are solved on the device; construct with EeqGpuD4::new",
-        )),
-        PeriodicBoundary::Chain | PeriodicBoundary::Slab => Err(error(
-            "EEQ2019 periodic automatic charges require 3D Ewald; chain/slab require explicit charges",
         )),
     }
 }

@@ -13,6 +13,7 @@ pub struct Eeq2019State {
     coordination: Vec<f64>,
     cn_derivs: EeqCnDerivs,
     ewald: Option<periodic::Ewald>,
+    partial: Option<partial::Response>,
 }
 
 enum Factor {
@@ -38,6 +39,8 @@ pub struct EeqChargeResponse {
 
 impl Eeq2019State {
     /// Factor the symmetric, charge-constrained system once.
+    /// Chains and slabs require zero total charge. Include explicit counterions
+    /// in the structure if individual fragments carry a net charge.
     pub fn new(structure: &Structure, total_charge: f64) -> Option<Self> {
         Self::new_with_ewald_cache(structure, total_charge, &mut None)
     }
@@ -85,7 +88,7 @@ impl Eeq2019State {
         {
             return None;
         }
-        let structure = structure.central_cell_canonicalized().ok()?;
+        let structure = crate::canonical_structure(structure).ok()?;
         let nat = structure.natoms;
         let (ewald, new_cache) = if structure.periodic == PeriodicBoundary::Bulk {
             let cell = structure.lattice.as_ref()?.vectors;
@@ -113,9 +116,9 @@ impl Eeq2019State {
         };
         let (coordination, cn_derivs) = eeq_coordination_numbers_with_derivs(&structure, true)?;
 
+        let (matrix, rhs, partial) =
+            eeq2019_system_from_cn(&structure, total_charge, ewald.as_ref(), &coordination)?;
         let (factor, solution) = {
-            let (matrix, rhs) =
-                eeq2019_system_from_cn(&structure, total_charge, ewald.as_ref(), &coordination)?;
             match method {
                 Method::Projected => {
                     let cg = super::projected::ProjectedCg {
@@ -158,6 +161,7 @@ impl Eeq2019State {
             coordination,
             cn_derivs,
             ewald,
+            partial,
         })
     }
 
@@ -291,7 +295,15 @@ impl Eeq2019State {
 
         self.coordination_response(&adjoint, need_virial, &mut gradient, &mut virial)?;
 
-        if self.structure.periodic == PeriodicBoundary::Bulk {
+        if let Some(partial) = &self.partial {
+            partial.contract(
+                self.charges(),
+                &adjoint,
+                &mut gradient,
+                &mut virial,
+                need_virial,
+            );
+        } else if self.structure.periodic == PeriodicBoundary::Bulk {
             self.ewald
                 .as_ref()?
                 .contract_coulomb_derivatives_with_virial(

@@ -19,7 +19,8 @@ struct PeriodicParams
     float4 cutoffs; // [cn_cutoff, disp2_cutoff, disp3_cutoff, screened]
     float4 pair;    // [s6, s8, a1, a2]
     float4 atm;     // [beta, rs, s9, alp]
-    float4 widths;  // [pair_width, atm_width, 0, 0]
+    float2 widths;  // [pair_width, atm_width]
+    uint2 batch;    // [first owner, allocated rows]
 };
 
 struct Atom
@@ -521,7 +522,7 @@ bool invalidCnDims()
     charges.GetDimensions(chg_len, chg_stride);
     uint bad = uint(n == 0u) | uint(cn_images == 0u) | uint(cn_images > all_images) |
                uint(n > atoms_len) | uint(n > pos_len) | uint(n > meta_len) | uint(n > chg_len) |
-               uint(all_images > (meta_len - min(n, meta_len)) / 2u);
+               uint(all_images > meta_len - min(n, meta_len));
     return bad != 0u;
 }
 
@@ -544,15 +545,16 @@ bool invalidAtmNbrDims()
     atm_nbr_meta.GetDimensions(nbr_meta_len, nbr_meta_stride);
     uint planes = (c6_mode == 1u) ? 2u : 1u;
     uint n_safe = max(n, 1u);
+    uint rows = params.batch.y;
     uint cap_safe = max(atm_cap, 1u);
     uint bad_mode = uint(c6_mode != 1u) & uint(c6_mode != 2u);
     uint bad = uint(n == 0u) | bad_mode | uint(atm_images == 0u) | uint(atm_cap == 0u) |
                uint(atm_images > all_images) | uint(n > atoms_len) |
-               uint(n > factors_len / planes / n_safe) |
-               uint(all_images > (meta_len - min(n, meta_len)) / 2u) |
-               uint(n > (vecs_len / 3u) / cap_safe) |
-               uint(n > nbr_meta_len) |
-               uint(n > (nbr_meta_len - min(n, nbr_meta_len)) / cap_safe);
+               uint(n > factors_len / planes / n_safe) | uint(params.batch.x >= n) |
+               uint(all_images > meta_len - min(n, meta_len)) |
+               uint(rows > (vecs_len / 3u) / cap_safe) |
+               uint(rows == 0u) | uint(rows > nbr_meta_len) |
+               uint(rows > (nbr_meta_len - min(rows, nbr_meta_len)) / cap_safe);
     return bad != 0u;
 }
 
@@ -579,16 +581,17 @@ bool invalidPairAtmDims()
     atm_nbr_meta.GetDimensions(nbr_meta_len, nbr_meta_stride);
     uint planes = (c6_mode == 1u) ? 2u : 1u;
     uint n_safe = max(n, 1u);
+    uint rows = params.batch.y;
     uint cap_safe = max(atm_cap, 1u);
     uint bad_mode = uint(c6_mode != 1u) & uint(c6_mode != 2u);
     uint bad_atm = atm_enabled & (uint(atm_cap == 0u) |
-                                  uint(n > (vecs_len / 3u) / cap_safe) |
-                                  uint(n > nbr_meta_len) |
-                                  uint(n > (nbr_meta_len - min(n, nbr_meta_len)) / cap_safe));
-    uint bad = uint(n == 0u) | bad_mode | uint(pair_images == 0u) | uint(pair_images > all_images) |
+                                  uint(rows > (vecs_len / 3u) / cap_safe) |
+                                  uint(rows == 0u) | uint(rows > nbr_meta_len) |
+                                  uint(rows > (nbr_meta_len - min(rows, nbr_meta_len)) / cap_safe));
+    uint bad = uint(n == 0u) | bad_mode | uint(pair_images == 0u) | uint(pair_images > all_images) | uint(atm_images > all_images) |
                uint(n > atoms_len) | uint(n > direct_len / 2u) |
-               uint(n > factors_len / planes / n_safe) |
-               uint(all_images > (meta_len - min(n, meta_len)) / 2u) | bad_atm;
+               uint(n > factors_len / planes / n_safe) | uint(params.batch.x >= n) |
+               uint(all_images > meta_len - min(n, meta_len)) | bad_atm;
     return bad != 0u;
 }
 
@@ -610,7 +613,7 @@ bool invalidCnChainDims()
     uint bad = uint(n == 0u) | uint(cn_images == 0u) | uint(cn_images > all_images) |
                uint(n > atoms_len) | uint(n > pos_len) | uint(n > meta_len) |
                uint(n > direct_len / 2u) | uint((n + 1u) > result_len / 2u) |
-               uint(all_images > (meta_len - min(n, meta_len)) / 2u);
+               uint(all_images > meta_len - min(n, meta_len));
     return bad != 0u;
 }
 
@@ -724,8 +727,9 @@ void d4_periodic_atm_neighbors_main(uint3 gid : SV_GroupID, uint3 tid : SV_Group
     uint atm_images = params.images.z;
     uint c6_mode = params.flags.x;
     uint atm_cap = params.flags.y;
-    uint i = gid.x + gid.y * params.flags.w;
-    if (i >= n)
+    uint row = gid.x + gid.y * params.flags.w;
+    uint i = params.batch.x + row;
+    if (row >= params.batch.y || i >= n)
         return;
 
     uint lane = tid.x;
@@ -754,7 +758,7 @@ void d4_periodic_atm_neighbors_main(uint3 gid : SV_GroupID, uint3 tid : SV_Group
         uint atm_plane = (c6_mode == 1u) ? (n * n) : 0u;
         bool atm_live = (c6_mode == 2u);
         uint sites = n * atm_images;
-        uint row_base = i * atm_cap;
+        uint row_base = row * atm_cap;
 
         for (uint site = lane; site < sites; site += 64u)
         {
@@ -825,7 +829,7 @@ void d4_periodic_atm_neighbors_main(uint3 gid : SV_GroupID, uint3 tid : SV_Group
                 atm_nbr_vecs[vbase + 0u] = float4(rij, r2);
                 atm_nbr_vecs[vbase + 1u] = float4(ir, t_or_edge, sqrt(cij.x), sw.x);
                 atm_nbr_vecs[vbase + 2u] = float4(r * sw.y, cij.y * inv_cij, dq_or_deriv, s_r4r2_j);
-                atm_nbr_meta[n + out_idx] = j;
+                atm_nbr_meta[params.batch.y + out_idx] = j;
             }
         }
     }
@@ -835,7 +839,7 @@ void d4_periodic_atm_neighbors_main(uint3 gid : SV_GroupID, uint3 tid : SV_Group
     if (lane == 0u)
     {
         uint final_count = wg_count.load();
-        atm_nbr_meta[i] = final_count;
+        atm_nbr_meta[row] = final_count;
         if (final_count > atm_cap)
             status[0].or(16u);
     }
@@ -865,8 +869,9 @@ void d4_periodic_pair_atm_main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThrea
     uint zero = params.counts0.w;
     bool atm_enabled = (params.atm.z != 0.0f) && (atm_images > 0u);
 
-    uint i = gid.x + gid.y * params.flags.w;
-    if (i >= n)
+    uint row = gid.x + gid.y * params.flags.w;
+    uint i = params.batch.x + row;
+    if (row >= params.batch.y || i >= n)
         return;
 
     uint lane = tid.x;
@@ -966,7 +971,7 @@ void d4_periodic_pair_atm_main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThrea
         // Part 2: 3-body ATM over compact per-atom active neighbor list (precomputed edges)
         if (atm_enabled)
         {
-            uint raw_count = atm_nbr_meta[i];
+            uint raw_count = atm_nbr_meta[row];
             uint count_i = min(raw_count, atm_cap);
             uint atm_plane = (c6_mode == 1u) ? (n * n) : 0u;
             bool atm_live = (c6_mode == 2u);
@@ -979,7 +984,7 @@ void d4_periodic_pair_atm_main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThrea
             float atm_alp = params.atm.w;
             float two_atm_alp = 2.0f * atm_alp;
             float atm_alp_third = atm_alp * INV_THREE;
-            uint row_base = i * atm_cap;
+            uint row_base = row * atm_cap;
 
             for (uint m1 = lane; m1 < count_i; m1 += 64u)
             {
@@ -1001,7 +1006,7 @@ void d4_periodic_pair_atm_main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThrea
                 float dq_or_deriv_ij = w1.z;
                 float s3_r4r2_j = SQRT_THREE * w1.w;
                 float a1_s3_r4r2_j = pair_a1 * s3_r4r2_j;
-                uint j = atm_nbr_meta[n + idx1];
+                uint j = atm_nbr_meta[params.batch.y + idx1];
 
                 float dq_ij = 0.0f;
                 if (atm_live)
@@ -1033,7 +1038,7 @@ void d4_periodic_pair_atm_main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThrea
                     if (c > atm2 || c < 1.0e-4f)
                         continue;
 
-                    uint k = atm_nbr_meta[n + idx2];
+                    uint k = atm_nbr_meta[params.batch.y + idx2];
                     float4 cjk = factors[atm_plane + j * n + k];
                     if (!isFinite4(cjk) || cjk.x < 0.0f)
                     {

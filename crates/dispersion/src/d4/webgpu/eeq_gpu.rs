@@ -116,7 +116,8 @@ pub struct GpuEeq2019 {
     indirect: wgpu::Buffer,
     pub(crate) charges: wgpu::Buffer,
     response: wgpu::Buffer,
-    staging: wgpu::Buffer,
+    staging: Option<wgpu::Buffer>,
+    adjoint_mode: Option<wgpu::Buffer>,
     bind: wgpu::BindGroup,
     step_bind: wgpu::BindGroup,
     bridge_bind: Option<wgpu::BindGroup>,
@@ -130,7 +131,7 @@ impl GpuEeq2019 {
         Self::new_with_staging(context, structure, false)
     }
 
-    /// D4 owns final response staging; this instance retains only charge readback.
+    /// The D4 pass owns staging for both solves.
     pub(super) fn new_for_d4(context: Arc<GpuD4Context>, structure: &Structure) -> GpuResult<Self> {
         Self::new_with_staging(context, structure, true)
     }
@@ -138,16 +139,20 @@ impl GpuEeq2019 {
     fn new_with_staging(
         context: Arc<GpuD4Context>,
         structure: &Structure,
-        charges_only: bool,
+        linked: bool,
     ) -> GpuResult<Self> {
         if structure.periodic != PeriodicBoundary::None {
-            return Err(error("GPU EEQ2019 requires a finite molecule; periodic EEQ remains an explicit f64 Ewald path"));
+            return Err(error(
+                "GpuEeq2019 requires a molecule. Use EeqGpuD4 for periodic EEQ.",
+            ));
         }
         let n = structure.natoms;
         if n == 0
             || n != structure.positions.len()
             || n != structure.elements.len()
             || n > u32::MAX as usize
+            || !structure.total_charge.is_finite()
+            || structure.total_charge.abs() > 128.0
         {
             return Err(error("invalid GPU EEQ2019 topology"));
         }
@@ -168,7 +173,7 @@ impl GpuEeq2019 {
         let dispatch_atom = geometry::dispatch((n as u64).div_ceil(64), max_group)?;
         let dispatch_matrix =
             geometry::dispatch(((n as u64) * (n as u64)).div_ceil(64), max_group)?;
-        let origin = structure.positions[0];
+        let origin = structure.positions[0].coords.cast::<f32>();
         let mut coordinates = Vec::with_capacity(n);
         let mut properties = Vec::with_capacity(n);
         for (p, e) in structure.positions.iter().zip(&structure.elements) {
@@ -176,12 +181,12 @@ impl GpuEeq2019 {
             if z == 0 || z > 103 {
                 return Err(error("unsupported GPU EEQ2019 atomic number"));
             }
-            let xyz = [p.x - origin.x, p.y - origin.y, p.z - origin.z];
+            let xyz = p.coords.cast::<f32>() - origin;
             if xyz.iter().any(|x| !x.is_finite() || x.abs() > 4096.0) {
                 return Err(error("GPU EEQ coordinates exceed f32 domain"));
             }
-            let cov = (4.0 / 3.0) * mctc::data::covalent_radius_full(z as usize);
-            coordinates.push([xyz[0] as f32, xyz[1] as f32, xyz[2] as f32, cov as f32]);
+            let cov = (4.0 / 3.0) * mctc::data::covalent_radius_full(z as usize) as f32;
+            coordinates.push([xyz[0], xyz[1], xyz[2], cov]);
             let prop = [
                 get_eeq_chi(z),
                 get_eeq_eta(z),
@@ -242,11 +247,22 @@ impl GpuEeq2019 {
         });
         let charges = make("GPU EEQ live charges", n as u64 * 4);
         let response = make("GPU EEQ potentials / adjoint responses", n as u64 * 64);
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("GPU EEQ retained readback"),
-            size: n as u64 * if charges_only { 4 } else { 64 } + 16,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
+        let staging = (!linked).then(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("GPU EEQ retained readback"),
+                size: n as u64 * 64 + 16,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        });
+        // Queue writes precede every dispatch in a submission. Change modes
+        // with ordered commands so both solves can share one submission.
+        let adjoint_mode = linked.then(|| {
+            init(
+                "EEQ adjoint mode",
+                bytemuck::bytes_of(&1_u32),
+                wgpu::BufferUsages::COPY_SRC,
+            )
         });
         let kernels = context
             .eeq_kernels
@@ -311,6 +327,7 @@ impl GpuEeq2019 {
             charges,
             response,
             staging,
+            adjoint_mode,
             bind,
             step_bind,
             bridge_bind: None,
@@ -403,20 +420,30 @@ impl GpuEeq2019 {
         Ok(())
     }
 
-    /// Import D4 dE/dq and solve the adjoint on the same command encoder.
-    /// Records one terminal copy; no host wait, readback or second submission.
+    pub(super) fn encode_d4_charges(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        staging: &wgpu::Buffer,
+        offset: u64,
+    ) {
+        encoder.clear_buffer(&self.config, 4, Some(4));
+        self.record(encoder, 0);
+        // The adjoint reuses control. Preserve the charge certificate first.
+        encoder.copy_buffer_to_buffer(&self.control, 0, staging, offset, 16);
+        encoder.copy_buffer_to_buffer(&self.charges, 0, staging, offset + 16, self.charges.size());
+    }
+
+    /// Import the charge potential and solve the adjoint in the same submission.
     pub(super) fn encode_d4_adjoint(&self, encoder: &mut wgpu::CommandEncoder) -> GpuResult<()> {
         let bridge = self
             .bridge_bind
             .as_ref()
             .ok_or_else(|| error("EEQ/D4 bridge not linked"))?;
-        let config = Config {
-            dims: [self.n as u32, 1, 96, self.dispatch_atom[0]],
-            values: [self.total_charge as f32, 1.0e-6, 0.0, 0.0],
-        };
-        self.context
-            .queue()
-            .write_buffer(&self.config, 0, bytemuck::bytes_of(&config));
+        let mode = self
+            .adjoint_mode
+            .as_ref()
+            .ok_or_else(|| error("missing EEQ adjoint mode"))?;
+        encoder.copy_buffer_to_buffer(mode, 0, &self.config, 4, 4);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("D4 charge potential device-to-device import"),
@@ -439,6 +466,7 @@ impl GpuEeq2019 {
         destination: &wgpu::Buffer,
         offset: u64,
     ) -> GpuResult<()> {
+        let offset = offset + 16 + self.charges.size();
         let bytes = self.n as u64 * 64;
         if !destination.usage().contains(wgpu::BufferUsages::COPY_DST)
             || offset
@@ -453,17 +481,34 @@ impl GpuEeq2019 {
     }
 
     pub(super) fn decode_combined_response(
-        &self,
+        &mut self,
         values: &[f32],
-    ) -> GpuResult<(Vec<[f64; 3]>, [[f64; 3]; 3])> {
-        if values.len() != self.n * 16 + 4 {
+        result: &mut super::GpuD4Result,
+        stress: bool,
+    ) -> GpuResult<()> {
+        if values.len() != self.n * 17 + 8 {
             return Err(error("invalid combined GPU EEQ response extent"));
         }
-        let state = &values[values.len() - 4..];
-        if state[1] != 1.0 || state[3] != 0.0 || !state.iter().all(|v| v.is_finite()) {
-            return Err(error(format!("GPU EEQ projected adjoint failed: residual_sq={}, status={}, iterations={}, error={}",state[0],state[1],state[2],state[3])));
+        let (charge, response) = values.split_at(4 + self.n);
+        Self::validate_control(&charge[..4])?;
+        Self::validate_control(&response[16 * self.n..])?;
+        Self::add_response(
+            &response[..16 * self.n],
+            &mut result.gradient,
+            &mut result.sigma,
+            stress,
+        )?;
+        self.cache_charges(&charge[4..])
+    }
+
+    fn validate_control(state: &[f32]) -> GpuResult<()> {
+        if state[1] != 1.0 || state[3] != 0.0 || !state.iter().all(|x| x.is_finite()) {
+            return Err(error(format!(
+                "GPU EEQ projected CG failed: residual_sq={}, status={}, iterations={}, error={}",
+                state[0], state[1], state[2], state[3]
+            )));
         }
-        self.decode_response(&values[..values.len() - 4])
+        Ok(())
     }
 
     fn submit_read(&self, mode: u32) -> GpuResult<Vec<f32>> {
@@ -481,6 +526,10 @@ impl GpuEeq2019 {
         } else {
             self.n as u64 * 64
         };
+        let staging = self
+            .staging
+            .as_ref()
+            .ok_or_else(|| error("D4 owns EEQ staging"))?;
         let control_offset = bytes;
         encoder.copy_buffer_to_buffer(
             if mode == 0 {
@@ -489,71 +538,74 @@ impl GpuEeq2019 {
                 &self.response
             },
             0,
-            &self.staging,
+            staging,
             0,
             bytes,
         );
-        encoder.copy_buffer_to_buffer(&self.control, 0, &self.staging, control_offset, 16);
+        encoder.copy_buffer_to_buffer(&self.control, 0, staging, control_offset, 16);
         let submission = queue.submit([encoder.finish()]);
-        self.read_after_submit(bytes, submission)
+        let (send, receive) = std::sync::mpsc::channel();
+        staging.map_async(wgpu::MapMode::Read, 0..bytes + 16, move |result| {
+            let _ = send.send(result);
+        });
+        let result = (|| {
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(submission),
+                    timeout: Some(Duration::from_secs(8)),
+                })
+                .map_err(error)?;
+            receive
+                .recv_timeout(Duration::from_secs(8))
+                .map_err(error)?
+                .map_err(error)?;
+            let view = staging.get_mapped_range(0..bytes + 16).map_err(error)?;
+            let (values, control) =
+                bytemuck::cast_slice::<u8, f32>(&view).split_at(bytes as usize / 4);
+            Self::validate_control(control)?;
+            Ok(values.to_vec())
+        })();
+        staging.unmap();
+        result
     }
 
-    fn read_after_submit(
-        &self,
-        bytes: u64,
-        submission: wgpu::SubmissionIndex,
-    ) -> GpuResult<Vec<f32>> {
-        let device = self.context.device();
-        let (send, receive) = std::sync::mpsc::channel();
-        self.staging
-            .map_async(wgpu::MapMode::Read, 0..bytes + 16, move |result| {
-                let _ = send.send(result);
-            });
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(Duration::from_secs(8)),
-            })
-            .map_err(error)?;
-        receive.recv().map_err(error)?.map_err(error)?;
-        let values = {
-            let view = self
-                .staging
-                .get_mapped_range(0..bytes + 16)
-                .map_err(error)?;
-            bytemuck::cast_slice::<u8, f32>(&view).to_vec()
-        };
-        self.staging.unmap();
-        let state = &values[values.len() - 4..];
-        if state[1] != 1.0 || state[3] != 0.0 || !state.iter().all(|x| x.is_finite()) {
-            return Err(error(format!("GPU EEQ projected CG failed to converge: residual_sq={}, status={}, iterations={}, error={}",state[0],state[1],state[2],state[3])));
-        }
-        Ok(values[..values.len() - 4].to_vec())
-    }
     /// Solve q with the atomic sum constraint. No host-side Coulomb matrix is built.
     pub fn solve_charges(&mut self) -> GpuResult<&[f64]> {
         if !self.total_charge.is_finite() || self.total_charge.abs() > 128.0 {
             return Err(error("EEQ total charge exceeds GPU domain"));
         }
         let values = self.submit_read(0)?;
-        self.charge_values = values.into_iter().map(f64::from).collect();
-        let residual = (self.charge_values.iter().sum::<f64>() - self.total_charge).abs();
-        if residual > 1.0e-5 * (1.0 + self.total_charge.abs())
-            || self.charge_values.iter().any(|x| !x.is_finite())
-        {
+        self.cache_charges(&values)?;
+        Ok(&self.charge_values)
+    }
+
+    fn cache_charges(&mut self, values: &[f32]) -> GpuResult<()> {
+        let charge = self.total_charge as f32;
+        let mut sum = 0_f32;
+        let mut compensation = 0_f32;
+        for &q in values {
+            let y = q - compensation;
+            let next = sum + y;
+            compensation = (next - sum) - y;
+            sum = next;
+        }
+        let residual = (sum - charge).abs();
+        if !residual.is_finite() || residual > 1.0e-5 * (1.0 + charge.abs()) {
             return Err(error(format!(
-                "GPU EEQ total charge constraint residual {residual}, abs_charge_sum={}",
-                self.charge_values.iter().map(|x| x.abs()).sum::<f64>()
+                "GPU EEQ total charge constraint residual {residual}"
             )));
         }
-        Ok(&self.charge_values)
+        self.charge_values.clear();
+        self.charge_values
+            .extend(values.iter().copied().map(f64::from));
+        Ok(())
     }
     /// Solve the projected adjoint for dE/dq, then evaluate dE/dR and strain on GPU.
     pub fn contract_response(
         &mut self,
         potential: &[f64],
     ) -> GpuResult<(Vec<[f64; 3]>, [[f64; 3]; 3])> {
-        if self.staging.size() < self.n as u64 * 64 + 16 {
+        if self.staging.is_none() {
             return Err(error(
                 "EEQ D4-owned mode returns responses through D4 terminal staging",
             ));
@@ -569,20 +621,40 @@ impl GpuEeq2019 {
             .queue()
             .write_buffer(&self.response, 0, bytemuck::cast_slice(&upload));
         let values = self.submit_read(1)?;
-        self.decode_response(&values)
-    }
-
-    fn decode_response(&self, values: &[f32]) -> GpuResult<(Vec<[f64; 3]>, [[f64; 3]; 3])> {
         let mut gradients = vec![[0.0; 3]; self.n];
         let mut virial = [[0.0; 3]; 3];
-        for i in 0..self.n {
+        Self::add_response(&values, &mut gradients, &mut virial, true)?;
+        Ok((gradients, virial))
+    }
+
+    // The explicit molecular solver exports one response record per atom.
+    // Sum its nine strain entries with compensated f32 additions at readback.
+    fn add_response(
+        values: &[f32],
+        gradients: &mut [[f64; 3]],
+        virial: &mut [[f64; 3]; 3],
+        stress: bool,
+    ) -> GpuResult<()> {
+        let mut sum = virial.map(|row| row.map(|x| x as f32));
+        let mut correction = [[0_f32; 3]; 3];
+        for (g, record) in gradients.iter_mut().zip(values.chunks_exact(16)) {
             for axis in 0..3 {
-                gradients[i][axis] = f64::from(values[16 * i + axis]);
-                for col in 0..3 {
-                    virial[axis][col] += f64::from(values[16 * i + 4 + 4 * axis + col]);
+                g[axis] = f64::from(g[axis] as f32 + record[axis]);
+                if stress {
+                    for col in 0..3 {
+                        let y = record[4 + 4 * axis + col] - correction[axis][col];
+                        let next = sum[axis][col] + y;
+                        correction[axis][col] = (next - sum[axis][col]) - y;
+                        sum[axis][col] = next;
+                    }
                 }
             }
         }
+        *virial = if stress {
+            sum.map(|row| row.map(f64::from))
+        } else {
+            [[0.; 3]; 3]
+        };
         if gradients
             .iter()
             .flatten()
@@ -591,13 +663,14 @@ impl GpuEeq2019 {
         {
             return Err(error("GPU EEQ response produced nonfinite values"));
         }
-        Ok((gradients, virial))
+        Ok(())
     }
     /// Update positions and total charge with unchanged elements, reusing all GPU storage.
     /// The charge solve must be called again after this update.
     pub fn update_geometry(&mut self, structure: &Structure) -> GpuResult<()> {
         if structure.periodic != PeriodicBoundary::None
             || structure.natoms != self.n
+            || structure.positions.len() != self.n
             || structure
                 .elements
                 .iter()
@@ -610,23 +683,25 @@ impl GpuEeq2019 {
                 "GPU EEQ geometry, topology or total charge is invalid",
             ));
         }
-        let origin = structure.positions[0];
         let mut positions = Vec::with_capacity(self.n);
-        for (p, &z) in structure.positions.iter().zip(&self.atomic_numbers) {
-            let v = [p.x - origin.x, p.y - origin.y, p.z - origin.z];
-            if v.iter().any(|x| !x.is_finite() || x.abs() > 4096.0) {
+        for ([x, y, z, _], &number) in
+            super::pass::centered_positions(structure).zip(&self.atomic_numbers)
+        {
+            if [x, y, z].iter().any(|v| !v.is_finite() || v.abs() > 4096.0) {
                 return Err(error("GPU EEQ updated positions exceed coordinate domain"));
             }
-            positions.push([
-                v[0] as f32,
-                v[1] as f32,
-                v[2] as f32,
-                ((4.0 / 3.0) * mctc::data::covalent_radius_full(z as usize)) as f32,
-            ]);
+            let radius = (4. / 3.) * mctc::data::covalent_radius_full(number as usize) as f32;
+            positions.push([x, y, z, radius]);
         }
-        self.context
-            .queue()
-            .write_buffer(&self.positions, 0, bytemuck::cast_slice(&positions));
+        let queue = self.context.queue();
+        queue.write_buffer(&self.positions, 0, bytemuck::cast_slice(&positions));
+        if self.total_charge != structure.total_charge {
+            queue.write_buffer(
+                &self.config,
+                16,
+                bytemuck::bytes_of(&(structure.total_charge as f32)),
+            );
+        }
         self.total_charge = structure.total_charge;
         self.charge_values.clear();
         Ok(())
@@ -656,9 +731,10 @@ impl GpuEeq2019 {
             &self.indirect,
             &self.charges,
             &self.response,
-            &self.staging,
         ]
-        .iter()
+        .into_iter()
+        .chain(self.staging.iter())
+        .chain(self.adjoint_mode.iter())
         .map(|b| b.size())
         .sum()
     }

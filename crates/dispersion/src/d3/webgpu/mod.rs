@@ -158,7 +158,7 @@ pub(super) fn pack_damping(damping: D3DampingParameters) -> GpuResult<PackedDamp
     };
     let s9 = if s9.abs() < f64::EPSILON { 0.0 } else { s9 };
     Ok(PackedDamping {
-        scales: [s6 as f32, s8 as f32, s9 as f32, (alp + 2.0) as f32],
+        scales: [s6 as f32, s8 as f32, s9 as f32, alp as f32 + 2.0],
         parameters: [first as f32, second as f32, third as f32, fourth as f32],
         scheme,
     })
@@ -170,6 +170,20 @@ struct Atom {
     meta: [u32; 4],
     refs: [[f32; 4]; 2],
 }
+
+// Split the static reference radii at compile time. Near the sigmoid midpoint
+// the low part contributes to the small difference between radius and distance.
+static CN_RADII: [[f32; 2]; data::MAX_ELEMENT + 1] = {
+    let mut table = [[0.0; 2]; data::MAX_ELEMENT + 1];
+    let mut z = 1;
+    while z <= data::MAX_ELEMENT {
+        let radius = data::covalent_radius(z);
+        let hi = radius as f32;
+        table[z] = [hi, (radius - hi as f64) as f32];
+        z += 1;
+    }
+    table
+};
 
 /// Device/queue and cached compute pipelines, shared across independent molecules.
 pub struct GpuD3Context {
@@ -313,13 +327,21 @@ impl GpuD3Context {
 /// model twice is queue-ordered reuse; copy its output first to retain both results.
 /// The model never caches a geometry-dependent CPU result.
 pub struct GpuD3 {
+    base: DeviceData,
+    atm_mask: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    allocated_bytes: u64,
+}
+
+// The two graphs share topology, geometry and results. Each graph owns
+// only the intermediate buffers its kernels actually consume.
+struct DeviceData {
     context: Arc<GpuD3Context>,
     atomic_numbers: Vec<u8>,
+    nspecies: usize,
     positions: wgpu::Buffer,
     output: wgpu::Buffer,
     weights: wgpu::Buffer,
-    atm_mask: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
     allocated_bytes: u64,
     static_buffers: [wgpu::Buffer; 3],
 }
@@ -413,17 +435,21 @@ impl GpuD3 {
         damping: D3DampingParameters,
         cutoff: D3Cutoff,
     ) -> GpuResult<Self> {
-        let packed_damping = pack_damping(damping)?;
-        let cutoff = cutoff.validate().map_err(error)?;
-        if [cutoff.coordination, cutoff.two_body, cutoff.three_body]
-            .iter()
-            .any(|&x| x > 4096.0)
-        {
-            return Err(error("cutoffs exceed the documented f32 numerical domain"));
+        if structure.periodic != PeriodicBoundary::None {
+            return Err(error("use GpuPeriodicD3 for periodic structures"));
         }
-        let packed_positions = pack_positions(structure)?;
+        let base = DeviceData::new(
+            context,
+            structure,
+            pack_damping(damping)?,
+            cutoff,
+            0,
+            0,
+            false,
+        )?;
         let n = structure.natoms;
-        let limits = context.device.limits();
+        let device = &base.context.device;
+        let limits = device.limits();
         let mask_bytes = (n as u64)
             .checked_mul((n as u64).div_ceil(32))
             .and_then(|v| v.checked_mul(4))
@@ -432,29 +458,12 @@ impl GpuD3 {
         let binding_limit = limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size);
-        if n > limits.max_compute_workgroups_per_dimension as usize || mask_bytes > binding_limit {
+        if mask_bytes > binding_limit {
             return Err(error(format!(
                 "{n} atoms need {mask_bytes} ATM mask bytes and {n} workgroups per dimension"
             )));
         }
-        let atomic_numbers: Vec<_> = structure
-            .elements
-            .iter()
-            .map(|e| e.atomic_number())
-            .collect();
-        if atomic_numbers
-            .iter()
-            .any(|&z| z == 0 || usize::from(z) > data::MAX_ELEMENT)
-        {
-            return Err(error("D3 GPU supports Z=1..103"));
-        }
-        let mut species = Vec::new();
-        for &z in &atomic_numbers {
-            if !species.contains(&z) {
-                species.push(z);
-            }
-        }
-        let ns = species.len();
+        let ns = base.nspecies;
         // Two result records per atom, then two projection records per (atom, species).
         let partial_bytes = (n as u64)
             .checked_mul(
@@ -469,55 +478,246 @@ impl GpuD3 {
                 "{n} atoms and {ns} species need {partial_bytes} projection bytes"
             )));
         }
+        let allocate = |label, size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let atm_mask = allocate("D3 GPU ATM adjacency mask", mask_bytes);
+        let partial = allocate("D3 GPU partials and C6 projections", partial_bytes);
+        let [uniform, topology, refs] = &base.static_buffers;
+        let buffers = [
+            uniform,
+            &base.positions,
+            topology,
+            refs,
+            &base.weights,
+            &atm_mask,
+            &partial,
+            &base.output,
+        ];
+        let allocated_bytes = base.allocated_bytes + mask_bytes + partial_bytes;
+        let entries: Vec<_> = buffers
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("D3 resident buffers"),
+            layout: &base.context.layout,
+            entries: &entries,
+        });
+        Ok(Self {
+            base,
+            atm_mask,
+            bind_group,
+            allocated_bytes,
+        })
+    }
+    /// Number of atoms in the fixed topology.
+    pub fn natoms(&self) -> usize {
+        self.base.atomic_numbers.len()
+    }
+    /// Total persistent buffer bytes, excluding shared pipelines and readback staging.
+    pub fn allocated_bytes(&self) -> u64 {
+        self.allocated_bytes
+    }
+    /// Shared context for encoder submission and downstream consumers.
+    pub fn context(&self) -> &Arc<GpuD3Context> {
+        &self.base.context
+    }
+    /// Packed vec4<f32> XYZ positions in Bohr, common origin, fourth component unused.
+    /// GPU producers may write this storage buffer before [`Self::encode`].
+    pub fn positions_buffer(&self) -> &wgpu::Buffer {
+        &self.base.positions
+    }
+    /// GPU-readable packed output with layout documented at module level.
+    /// Only consume after encoding/submitting D3, and require header.w == 0.
+    pub fn result_buffer(&self) -> &wgpu::Buffer {
+        &self.base.output
+    }
+    /// Resident reference weights/CN/status (16 f32 values per atom), for diagnostics.
+    pub fn weights_buffer(&self) -> &wgpu::Buffer {
+        &self.base.weights
+    }
+    /// Resident ATM adjacency bitmask: `ceil(N/32)` u32 words per atom row, bit `k` of
+    /// row `i` set when `r_ik` is inside the ATM cutoff. Rebuilt by every [`Self::encode`].
+    pub fn pairs_buffer(&self) -> &wgpu::Buffer {
+        &self.atm_mask
+    }
+
+    /// Upload a new finite molecular geometry with unchanged topology.
+    /// Structural/host-coordinate validation precedes writes; rejected updates leave the old geometry intact.
+    /// Pair-distance and reference-weight domain validation runs on the GPU in [`Self::encode`].
+    /// Submit previously encoded work before calling this queue-write method. For multiple
+    /// geometries in one command buffer, use [`Self::encode_from_positions`] instead.
+    pub fn update_geometry(&self, structure: &Structure) -> GpuResult<()> {
+        if structure.periodic != PeriodicBoundary::None {
+            return Err(error("use GpuPeriodicD3 for periodic structures"));
+        }
+        self.base.update_geometry(structure)
+    }
+    /// Copy already GPU-resident vec4<f32> positions, then encode D3 in the same command buffer.
+    /// The producer must use this context's device and the documented coordinate domain.
+    pub fn encode_from_positions(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Buffer,
+    ) -> GpuResult<()> {
+        if source.size() < self.base.positions.size()
+            || !source.usage().contains(wgpu::BufferUsages::COPY_SRC)
+        {
+            return Err(error(
+                "GPU position source needs sufficient size and COPY_SRC usage",
+            ));
+        }
+        if source != &self.base.positions {
+            encoder.copy_buffer_to_buffer(
+                source,
+                0,
+                &self.base.positions,
+                0,
+                self.base.positions.size(),
+            );
+        }
+        self.encode(encoder);
+        Ok(())
+    }
+    /// Record all five GPU stages, without submission, synchronization, readback or allocation.
+    /// Every stage overwrites its output, so repeated and changed geometries are safe.
+    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        let n = self.natoms() as u32;
+        // Dispatch boundaries order the shared buffers across all five stages.
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("D3 molecular dispersion"),
+            timestamp_writes: None,
+        });
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        for (i, pipeline) in self.base.context.pipelines.iter().enumerate() {
+            pass.set_pipeline(pipeline);
+            // Tiled stages own 64 atoms per workgroup; ATM owns one atom per workgroup.
+            let groups = match i {
+                2 => n,
+                4 => 1,
+                _ => n.div_ceil(64),
+            };
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+    }
+    /// Submit a full resident evaluation. Returns immediately with a queue submission index.
+    pub fn submit(&self) -> wgpu::SubmissionIndex {
+        let mut encoder =
+            self.base
+                .context
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("D3 graph"),
+                });
+        self.encode(&mut encoder);
+        self.base.context.queue.submit([encoder.finish()])
+    }
+    /// Explicit synchronous native readback of the last queued result. Initial/invalid results are errors.
+    /// No D3 calculations or host-side numerical reductions occur here.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn readback(&self) -> GpuResult<GpuD3Result> {
+        self.base.readback()
+    }
+}
+
+impl DeviceData {
+    fn new(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        packed_damping: PackedDamping,
+        cutoff: D3Cutoff,
+        axis_mask: u32,
+        row_stride: u32,
+        energy_derivative: bool,
+    ) -> GpuResult<Self> {
+        let cutoff = cutoff.validate().map_err(error)?;
+        if [cutoff.coordination, cutoff.two_body, cutoff.three_body]
+            .iter()
+            .any(|&x| x > 4096.0)
+        {
+            return Err(error("cutoffs exceed the documented f32 numerical domain"));
+        }
+        let packed_positions = pack_positions(structure)?;
+        let n = structure.natoms;
+        let limits = context.device.limits();
+        if n > limits.max_compute_workgroups_per_dimension as usize {
+            return Err(error("D3 atom count exceeds the workgroup limit"));
+        }
+        let atomic_numbers: Vec<_> = structure
+            .elements
+            .iter()
+            .map(|e| e.atomic_number())
+            .collect();
+        if atomic_numbers
+            .iter()
+            .any(|&z| z == 0 || usize::from(z) > data::MAX_ELEMENT)
+        {
+            return Err(error("D3 GPU supports Z=1..103"));
+        }
+        // Decode the shared integer tables directly into the f32 device layout.
+        const SCALE: f32 = data::DECIMAL_SCALE as f32;
+        const BOHR: f32 = data::ANGSTROM_TO_BOHR as f32;
+        let mut species = Vec::new();
+        let mut templates = [None; data::MAX_ELEMENT + 1];
         let atom_data: Vec<_> = atomic_numbers
             .iter()
             .map(|&z| {
                 let z = usize::from(z);
+                if let Some(atom) = templates[z] {
+                    return atom;
+                }
                 let count = data::reference_count(z);
                 let mut atom = Atom::zeroed();
-                atom.radial = [
-                    data::covalent_radius(z) as f32,
-                    data::r4r2(z) as f32,
-                    0.0,
-                    0.0,
-                ];
-                atom.meta = [
-                    species.iter().position(|&x| usize::from(x) == z).unwrap() as u32,
-                    count as u32,
-                    0,
-                    z as u32,
-                ];
+                let [radius, residual] = CN_RADII[z];
+                let raw = data::R4_OVER_R2_SCALED[z] as f32 / SCALE;
+                let r4r2 = (0.5 * raw * (z as f32).sqrt()).sqrt();
+                atom.radial = [radius, r4r2, residual, 0.0];
+                atom.meta = [species.len() as u32, count as u32, 0, z as u32];
                 for r in 0..count {
-                    atom.refs[r / 4][r % 4] = data::reference_cn(z, r) as f32;
+                    let index = z * data::MAX_REFERENCE + r;
+                    atom.refs[r / 4][r % 4] = data::REFERENCE_CN_SCALED[index] as f32 / SCALE;
                 }
+                templates[z] = Some(atom);
+                species.push(z);
                 atom
             })
             .collect();
+        let ns = species.len();
         let mut tables = vec![0.0_f32; ns * ns * 50];
         for (i, &zi) in species.iter().enumerate() {
             for (j, &zj) in species.iter().enumerate() {
-                let zi = usize::from(zi);
-                let zj = usize::from(zj);
-                tables[i * ns + j] = data::vdw_radius(zi, zj) as f32;
+                tables[i * ns + j] = f32::from(data::vdw_radius_scaled(zi, zj)) / SCALE * BOHR;
                 for a in 0..data::reference_count(zi) {
                     for b in 0..data::reference_count(zj) {
                         tables[ns * ns + (i * ns + j) * 49 + a * 7 + b] =
-                            data::reference_c6(zi, zj, a, b) as f32;
+                            data::reference_c6_scaled(zi, zj, a, b) as f32 / SCALE;
                     }
                 }
             }
         }
         let config = Config {
-            dims: [n as u32, ns as u32, 0, 0],
+            dims: [n as u32, ns as u32, row_stride, axis_mask],
             scales: packed_damping.scales,
             damping: packed_damping.parameters,
             cutoffs: [
-                (cutoff.coordination * cutoff.coordination) as f32,
-                (cutoff.two_body * cutoff.two_body) as f32,
-                (cutoff.three_body * cutoff.three_body) as f32,
+                (cutoff.coordination as f32).powi(2),
+                (cutoff.two_body as f32).powi(2),
+                (cutoff.three_body as f32).powi(2),
                 0.0,
             ],
-            flags: [packed_damping.scheme, 0, 0, 0],
+            flags: [packed_damping.scheme, u32::from(energy_derivative), 0, 0],
         };
         let device = &context.device;
         let init = |label, bytes: &[u8], usage| {
@@ -554,8 +754,6 @@ impl GpuD3 {
             })
         };
         let weights = allocate("D3 GPU weights", n as u64 * 64);
-        let atm_mask = allocate("D3 GPU ATM adjacency mask", mask_bytes);
-        let partial = allocate("D3 GPU partials and C6 projections", partial_bytes);
         // An unevaluated buffer is explicitly invalid, rather than a plausible zero energy.
         let mut initial_output = vec![[0.0_f32; 4]; 5 + 2 * n];
         initial_output[0][3] = 1.0;
@@ -564,74 +762,24 @@ impl GpuD3 {
             bytemuck::cast_slice(&initial_output),
             storage | copy,
         );
-        let buffers = [
-            &uniform, &positions, &topology, &refs, &weights, &atm_mask, &partial, &output,
-        ];
-        let allocated_bytes = buffers.iter().map(|b| b.size()).sum();
-        let entries: Vec<_> = buffers
+        let allocated_bytes = [&uniform, &topology, &refs, &positions, &weights, &output]
             .iter()
-            .enumerate()
-            .map(|(i, b)| wgpu::BindGroupEntry {
-                binding: i as u32,
-                resource: b.as_entire_binding(),
-            })
-            .collect();
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("D3 resident buffers"),
-            layout: &context.layout,
-            entries: &entries,
-        });
+            .map(|b| b.size())
+            .sum();
         Ok(Self {
             context,
             atomic_numbers,
+            nspecies: ns,
             positions,
             output,
             weights,
-            atm_mask,
-            bind_group,
             allocated_bytes,
             static_buffers: [uniform, topology, refs],
         })
     }
-    /// Number of atoms in the fixed topology.
-    pub fn natoms(&self) -> usize {
-        self.atomic_numbers.len()
-    }
-    /// Total persistent buffer bytes, excluding shared pipelines and readback staging.
-    pub fn allocated_bytes(&self) -> u64 {
-        self.allocated_bytes
-    }
-    /// Shared context for encoder submission and downstream consumers.
-    pub fn context(&self) -> &Arc<GpuD3Context> {
-        &self.context
-    }
-    /// Packed vec4<f32> XYZ positions in Bohr, common origin, fourth component unused.
-    /// GPU producers may write this storage buffer before [`Self::encode`].
-    pub fn positions_buffer(&self) -> &wgpu::Buffer {
-        &self.positions
-    }
-    /// GPU-readable packed output with layout documented at module level.
-    /// Only consume after encoding/submitting D3, and require header.w == 0.
-    pub fn result_buffer(&self) -> &wgpu::Buffer {
-        &self.output
-    }
-    /// Resident reference weights/CN/status (16 f32 values per atom), for diagnostics.
-    pub fn weights_buffer(&self) -> &wgpu::Buffer {
-        &self.weights
-    }
-    /// Resident ATM adjacency bitmask: `ceil(N/32)` u32 words per atom row, bit `k` of
-    /// row `i` set when `r_ik` is inside the ATM cutoff. Rebuilt by every [`Self::encode`].
-    pub fn pairs_buffer(&self) -> &wgpu::Buffer {
-        &self.atm_mask
-    }
 
-    /// Upload a new finite molecular geometry with unchanged topology.
-    /// Structural/host-coordinate validation precedes writes; rejected updates leave the old geometry intact.
-    /// Pair-distance and reference-weight domain validation runs on the GPU in [`Self::encode`].
-    /// Submit previously encoded work before calling this queue-write method. For multiple
-    /// geometries in one command buffer, use [`Self::encode_from_positions`] instead.
-    pub fn update_geometry(&self, structure: &Structure) -> GpuResult<()> {
-        if structure.natoms != self.natoms()
+    fn update_geometry(&self, structure: &Structure) -> GpuResult<()> {
+        if structure.natoms != self.atomic_numbers.len()
             || structure
                 .elements
                 .iter()
@@ -649,63 +797,17 @@ impl GpuD3 {
             .write_buffer(&self.output, 12, bytemuck::bytes_of(&1.0_f32));
         Ok(())
     }
-    /// Copy already GPU-resident vec4<f32> positions, then encode D3 in the same command buffer.
-    /// The producer must use this context's device and the documented coordinate domain.
-    pub fn encode_from_positions(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        source: &wgpu::Buffer,
-    ) -> GpuResult<()> {
-        if source.size() < self.positions.size()
-            || !source.usage().contains(wgpu::BufferUsages::COPY_SRC)
-        {
-            return Err(error(
-                "GPU position source needs sufficient size and COPY_SRC usage",
-            ));
-        }
-        if source != &self.positions {
-            encoder.copy_buffer_to_buffer(source, 0, &self.positions, 0, self.positions.size());
-        }
-        self.encode(encoder);
-        Ok(())
-    }
-    /// Record all five GPU stages, without submission, synchronization, readback or allocation.
-    /// Every stage overwrites its output, so repeated and changed geometries are safe.
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        let n = self.natoms() as u32;
-        for (i, pipeline) in self.context.pipelines.iter().enumerate() {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(ENTRIES[i]),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            // Tiled stages own 64 atoms per workgroup; ATM owns one atom per workgroup.
-            let groups = match i {
-                2 => n,
-                4 => 1,
-                _ => n.div_ceil(64),
-            };
-            pass.dispatch_workgroups(groups, 1, 1);
-        }
-    }
-    /// Submit a full resident evaluation. Returns immediately with a queue submission index.
-    pub fn submit(&self) -> wgpu::SubmissionIndex {
-        let mut encoder =
-            self.context
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("D3 graph"),
-                });
-        self.encode(&mut encoder);
-        self.context.queue.submit([encoder.finish()])
-    }
-    /// Explicit synchronous native readback of the last queued result. Initial/invalid results are errors.
-    /// No D3 calculations or host-side numerical reductions occur here.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn readback(&self) -> GpuResult<GpuD3Result> {
+    fn readback(&self) -> GpuResult<GpuD3Result> {
         let bytes = read_buffer(&self.context, &self.output)?;
         let values: &[f32] = bytemuck::try_cast_slice(&bytes).map_err(error)?;
+        if values[3] < 0.0 {
+            let peak = values[7] as u64 | ((values[11] as u64) << 16) | ((values[15] as u64) << 32);
+            return Err(error(format!(
+                "periodic ATM capacity exceeded, one batch needs {peak} edges ({} bytes)",
+                peak * 32
+            )));
+        }
         if values.iter().any(|x| !x.is_finite()) || values[3] != 0.0 {
             return Err(error(
                 "unevaluated result or GPU numerical-domain error (geometry/reference weights)",
@@ -716,11 +818,11 @@ impl GpuD3 {
             two_body_energy: values[1],
             three_body_energy: values[2],
             sigma: std::array::from_fn(|r| std::array::from_fn(|c| values[4 + 4 * r + c])),
-            atom_energies: Vec::with_capacity(self.natoms()),
-            gradient: Vec::with_capacity(self.natoms()),
-            coordination_numbers: Vec::with_capacity(self.natoms()),
+            atom_energies: Vec::with_capacity(self.atomic_numbers.len()),
+            gradient: Vec::with_capacity(self.atomic_numbers.len()),
+            coordination_numbers: Vec::with_capacity(self.atomic_numbers.len()),
         };
-        for i in 0..self.natoms() {
+        for i in 0..self.atomic_numbers.len() {
             let offset = 20 + 8 * i;
             result.atom_energies.push(values[offset]);
             result.coordination_numbers.push(values[offset + 3]);
@@ -734,17 +836,15 @@ impl GpuD3 {
 
 fn pack_positions(structure: &Structure) -> GpuResult<Vec<[f32; 4]>> {
     crate::d3::validate_coordinates(structure).map_err(error)?;
-    if structure.periodic != PeriodicBoundary::None {
-        return Err(error("periodic D3 GPU evaluation is not implemented"));
-    }
-    let origin = structure.positions[0];
+    let origin = structure.positions[0].cast::<f32>();
     let mut positions = Vec::with_capacity(structure.natoms);
     for p in &structure.positions {
+        let p = p.cast::<f32>();
         let q = [p.x - origin.x, p.y - origin.y, p.z - origin.z, 0.0];
         if q.iter().any(|x| !x.is_finite() || x.abs() > 4096.0) {
             return Err(error("centered coordinates exceed +/-4096 Bohr"));
         }
-        positions.push(q.map(|v| v as f32));
+        positions.push(q);
     }
     Ok(positions)
 }

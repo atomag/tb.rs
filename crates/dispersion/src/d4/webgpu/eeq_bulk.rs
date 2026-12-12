@@ -1,6 +1,6 @@
-//! Resident 3D-periodic EEQ2019 charge solve and adjoint response.
+//! Resident EEQ2019 charge solve and adjoint response.
 //!
-//! Split Ewald operator: a dense N x N f32 real-space plane built on the
+//! Split Ewald operator: a triangular f32 tile array built on the
 //! device once per geometry, and a matrix-free reciprocal part through an
 //! N x K structure-factor table. Charges and the adjoint are solved by
 //! iterative refinement: float-float residual, f32 Jacobi-preconditioned CG
@@ -13,12 +13,12 @@ use crate::d4::{
 };
 use bytemuck::{Pod, Zeroable};
 use nalgebra::{Matrix3, Vector3};
-use std::{f64::consts::PI, sync::Arc};
+use std::{f32::consts::PI, sync::Arc};
 use wgpu::util::DeviceExt;
 
-/// Both Ewald sums are truncated where their terms fall below f32 epsilon
+/// Bulk Ewald sums are truncated where their terms fall below f32 epsilon
 /// relative to the leading term: erfc(alpha R) ~ exp(-G^2 / 4 alpha^2) ~ 2^-24.
-const TRUNCATION_BITS: f64 = 24.0;
+const TRUNCATION_BITS: f32 = 24.0;
 /// CG iterations encoded per refinement sweep. One sweep contracts the
 /// residual by 2^-12; at the CG rate of a Jacobi-scaled EEQ spectrum
 /// (about 0.6 nats per iteration after the low-G outliers) that takes
@@ -29,22 +29,24 @@ const SWEEP_ITERATIONS: usize = 32;
 const SWEEPS: usize = 2;
 /// Operator products assumed by the splitting cost model: two solves of one
 /// submission each.
-const MODEL_PRODUCTS: f64 = (2 * SWEEPS * SWEEP_ITERATIONS) as f64;
+const MODEL_PRODUCTS: f32 = (2 * SWEEPS * SWEEP_ITERATIONS) as f32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
+    boundary: [u32; 4],
     counts: [u32; 4],
     cell: [[f32; 4]; 3],
     ewald: [f32; 4],
+    dual: [[f32; 4]; 3],
     solve: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Site {
-    hi: [f32; 4],
-    lo: [f32; 4],
+    position: [f32; 4],
+    fractional: [f32; 4],
     par: [f32; 4],
 }
 
@@ -75,7 +77,9 @@ const EXPORT: usize = 8;
 const IMPORT: usize = 9;
 const SF_RESPONSE: usize = 10;
 const RESPONSE: usize = 11;
-const ENTRIES: [&str; 12] = [
+const MERGE: usize = 12;
+const POSITIONS: usize = 13;
+const ENTRIES: [&str; 14] = [
     "bulk_setup",
     "bulk_fold",
     "bulk_sf_exact",
@@ -88,9 +92,11 @@ const ENTRIES: [&str; 12] = [
     "bulk_import",
     "bulk_sf_response",
     "bulk_response",
+    "bulk_merge",
+    "eeq_positions",
 ];
 const CONTROL_BYTES: u64 = 64;
-/// Terminal control words copied to the host: outer_done, error, iterations, sweeps.
+/// Terminal words hold convergence, error, adjoint steps and charge steps.
 const HEAD_BYTES: u64 = 16;
 
 pub(super) struct Kernels {
@@ -108,9 +114,7 @@ impl Kernels {
                     ty: if i == 0 {
                         wgpu::BufferBindingType::Uniform
                     } else {
-                        wgpu::BufferBindingType::Storage {
-                            read_only: i == 1 || i == 2,
-                        }
+                        wgpu::BufferBindingType::Storage { read_only: i == 2 }
                     },
                     has_dynamic_offset: false,
                     min_binding_size: None,
@@ -156,22 +160,22 @@ impl Kernels {
 
 /// Ewald splitting and reciprocal half-sphere for one cell and atom count.
 struct Plan {
-    alpha: f64,
-    direct_radius: f64,
-    loop_radius: f64,
+    alpha: f32,
+    direct_radius: f32,
+    loop_radius: f32,
     /// Reciprocal vector (Bohr^-1), half-sphere weight, integer indices.
-    reciprocal: Vec<(Vector3<f64>, f64, [i32; 3])>,
-    weight_sum: f64,
+    reciprocal: Vec<(Vector3<f32>, f32, [i32; 3])>,
+    weight_sum: f32,
 }
 
 impl Plan {
     /// Choose alpha by minimizing the per-geometry term count
-    /// `2 N boxes(alpha) + 2 M K(alpha)` per atom: two real-space passes
-    /// (plane build, response) over the per-pair image box, and M operator
-    /// products over the K reciprocal vectors. alpha never exceeds
+    /// `(1.5 N + 0.5) boxes(alpha) + 2 M K(alpha)` per atom. The two passes run
+    /// over unordered pairs for setup and ordered pairs for response. M operator
+    /// products use K reciprocal vectors. The split never exceeds
     /// `1 / (sqrt(2) widest)` so the Gaussian-charge term decays inside the
     /// same radius.
-    fn new(cell: &Matrix3<f64>, natoms: usize, widest: f64) -> GpuResult<Self> {
+    fn new(cell: &Matrix3<f32>, natoms: usize, widest: f32) -> GpuResult<Self> {
         let inverse = cell
             .try_inverse()
             .ok_or_else(|| error("singular EEQ lattice"))?;
@@ -179,37 +183,37 @@ impl Plan {
         if !volume.is_finite() || volume <= 0.0 || !widest.is_finite() || widest <= 0.0 {
             return Err(error("invalid EEQ lattice or Gaussian radius"));
         }
-        let tail = (TRUNCATION_BITS * std::f64::consts::LN_2).sqrt();
-        let rows: [f64; 3] = std::array::from_fn(|a| inverse.row(a).norm());
-        let cap = 1.0 / (2.0_f64.sqrt() * widest);
-        let terms = |alpha: f64| {
-            let radius = (tail / alpha).max(EEQ_CUTOFF);
-            let boxes: f64 = rows.iter().map(|row| 2.0 * radius * row + 1.0).product();
+        let tail = (TRUNCATION_BITS * std::f32::consts::LN_2).sqrt();
+        let rows: [f32; 3] = std::array::from_fn(|a| inverse.row(a).norm());
+        let cap = 1.0 / (2.0_f32.sqrt() * widest);
+        let terms = |alpha: f32| {
+            let radius = (tail / alpha).max(EEQ_CUTOFF as f32);
+            let boxes: f32 = rows.iter().map(|row| 2.0 * radius * row + 1.0).product();
             let reciprocal = 2.0 * (alpha * tail).powi(3) * volume / (3.0 * PI * PI);
-            2.0 * natoms as f64 * boxes + 2.0 * MODEL_PRODUCTS * reciprocal
+            (1.5 * natoms as f32 + 0.5) * boxes + 2.0 * MODEL_PRODUCTS * reciprocal
         };
         // The count is unimodal in alpha; scan one decade below the cap in
         // steps of 2^(1/8) and keep the minimum.
         let alpha = (0..=80)
-            .map(|step| cap * 2.0_f64.powf(-f64::from(step) / 8.0))
+            .map(|step| cap * 2.0_f32.powf(-(step as f32) / 8.0))
             .min_by(|a, b| terms(*a).total_cmp(&terms(*b)))
             .expect("nonempty alpha scan");
         let direct_radius = tail / alpha;
+        geometry::image_bounds(cell, &inverse, 3, direct_radius.max(EEQ_CUTOFF as f32))?;
         let reciprocal_basis = 2.0 * PI * inverse.transpose();
         let reciprocal_radius = 2.0 * alpha * tail;
-        let basis_inverse = reciprocal_basis
-            .try_inverse()
-            .ok_or_else(|| error("singular EEQ reciprocal lattice"))?;
-        let bounds: [i32; 3] = std::array::from_fn(|axis| {
-            (reciprocal_radius * basis_inverse.row(axis).norm()).ceil() as i32 + 1
-        });
+        let (bounds, _) = geometry::image_bounds(
+            &reciprocal_basis,
+            &(cell.transpose() / (2. * PI)),
+            3,
+            reciprocal_radius,
+        )?;
         let mut reciprocal = Vec::new();
         let mut weight_sum = 0.0;
         for h in -bounds[0]..=bounds[0] {
             for k in -bounds[1]..=bounds[1] {
                 for l in -bounds[2]..=bounds[2] {
-                    let vector =
-                        reciprocal_basis * Vector3::new(f64::from(h), f64::from(k), f64::from(l));
+                    let vector = reciprocal_basis * Vector3::new(h as f32, k as f32, l as f32);
                     let squared = vector.norm_squared();
                     // G and -G contribute identically; keep one of each pair.
                     let positive_half = vector.x > 0.0
@@ -231,67 +235,189 @@ impl Plan {
         Ok(Self {
             alpha,
             direct_radius,
-            loop_radius: direct_radius.max(EEQ_CUTOFF),
+            loop_radius: direct_radius.max(EEQ_CUTOFF as f32),
             reciprocal,
             weight_sum,
         })
     }
 }
 
-/// Outcome of one solve submission.
-enum Solve {
-    Converged,
-    Continue,
+// The host prepares only cell constants. All arithmetic uses device precision.
+struct DevicePlan {
+    dimension: u32,
+    k: usize,
+    ewald: [f32; 4],
+    records: Vec<GVec>,
 }
 
-/// GPU-resident bulk EEQ2019 charges and their adjoint response.
+impl DevicePlan {
+    fn new(s: &Structure, cell: &Matrix3<f32>, widest: f32) -> GpuResult<Self> {
+        let blank = GVec::zeroed();
+        match s.periodic {
+            PeriodicBoundary::Bulk => {
+                let plan = Plan::new(cell, s.natoms, widest)?;
+                let records = plan
+                    .reciprocal
+                    .iter()
+                    .map(|&(g, w, [h, k, l])| GVec {
+                        gw: [g.x, g.y, g.z, w],
+                        hkl: [h, k, l, 0],
+                    })
+                    .collect::<Vec<_>>();
+                Ok(Self {
+                    dimension: 3,
+                    k: records.len(),
+                    ewald: [
+                        plan.alpha,
+                        plan.loop_radius,
+                        plan.weight_sum,
+                        plan.direct_radius,
+                    ],
+                    records,
+                })
+            }
+            PeriodicBoundary::Chain | PeriodicBoundary::Slab => {
+                if s.total_charge != 0. {
+                    return Err(error("EEQ requires neutral chains and slabs"));
+                }
+                let chain = s.periodic == PeriodicBoundary::Chain;
+                let measure = cell.determinant().abs();
+                // Bound exp(-alpha² R²) and exp(-G² / (4 alpha²)) by 2^-30.
+                // For a chain the first reciprocal mode already meets this
+                // bound. Only the integrated neutral zero mode remains.
+                let tail = (30.0 * std::f32::consts::LN_2).sqrt();
+                let cap = (2_f32.sqrt() * widest).recip();
+                let split = if chain {
+                    PI / (tail * cell.column(0).norm())
+                } else {
+                    (PI / measure).sqrt()
+                };
+                let alpha = split.min(cap);
+                let rc = tail / alpha;
+                if !measure.is_finite() || measure <= 0. || !rc.is_finite() || alpha <= 0. {
+                    return Err(error("invalid partial EEQ cell or Gaussian radius"));
+                }
+                let inverse = cell
+                    .try_inverse()
+                    .ok_or_else(|| error("singular EEQ cell"))?;
+                geometry::image_bounds(
+                    cell,
+                    &inverse,
+                    if chain { 1 } else { 2 },
+                    rc.max(EEQ_CUTOFF as f32),
+                )?;
+                let mut records = Vec::new();
+                if !chain {
+                    let dual = 2. * PI * inverse.transpose();
+                    let kc = 2. * alpha * tail;
+                    let ([hmax, kmax, _], _) =
+                        geometry::image_bounds(&dual, &(cell.transpose() / (2. * PI)), 2, kc)?;
+                    for h in 0..=hmax {
+                        for k in -kmax..=kmax {
+                            if h == 0 && k <= 0 {
+                                continue;
+                            }
+                            let g = dual * Vector3::new(h as f32, k as f32, 0.);
+                            let norm = g.norm();
+                            if norm < kc {
+                                records.push(GVec {
+                                    gw: [g.x, g.y, g.z, norm],
+                                    hkl: [h, k, 0, 0],
+                                });
+                            }
+                        }
+                    }
+                }
+                let prefactor = (if chain { 2. } else { 2. * PI.sqrt() }) / measure;
+                Ok(Self {
+                    dimension: if chain { 1 } else { 2 },
+                    k: 0,
+                    ewald: [alpha, rc.max(EEQ_CUTOFF as f32), prefactor, rc],
+                    records,
+                })
+            }
+            PeriodicBoundary::None => {
+                let diameter = 8192. * 3_f32.sqrt();
+                Ok(Self {
+                    dimension: 0,
+                    k: 0,
+                    ewald: [0., diameter, 0., diameter],
+                    records: vec![blank],
+                })
+            }
+        }
+    }
+
+    // One 8x8 workgroup owns one unordered tile. Store the symmetric
+    // operator separately so CG never loads derivative or CN records.
+    fn sizes(&self, n: u64) -> [u64; 3] {
+        let blocks = n.div_ceil(8);
+        let pairs = 32 * blocks * (blocks + 1);
+        let k = self.k as u64;
+        let table = match self.dimension {
+            1 => 12 * pairs,
+            2 => 24 * pairs,
+            _ => (8 * n * k).max(8),
+        };
+        // CN partial sums die before the first structure-factor product.
+        // The last matrix read precedes the 16-float response per atom.
+        [
+            (4 * pairs).max(64 * n),
+            table,
+            32 * (blocks * blocks).max(k),
+        ]
+    }
+}
+
+fn basis(s: &Structure) -> GpuResult<Matrix3<f32>> {
+    if s.periodic == PeriodicBoundary::None {
+        Ok(Matrix3::identity())
+    } else {
+        geometry::device_cell(s)
+    }
+}
+
+/// GPU-resident EEQ2019 charges and their adjoint response.
 pub(super) struct GpuEeqBulk {
     context: Arc<GpuD4Context>,
     kernels: Arc<Kernels>,
     n: usize,
     atomic_numbers: Vec<u8>,
-    cell: Matrix3<f64>,
-    inverse: Matrix3<f64>,
+    cell: Matrix3<f32>,
+    inverse: Matrix3<f32>,
     params_data: Params,
-    total_charge: f64,
+    total_charge: f32,
     params: wgpu::Buffer,
     sites: wgpu::Buffer,
     positions: wgpu::Buffer,
     state: wgpu::Buffer,
     control: wgpu::Buffer,
     charges: wgpu::Buffer,
-    response: wgpu::Buffer,
-    staging: wgpu::Buffer,
+    periodic: PeriodicBoundary,
+    merge_bind: Option<wgpu::BindGroup>,
     owned: Vec<wgpu::Buffer>,
     solve_bind: wgpu::BindGroup,
     export_bind: wgpu::BindGroup,
     import_bind: Option<wgpu::BindGroup>,
-    response_bind: wgpu::BindGroup,
+    response_bind: [wgpu::BindGroup; 2],
+    position_bind: wgpu::BindGroup,
+    plane: wgpu::Buffer,
     io_buffers: [wgpu::Buffer; 6],
     dispatch_atoms: u32,
     dispatch_lanes: u32,
     dispatch_reciprocal: u32,
     charge_values: Vec<f64>,
     iterations: [u32; 2],
-    /// Iteration count at the end of the previous unconverged submission.
-    watermark: u32,
 }
 
 impl GpuEeqBulk {
     /// Allocate the resident pass for one cell and topology. Positions in Bohr.
     pub(super) fn new(context: Arc<GpuD4Context>, structure: &Structure) -> GpuResult<Self> {
-        if structure.periodic != PeriodicBoundary::Bulk {
-            return Err(error("periodic GPU EEQ requires a 3D bulk cell"));
-        }
         let n = structure.natoms;
         if n == 0 || n != structure.positions.len() || n != structure.elements.len() {
             return Err(error("invalid GPU EEQ topology"));
         }
-        let cell = structure
-            .lattice
-            .as_ref()
-            .ok_or_else(|| error("periodic GPU EEQ requires lattice vectors"))?
-            .vectors;
+        let cell = basis(structure)?;
         let inverse = cell
             .try_inverse()
             .ok_or_else(|| error("singular EEQ lattice"))?;
@@ -305,22 +431,24 @@ impl GpuEeqBulk {
         }
         let widest = atomic_numbers
             .iter()
-            .map(|&z| get_eeq_rad(z))
-            .fold(0.0, f64::max);
-        let plan = Plan::new(&cell, n, widest)?;
-        let k = plan.reciprocal.len();
+            .map(|&z| get_eeq_rad(z) as f32)
+            .fold(0.0, f32::max);
+        let plan = DevicePlan::new(structure, &cell, widest)?;
+        let k = plan.k;
 
         let limits = context.device().limits();
         if limits.max_storage_buffers_per_shader_stage < 8 {
             return Err(error("periodic GPU EEQ requires eight storage bindings"));
         }
         let binding = pass::binding_limit(&limits);
-        let plane_bytes = 4 * (n as u64) * (n as u64);
-        let table_bytes = 8 * (n as u64) * (k as u64);
+        let [plane_bytes, table_bytes, sf_bytes] = plan.sizes(n as u64);
+        if plan.records.len() as u64 * 32 > binding || sf_bytes > binding {
+            return Err(error("EEQ plan exceeds device binding size"));
+        }
         if plane_bytes > binding || table_bytes > binding {
             return Err(error(format!(
                 "periodic EEQ for {n} atoms needs a {plane_bytes}-byte real-space plane and a \
-                 {table_bytes}-byte structure-factor table ({k} reciprocal vectors); the device \
+                 {table_bytes}-byte coefficient table ({k} bulk reciprocal vectors); the device \
                  storage binding limit is {binding} bytes"
             )));
         }
@@ -335,25 +463,35 @@ impl GpuEeqBulk {
         };
         let dispatch_atoms = groups(n as u64)?;
         let dispatch_lanes = groups((n as u64).div_ceil(64))?;
-        let dispatch_reciprocal = groups(k as u64)?;
+        let dispatch_reciprocal = if k == 0 { 0 } else { groups(k as u64)? };
 
         let column = |a: usize| {
             [
-                cell[(0, a)] as f32,
-                cell[(1, a)] as f32,
-                cell[(2, a)] as f32,
-                inverse.row(a).norm() as f32,
+                cell[(0, a)],
+                cell[(1, a)],
+                cell[(2, a)],
+                inverse.row(a).norm(),
             ]
         };
         let params_data = Params {
+            boundary: [
+                plan.dimension,
+                if plan.dimension == 2 {
+                    plan.records.len() as u32
+                } else {
+                    0
+                },
+                n.div_ceil(8) as u32,
+                if n <= 64 && k <= 64 {
+                    SWEEP_ITERATIONS as u32
+                } else {
+                    1
+                },
+            ],
             counts: [n as u32, k as u32, 0, 0],
             cell: [column(0), column(1), column(2)],
-            ewald: [
-                plan.alpha as f32,
-                plan.loop_radius as f32,
-                plan.weight_sum as f32,
-                plan.direct_radius as f32,
-            ],
+            ewald: plan.ewald,
+            dual: std::array::from_fn(|i| [inverse[(i, 0)], inverse[(i, 1)], inverse[(i, 2)], 0.]),
             solve: [
                 structure.total_charge as f32,
                 0.5_f32.powi(TRUNCATION_BITS as i32),
@@ -361,15 +499,10 @@ impl GpuEeqBulk {
                 EEQ_CUTOFF as f32,
             ],
         };
-        let reciprocal = plan
-            .reciprocal
-            .iter()
-            .map(|&(g, w, [h, k, l])| GVec {
-                gw: [g.x as f32, g.y as f32, g.z as f32, w as f32],
-                hkl: [h, k, l, 0],
-            })
-            .collect::<Vec<_>>();
-
+        let mut reciprocal = plan.records;
+        if reciprocal.is_empty() {
+            reciprocal.push(GVec::zeroed());
+        }
         let device = context.device();
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let storage = wgpu::BufferUsages::STORAGE;
@@ -395,6 +528,15 @@ impl GpuEeqBulk {
             bytemuck::bytes_of(&params_data),
             wgpu::BufferUsages::UNIFORM | copy_dst,
         );
+        // Separate response uniforms allow multiple evaluation requests
+        // in one encoder without queue writes between dispatches.
+        let mut sigma_data = params_data;
+        sigma_data.counts[3] = 1;
+        let sigma_params = init(
+            "EEQ strain response",
+            bytemuck::bytes_of(&sigma_data),
+            wgpu::BufferUsages::UNIFORM,
+        );
         let sites = make(
             "periodic EEQ sites",
             n as u64 * size_of::<Site>() as u64,
@@ -410,34 +552,36 @@ impl GpuEeqBulk {
             bytemuck::cast_slice(&reciprocal),
             storage,
         );
-        let plane = make("periodic EEQ real-space plane", plane_bytes, storage);
+        let plane = make(
+            "periodic EEQ real-space plane",
+            plane_bytes,
+            storage | copy_dst,
+        );
         let table = make("periodic EEQ structure-factor table", table_bytes, storage);
         let state = make(
             "periodic EEQ solver state",
             n as u64 * size_of::<State>() as u64,
             storage | copy_src | copy_dst,
         );
-        let sf = make("periodic EEQ structure factors", k as u64 * 32, storage);
+        let sf = make("periodic EEQ structure factors", sf_bytes, storage);
         let control = make("periodic EEQ control", CONTROL_BYTES, storage | copy_src);
         let operand = make("periodic EEQ solver operand", n as u64 * 8, storage);
-        let charges = make("periodic EEQ live charges", n as u64 * 4, storage);
-        let response = make(
-            "periodic EEQ adjoint response",
-            n as u64 * 64,
+        let charges = make(
+            "periodic EEQ live charges",
+            n as u64 * 4,
             storage | copy_src,
-        );
-        let staging = make(
-            "periodic EEQ charge readback",
-            state.size() + CONTROL_BYTES,
-            copy_dst | wgpu::BufferUsages::MAP_READ,
         );
         let kernels = context
             .bulk_kernels
             .get_or_init(|| Arc::new(Kernels::new(&context)))
             .clone();
-        let group = |label, slot3: &wgpu::Buffer, slot4: &wgpu::Buffer| {
+        let group = |label,
+                     params: &wgpu::Buffer,
+                     slot3: &wgpu::Buffer,
+                     slot4: &wgpu::Buffer,
+                     slot6: &wgpu::Buffer| {
             let buffers = [
-                &params, &sites, &gvecs, slot3, slot4, &state, &sf, &control, &operand,
+                params, &sites, &gvecs, slot3, slot4, &state, slot6, &control, &operand,
             ];
             let entries = buffers
                 .iter()
@@ -453,9 +597,11 @@ impl GpuEeqBulk {
                 entries: &entries,
             })
         };
-        let solve_bind = group("periodic EEQ solve bindings", &plane, &table);
-        let export_bind = group("periodic EEQ charge export bindings", &charges, &table);
-        let response_bind = group("periodic EEQ response bindings", &response, &table);
+        let solve_bind = group("EEQ solve", &params, &plane, &table, &sf);
+        let export_bind = group("EEQ charge export", &params, &charges, &table, &sf);
+        let position_bind = group("EEQ coordinate import", &params, &plane, &table, &positions);
+        let response_bind = [&params, &sigma_params]
+            .map(|uniform| group("EEQ response", uniform, &plane, &table, &sf));
         if let Some(e) = pass::resolved(memory_scope.pop()).flatten() {
             return Err(error(format!(
                 "device cannot hold the periodic EEQ buffers for {n} atoms: {e}"
@@ -477,16 +623,18 @@ impl GpuEeqBulk {
             cell,
             inverse,
             params_data,
-            total_charge: f64::NAN,
+            total_charge: f32::NAN,
             params,
             sites,
             positions,
             state,
             control,
             charges,
-            response,
-            staging,
-            owned: vec![gvecs, plane, table, sf, operand],
+            periodic: structure.periodic,
+            merge_bind: None,
+            owned: vec![gvecs, sigma_params, table, sf, operand],
+            position_bind,
+            plane,
             solve_bind,
             export_bind,
             import_bind: None,
@@ -497,7 +645,6 @@ impl GpuEeqBulk {
             dispatch_reciprocal,
             charge_values: Vec::new(),
             iterations: [0; 2],
-            watermark: 0,
         };
         out.update_geometry(structure)?;
         Ok(out)
@@ -506,9 +653,14 @@ impl GpuEeqBulk {
     /// Upload new positions (and total charge) for the same cell and elements.
     /// The previous charges and adjoint stay resident as the next initial guess.
     pub(super) fn update_geometry(&mut self, structure: &Structure) -> GpuResult<()> {
-        if structure.periodic != PeriodicBoundary::Bulk
+        if structure.periodic != self.periodic
+            || (matches!(
+                self.periodic,
+                PeriodicBoundary::Chain | PeriodicBoundary::Slab
+            ) && structure.total_charge != 0.)
             || structure.natoms != self.n
-            || structure.lattice.as_ref().map(|l| l.vectors) != Some(self.cell)
+            || structure.positions.len() != self.n
+            || basis(structure)? != self.cell
             || structure
                 .elements
                 .iter()
@@ -521,50 +673,52 @@ impl GpuEeqBulk {
                 "GPU EEQ cell, topology or total charge is invalid; prepare a new pass",
             ));
         }
-        let canonical = structure.central_cell_canonicalized().map_err(error)?;
+        // Cast coordinates before subtraction. Ignore translations on open axes.
         let mut centered = Vec::with_capacity(self.n);
-        for position in pass::centered_positions(&canonical) {
-            if position.iter().any(|x| !x.is_finite() || x.abs() > 4096.0) {
+        let mut sites = Vec::with_capacity(self.n);
+        for ([x, y, z0, _], &z) in pass::centered_positions(structure).zip(&self.atomic_numbers) {
+            let r = Vector3::new(x, y, z0);
+            if r.iter().any(|x| !x.is_finite() || x.abs() > 4096.) {
+                return Err(error("centered GPU EEQ coordinates exceed +/-4096 bohr"));
+            }
+            let mut shift = Vector3::zeros();
+            for a in 0..self.params_data.boundary[0] as usize {
+                shift[a] = self.inverse.row(a).transpose().dot(&r).round_ties_even();
+            }
+            // Both models use this same rounded displacement. Subtracting
+            // the shift in fractional space loses digits on long translations.
+            let v = r - self.cell * shift;
+            let f = self.inverse * v;
+            if v.iter().any(|x| !x.is_finite() || x.abs() > 4096.)
+                || f.iter().any(|x| !x.is_finite())
+            {
                 return Err(error("GPU EEQ coordinates exceed the f32 domain"));
             }
-            centered.push(position);
+            centered.push([v.x, v.y, v.z, 0.]);
+            sites.push(Site {
+                position: [
+                    v.x,
+                    v.y,
+                    v.z,
+                    (4. / 3.) * mctc::data::covalent_radius_full(z as usize) as f32,
+                ],
+                fractional: [f.x, f.y, f.z, get_eeq_rad(z) as f32],
+                par: [
+                    get_eeq_chi(z) as f32,
+                    get_eeq_eta(z) as f32,
+                    get_eeq_kcnchi(z) as f32,
+                    0.,
+                ],
+            });
         }
-        let sites = canonical
-            .positions
-            .iter()
-            .zip(&self.atomic_numbers)
-            .map(|(position, &z)| {
-                // Fractional coordinates as a 12-bit grid point plus a small
-                // remainder: differences and reciprocal phases stay exact to
-                // the remainder's f32 precision instead of the coordinate's.
-                let fractional = (self.inverse * position.coords).map(|f| f - f.floor());
-                let hi = fractional.map(|f| (f * 4096.0).floor() / 4096.0);
-                let lo = fractional - hi;
-                Site {
-                    hi: [
-                        hi.x as f32,
-                        hi.y as f32,
-                        hi.z as f32,
-                        ((4.0 / 3.0) * mctc::data::covalent_radius_full(z as usize)) as f32,
-                    ],
-                    lo: [lo.x as f32, lo.y as f32, lo.z as f32, get_eeq_rad(z) as f32],
-                    par: [
-                        get_eeq_chi(z) as f32,
-                        get_eeq_eta(z) as f32,
-                        get_eeq_kcnchi(z) as f32,
-                        0.0,
-                    ],
-                }
-            })
-            .collect::<Vec<_>>();
         let queue = self.context.queue();
         queue.write_buffer(&self.positions, 0, bytemuck::cast_slice(&centered));
         queue.write_buffer(&self.sites, 0, bytemuck::cast_slice(&sites));
-        if structure.total_charge != self.total_charge {
+        let charge = structure.total_charge as f32;
+        if charge != self.total_charge {
             // Uniform charges on the constraint plane, zero adjoint.
-            let uniform = structure.total_charge / self.n as f64;
-            let hi = uniform as f32;
-            let lo = (uniform - f64::from(hi)) as f32;
+            let hi = charge / self.n as f32;
+            let lo = (-hi).mul_add(self.n as f32, charge) / self.n as f32;
             let initial = vec![
                 State {
                     x: [hi, lo, 0.0, 0.0],
@@ -574,276 +728,197 @@ impl GpuEeqBulk {
                 self.n
             ];
             queue.write_buffer(&self.state, 0, bytemuck::cast_slice(&initial));
-            self.total_charge = structure.total_charge;
+            self.total_charge = charge;
             self.params_data.solve[0] = structure.total_charge as f32;
+            queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.params_data));
         }
         self.charge_values.clear();
         Ok(())
     }
 
-    fn write_params(&mut self, sigma: bool) {
-        self.params_data.counts[3] = u32::from(sigma);
-        self.context
-            .queue()
-            .write_buffer(&self.params, 0, bytemuck::bytes_of(&self.params_data));
+    pub(super) fn encode_positions(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        positions: &wgpu::Buffer,
+    ) -> GpuResult<()> {
+        if positions.size() != self.positions.size()
+            || !positions.usage().contains(wgpu::BufferUsages::COPY_SRC)
+        {
+            return Err(error(
+                "EEQ positions require N vec4<f32> records with COPY_SRC",
+            ));
+        }
+        self.charge_values.clear();
+        // The coordinate import precedes the matrix build.
+        encoder.copy_buffer_to_buffer(positions, 0, &self.plane, 0, positions.size());
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("EEQ device coordinates"),
+            timestamp_writes: None,
+        });
+        self.dispatch(&mut pass, POSITIONS, &self.position_bind);
+        Ok(())
     }
 
     fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, entry: usize, bind: &wgpu::BindGroup) {
         let groups = match entry {
-            SETUP | RESIDUAL | MATVEC | RESPONSE => self.dispatch_atoms,
+            SETUP => self.params_data.boundary[2],
+            RESIDUAL | MATVEC | RESPONSE => self.dispatch_atoms,
             SF_EXACT | SF | SF_RESPONSE => self.dispatch_reciprocal,
-            START | STEP => 1,
+            START | STEP | IMPORT | MERGE => 1,
             _ => self.dispatch_lanes,
         };
+        if groups == 0 {
+            return;
+        }
         pass.set_pipeline(&self.kernels.pipelines[entry]);
         pass.set_bind_group(0, bind, &[]);
-        pass.dispatch_workgroups(groups, 1, 1);
+        let rows = if entry == SETUP { groups / 2 + 1 } else { 1 };
+        pass.dispatch_workgroups(groups, rows, 1);
     }
 
-    /// Record refinement sweeps. `opening` evaluates the first residual; a
-    /// continuation resumes the CG state left by the previous submission.
-    /// Every stage tests the resident control record and returns once the
-    /// outer tolerance is met.
-    fn encode_solve(&self, pass: &mut wgpu::ComputePass<'_>, opening: bool) {
+    /// Each dispatch observes the device convergence flag.
+    fn encode_solve(&self, pass: &mut wgpu::ComputePass<'_>) {
         let residual = |pass: &mut wgpu::ComputePass<'_>| {
             for entry in [FOLD, SF_EXACT, RESIDUAL, START] {
                 self.dispatch(pass, entry, &self.solve_bind);
             }
         };
-        if opening {
-            residual(pass);
-        }
-        for _ in 0..SWEEPS {
-            for _ in 0..SWEEP_ITERATIONS {
-                for entry in [SF, MATVEC, STEP] {
-                    self.dispatch(pass, entry, &self.solve_bind);
-                }
-            }
-            residual(pass);
-        }
-    }
-
-    /// Classify the terminal control words `[outer_done, error, iterations, sweeps]`.
-    fn outcome(&mut self, head: &[u32], what: &str) -> GpuResult<Solve> {
-        let [done, failure, iterations, sweeps] = [head[0], head[1], head[2], head[3]];
-        if failure != 0 {
-            return Err(error(format!(
-                "periodic GPU EEQ {what} solve failed (code {failure}) after {iterations} \
-                 iterations in {sweeps} sweeps: nonpositive curvature or nonfinite residual"
-            )));
-        }
-        if done == 1 {
-            return Ok(Solve::Converged);
-        }
-        // CG terminates in at most N steps in exact arithmetic; the classical
-        // 4 N allowance covers rounding before the operator is declared unsolved.
-        if iterations as usize > (4 * self.n).max(64) {
-            return Err(error(format!(
-                "periodic GPU EEQ {what} solve did not converge in {iterations} iterations"
-            )));
-        }
-        // A submission that ends unconverged without a CG step cannot make
-        // progress on the next one either.
-        if iterations <= self.watermark {
-            return Err(error(format!(
-                "periodic GPU EEQ {what} solve stalled after {iterations} iterations in \
-                 {sweeps} sweeps"
-            )));
-        }
-        self.watermark = iterations;
-        Ok(Solve::Continue)
-    }
-
-    /// Build the operator for the uploaded geometry and solve the charges.
-    pub(super) fn solve_charges(&mut self) -> GpuResult<()> {
-        let device = self.context.device().clone();
-        self.write_params(false);
-        let state_bytes = self.state.size();
-        let mut opening = true;
-        self.watermark = 0;
-        loop {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("periodic EEQ charge solve"),
-                    timestamp_writes: None,
-                });
-                if opening {
-                    self.dispatch(&mut pass, SETUP, &self.solve_bind);
-                }
-                self.encode_solve(&mut pass, opening);
-                self.dispatch(&mut pass, EXPORT, &self.export_bind);
-            }
-            encoder.copy_buffer_to_buffer(&self.control, 0, &self.staging, 0, CONTROL_BYTES);
-            encoder.copy_buffer_to_buffer(
-                &self.state,
-                0,
-                &self.staging,
-                CONTROL_BYTES,
-                state_bytes,
-            );
-            let submission = self.context.queue().submit([encoder.finish()]);
-            let (send, receive) = std::sync::mpsc::channel();
-            self.staging.map_async(wgpu::MapMode::Read, .., move |r| {
-                let _ = send.send(r);
-            });
-            device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
-                    timeout: None,
-                })
-                .map_err(error)?;
-            receive.recv().map_err(error)?.map_err(error)?;
-            let (head, charges) = {
-                let view = self.staging.get_mapped_range(..).map_err(error)?;
-                let head: [u32; 4] = bytemuck::pod_read_unaligned(&view[..HEAD_BYTES as usize]);
-                let states: &[State] =
-                    bytemuck::try_cast_slice(&view[CONTROL_BYTES as usize..]).map_err(error)?;
-                let charges = states
-                    .iter()
-                    .map(|s| f64::from(s.x[0]) + f64::from(s.x[1]))
-                    .collect::<Vec<_>>();
-                (head, charges)
-            };
-            self.staging.unmap();
-            match self.outcome(&head, "charge")? {
-                Solve::Converged => {
-                    if charges.iter().any(|q| !q.is_finite()) {
-                        return Err(error("periodic GPU EEQ produced nonfinite charges"));
+        residual(pass);
+        // One extra on-device sweep covers rounding in the two nominal
+        // contractions. Converged workgroups skip all remaining arithmetic.
+        for _ in 0..=SWEEPS {
+            if self.params_data.boundary[3] > 1 {
+                self.dispatch(pass, STEP, &self.solve_bind);
+            } else {
+                for _ in 0..SWEEP_ITERATIONS {
+                    for entry in [SF, MATVEC, STEP] {
+                        self.dispatch(pass, entry, &self.solve_bind);
                     }
-                    self.iterations[0] = head[2];
-                    self.charge_values = charges;
-                    return Ok(());
                 }
-                Solve::Continue => opening = false,
             }
+            residual(pass);
         }
+    }
+
+    pub(super) fn encode_charges(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("EEQ charge solve"),
+            timestamp_writes: None,
+        });
+        self.dispatch(&mut pass, SETUP, &self.solve_bind);
+        self.encode_solve(&mut pass);
+        self.dispatch(&mut pass, EXPORT, &self.export_bind);
     }
 
     /// Bind the D4 terminal high/low records as the adjoint right-hand side source.
-    pub(super) fn link_d4_result(&mut self, d4_result: &wgpu::Buffer) -> GpuResult<()> {
+    pub(super) fn link_d4_result(
+        &mut self,
+        d4_result: &wgpu::Buffer,
+        status: &wgpu::Buffer,
+    ) -> GpuResult<()> {
         let expected = (2_u64 + 2 * self.n as u64) * 128;
-        if d4_result.size() < expected || !d4_result.usage().contains(wgpu::BufferUsages::STORAGE) {
+        if d4_result.size() < expected
+            || !d4_result.usage().contains(wgpu::BufferUsages::STORAGE)
+            || status.size() < 4
+            || !status.usage().contains(wgpu::BufferUsages::STORAGE)
+        {
             return Err(error(
                 "EEQ/D4 device result buffer extent or usage mismatch",
             ));
         }
         let [params, sites, gvecs, sf, control, operand] = &self.io_buffers;
-        let buffers = [
-            params,
-            sites,
-            gvecs,
-            &self.charges,
-            d4_result,
-            &self.state,
-            sf,
-            control,
-            operand,
-        ];
-        let entries = buffers
-            .iter()
-            .enumerate()
-            .map(|(i, b)| wgpu::BindGroupEntry {
-                binding: i as u32,
-                resource: b.as_entire_binding(),
-            })
-            .collect::<Vec<_>>();
-        self.import_bind = Some(self.context.device().create_bind_group(
-            &wgpu::BindGroupDescriptor {
-                label: Some("D4 charge potential to periodic EEQ adjoint"),
-                layout: &self.kernels.layout,
-                entries: &entries,
-            },
-        ));
+        let group = |output: &wgpu::Buffer, factors: &wgpu::Buffer| {
+            let buffers = [
+                params,
+                sites,
+                gvecs,
+                output,
+                d4_result,
+                &self.state,
+                factors,
+                control,
+                operand,
+            ];
+            let entries = buffers
+                .iter()
+                .enumerate()
+                .map(|(i, b)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: b.as_entire_binding(),
+                })
+                .collect::<Vec<_>>();
+            self.context
+                .device()
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("D4 and EEQ response"),
+                    layout: &self.kernels.layout,
+                    entries: &entries,
+                })
+        };
+        self.import_bind = Some(group(status, sf));
+        self.merge_bind = Some(group(status, &self.plane));
         Ok(())
     }
 
-    /// Record the adjoint solve and the response contraction. `opening`
-    /// imports dE/dq from the D4 records encoded earlier on the same encoder;
-    /// a continuation resumes the unfinished adjoint solve.
     pub(super) fn encode_adjoint(
-        &mut self,
+        &self,
         encoder: &mut wgpu::CommandEncoder,
         sigma: bool,
-        opening: bool,
     ) -> GpuResult<()> {
-        self.write_params(sigma);
-        if opening {
-            self.watermark = 0;
-        }
         let import = self
             .import_bind
             .as_ref()
-            .ok_or_else(|| error("EEQ/D4 bridge not linked"))?;
+            .ok_or_else(|| error("missing D4 potential"))?;
+        let merge = self
+            .merge_bind
+            .as_ref()
+            .ok_or_else(|| error("missing D4 response"))?;
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("periodic EEQ adjoint and response"),
+            label: Some("EEQ adjoint and response"),
             timestamp_writes: None,
         });
-        if opening {
-            self.dispatch(&mut pass, IMPORT, import);
-        }
-        self.encode_solve(&mut pass, opening);
+        self.dispatch(&mut pass, IMPORT, import);
+        self.encode_solve(&mut pass);
         self.dispatch(&mut pass, SF_RESPONSE, &self.solve_bind);
-        self.dispatch(&mut pass, RESPONSE, &self.response_bind);
+        self.dispatch(&mut pass, RESPONSE, &self.response_bind[usize::from(sigma)]);
+        self.dispatch(&mut pass, MERGE, merge);
         Ok(())
     }
 
-    /// Copy the response records and the terminal control words into the D4
-    /// staging tail (`N * 64 + 16` bytes at `offset`).
-    pub(super) fn encode_response_into(
+    pub(super) fn encode_terminal(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        destination: &wgpu::Buffer,
+        dst: &wgpu::Buffer,
         offset: u64,
-    ) -> GpuResult<()> {
-        let bytes = self.response.size();
-        if !destination.usage().contains(wgpu::BufferUsages::COPY_DST)
-            || offset
-                .checked_add(bytes + HEAD_BYTES)
-                .is_none_or(|end| end > destination.size())
-        {
-            return Err(error("combined EEQ terminal buffer capacity mismatch"));
-        }
-        encoder.copy_buffer_to_buffer(&self.response, 0, destination, offset, bytes);
-        encoder.copy_buffer_to_buffer(&self.control, 0, destination, offset + bytes, HEAD_BYTES);
-        Ok(())
+    ) {
+        encoder.copy_buffer_to_buffer(&self.charges, 0, dst, offset, self.charges.size());
+        encoder.copy_buffer_to_buffer(
+            &self.control,
+            0,
+            dst,
+            offset + self.charges.size(),
+            HEAD_BYTES,
+        );
     }
 
-    /// Decode the staging tail. `None` means the adjoint solve needs another
-    /// submission; the response records are then not yet meaningful.
-    #[allow(clippy::type_complexity)]
-    pub(super) fn decode_response(
-        &mut self,
-        values: &[f32],
-    ) -> GpuResult<Option<(Vec<[f64; 3]>, [[f64; 3]; 3])>> {
-        if values.len() != self.n * 16 + 4 {
-            return Err(error("invalid periodic GPU EEQ response extent"));
+    pub(super) fn decode_terminal(&mut self, values: &[f32]) -> GpuResult<()> {
+        self.charge_values.clear();
+        self.iterations = [0; 2];
+        if values.len() != self.n + 4 {
+            return Err(error("invalid EEQ terminal extent"));
         }
-        let (records, head) = values.split_at(self.n * 16);
-        let head: Vec<u32> = head.iter().map(|v| v.to_bits()).collect();
-        if matches!(self.outcome(&head, "adjoint")?, Solve::Continue) {
-            return Ok(None);
-        }
-        self.iterations[1] = head[2];
-        let mut gradients = vec![[0.0; 3]; self.n];
-        let mut virial = [[0.0; 3]; 3];
-        for (gradient, record) in gradients.iter_mut().zip(records.chunks_exact(16)) {
-            for axis in 0..3 {
-                gradient[axis] = f64::from(record[axis]);
-                for col in 0..3 {
-                    virial[axis][col] += f64::from(record[4 + 4 * axis + col]);
-                }
-            }
-        }
-        if gradients
-            .iter()
-            .flatten()
-            .chain(virial.iter().flatten())
-            .any(|x| !x.is_finite())
+        let (q, head) = values.split_at(self.n);
+        if head[0].to_bits() != 1
+            || head[1].to_bits() != 0
+            || q.iter().any(|x| !x.is_finite() || x.abs() > 128.)
         {
-            return Err(error("periodic GPU EEQ response produced nonfinite values"));
+            return Err(error("EEQ charge or adjoint residual failed validation"));
         }
-        Ok(Some((gradients, virial)))
+        // The charge solve publishes its count in word 3 before export.
+        // Word 2 stays zero until the adjoint takes a step.
+        self.iterations = [head[3].to_bits(), head[2].to_bits()];
+        self.charge_values.extend(q.iter().copied().map(f64::from));
+        Ok(())
     }
 
     /// GPU-resident f32 charges for the dispersion pass.
@@ -864,7 +939,7 @@ impl GpuEeqBulk {
     }
     /// Reciprocal half-sphere size K of the Ewald plan.
     pub(super) fn reciprocal_count(&self) -> usize {
-        self.params_data.counts[1] as usize
+        (self.params_data.counts[1] + self.params_data.boundary[1]) as usize
     }
     /// Retained device bytes, excluding shared pipelines.
     pub(super) fn allocated_bytes(&self) -> u64 {
@@ -872,34 +947,30 @@ impl GpuEeqBulk {
             .iter()
             .chain([
                 &self.params,
+                &self.plane,
                 &self.sites,
                 &self.positions,
                 &self.state,
                 &self.control,
                 &self.charges,
-                &self.response,
-                &self.staging,
             ])
             .map(wgpu::Buffer::size)
             .sum()
     }
 }
 
-/// Modeled device bytes of the periodic EEQ pass: `4 N^2` real-space plane,
-/// `8 N K` structure-factor table, `64 K` reciprocal records and `236 N + 64`
-/// per-atom records and readback, with K from the Ewald plan for this cell.
+/// Retained bytes for the packed operator, scratch, per-site data and constants.
 pub(super) fn resident_bytes(structure: &Structure) -> GpuResult<u64> {
-    let cell = structure
-        .lattice
-        .as_ref()
-        .ok_or_else(|| error("periodic GPU EEQ requires lattice vectors"))?
-        .vectors;
     let widest = structure
         .elements
         .iter()
-        .map(|e| get_eeq_rad(e.atomic_number()))
-        .fold(0.0, f64::max);
+        .map(|e| get_eeq_rad(e.atomic_number()) as f32)
+        .fold(0., f32::max);
+    let plan = DevicePlan::new(structure, &basis(structure)?, widest)?;
     let n = structure.natoms as u64;
-    let k = Plan::new(&cell, structure.natoms, widest)?.reciprocal.len() as u64;
-    Ok(4 * n * n + 8 * n * k + 64 * k + 236 * n + 2 * CONTROL_BYTES + 96)
+    Ok(plan.sizes(n).into_iter().sum::<u64>()
+        + 32 * plan.records.len().max(1) as u64
+        + 124 * n
+        + CONTROL_BYTES
+        + 2 * size_of::<Params>() as u64)
 }

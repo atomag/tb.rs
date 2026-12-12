@@ -60,3 +60,5 @@ d4/shaders/eeq_bulk.slang bulk_export d4/shaders/eeq_bulk.wgsl 64 1 1
 d4/shaders/eeq_bulk.slang bulk_import d4/shaders/eeq_bulk.wgsl 64 1 1
 d4/shaders/eeq_bulk.slang bulk_sf_response d4/shaders/eeq_bulk.wgsl 64 1 1
 d4/shaders/eeq_bulk.slang bulk_response d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_merge d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang eeq_positions d4/shaders/eeq_bulk.wgsl 64 1 1

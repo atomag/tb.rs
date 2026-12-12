@@ -3,9 +3,35 @@
 
 use mctc::env::Real;
 
-use super::d4::trapzd;
+use super::d4::TRAPZD_WEIGHTS;
 
 const N_FREQUENCIES: usize = 23;
+
+/// Convert the immutable tables before arithmetic. The model ABI stores Real.
+pub(super) trait ReferenceFloat: nalgebra::RealField + Copy + From<u8> + Into<Real> {
+    fn load(x: Real) -> Self;
+    fn index(self) -> usize;
+}
+
+impl ReferenceFloat for f32 {
+    fn load(x: Real) -> Self {
+        x as f32
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ReferenceFloat for Real {
+    fn load(x: Real) -> Self {
+        x
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
 
 /// Build reference C6 coefficients from imaginary-frequency polarizabilities.
 ///
@@ -17,6 +43,14 @@ const N_FREQUENCIES: usize = 23;
 /// Symmetry-equivalent species/reference pairs are integrated once and copied
 /// to the reciprocal slot.
 pub fn precompute_reference_c6(aiw: &[Real], ref_count: &[usize], mref: usize) -> Vec<Real> {
+    reference_c6(aiw, ref_count, mref)
+}
+
+pub(super) fn reference_c6<T: ReferenceFloat>(
+    aiw: &[T],
+    ref_count: &[usize],
+    mref: usize,
+) -> Vec<Real> {
     let species_count = ref_count.len();
     assert_eq!(
         aiw.len(),
@@ -32,7 +66,8 @@ pub fn precompute_reference_c6(aiw: &[Real], ref_count: &[usize], mref: usize) -
 
     let block_stride = mref * mref;
     let mut c6 = vec![0.0; species_count * species_count * block_stride];
-    let prefactor = 3.0 / std::f64::consts::PI;
+    let prefactor = T::load(3.0) / T::pi();
+    let weights = TRAPZD_WEIGHTS.map(T::load);
 
     for species_i in 0..species_count {
         let references_i = ref_count[species_i];
@@ -50,13 +85,17 @@ pub fn precompute_reference_c6(aiw: &[Real], ref_count: &[usize], mref: usize) -
                 for reference_j in 0..reference_j_limit {
                     let aj =
                         &aiw[(species_j * mref + reference_j) * N_FREQUENCIES..][..N_FREQUENCIES];
-                    let mut product = [0.0; N_FREQUENCIES];
+                    let mut sum = T::zero();
                     for frequency in 0..N_FREQUENCIES {
-                        product[frequency] = ai[frequency] * aj[frequency];
+                        sum += (ai[frequency] * aj[frequency]) * weights[frequency];
                     }
-                    let coefficient = prefactor * trapzd(&product);
-                    c6[block_ij + reference_i * mref + reference_j] = coefficient;
-                    c6[block_ji + reference_j * mref + reference_i] = coefficient;
+                    let coefficient: Real = (prefactor * sum).into();
+                    let ij = block_ij + reference_i * mref + reference_j;
+                    let ji = block_ji + reference_j * mref + reference_i;
+                    c6[ij] = coefficient;
+                    if ij != ji {
+                        c6[ji] = coefficient;
+                    }
                 }
             }
         }

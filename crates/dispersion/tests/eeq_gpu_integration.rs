@@ -80,7 +80,12 @@ fn independent_gpu_charge_d4_energy_force_and_strain_match_f64_eeq_policy() {
 
 /// Device split-Ewald charges, energy, gradient and strain against the f64
 /// Ewald LU charges and analytic adjoint response on the same dispersion pass.
-fn bulk_case(ctx: &std::sync::Arc<GpuD4Context>, n: usize, stretch: f64) {
+fn periodic_case(
+    ctx: &std::sync::Arc<GpuD4Context>,
+    n: usize,
+    stretch: f64,
+    boundary: PeriodicBoundary,
+) {
     let species = [
         Element::Carbon,
         Element::Oxygen,
@@ -114,7 +119,7 @@ fn bulk_case(ctx: &std::sync::Arc<GpuD4Context>, n: usize, stretch: f64) {
             0.0,
             3.7 * height as f64 * stretch,
         )),
-        PeriodicBoundary::Bulk,
+        boundary,
     );
     s.total_charge = 0.0;
     let model = Model::from(D4Model::new(&s, D4QMod::Eeq));
@@ -146,6 +151,7 @@ fn bulk_case(ctx: &std::sync::Arc<GpuD4Context>, n: usize, stretch: f64) {
     let compare = |device: &mut EeqGpuD4, s: &Structure, label: &str| {
         let actual = device.evaluate().unwrap();
         let (charges, expected) = reference(s);
+        assert_eq!(device.charges().len(), n);
         let charge = device
             .charges()
             .iter()
@@ -167,7 +173,7 @@ fn bulk_case(ctx: &std::sync::Arc<GpuD4Context>, n: usize, stretch: f64) {
             .fold(0.0_f64, f64::max);
         let (reciprocal, iterations) = device.periodic_charge_work().unwrap();
         eprintln!(
-            "EEQ_BULK n={n} stretch={stretch} {label} charge={charge:e} energy={energy:e} \
+            "EEQ {boundary:?} n={n} stretch={stretch} {label} charge={charge:e} energy={energy:e} \
              gradient={force:e} strain={strain:e} K={reciprocal} iterations={iterations:?} \
              gpu_bytes={}",
             device.allocated_bytes()
@@ -185,12 +191,145 @@ fn bulk_case(ctx: &std::sync::Arc<GpuD4Context>, n: usize, stretch: f64) {
     let (charge, energy, force, strain) = compare(&mut device, &s, "warm");
     assert!(charge < 5e-6 && energy < 1e-7 && force < 5e-8 && strain < 5e-6);
     assert_eq!(resident, device.allocated_bytes());
+    if boundary != PeriodicBoundary::Bulk {
+        use wgpu::util::DeviceExt;
+        let mut positions: Vec<_> = s
+            .positions
+            .iter()
+            .map(|r| [r.x as f32, r.y as f32, r.z as f32, 0.])
+            .collect();
+        positions[1][0] += s.lattice.as_ref().unwrap().vectors[(0, 0)] as f32;
+        let input = ctx
+            .device()
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("resident chain or slab positions"),
+                contents: bytemuck::cast_slice(&positions),
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
+        let mut encoder = ctx.device().create_command_encoder(&Default::default());
+        device
+            .encode_from_positions(&mut encoder, &input, false)
+            .unwrap();
+        device
+            .encode_from_positions(&mut encoder, &input, true)
+            .unwrap();
+        ctx.queue().submit([encoder.finish()]);
+        let actual = device.readback().unwrap();
+        let (_, expected) = reference(&s);
+        assert!((actual.energy - expected.energy).abs() < 1e-6);
+        for (a, b) in actual
+            .gradient
+            .iter()
+            .flatten()
+            .zip(expected.gradient.iter().flatten())
+        {
+            assert!((a - b).abs() < 2e-7, "resident gradient {a} vs {b}");
+        }
+        for (a, b) in actual
+            .sigma
+            .iter()
+            .flatten()
+            .zip(expected.sigma.iter().flatten())
+        {
+            assert!((a - b).abs() < 1e-5, "resident strain {a} vs {b}");
+        }
+    }
 }
 
 #[test]
-fn bulk_eeq_matches_ewald() {
+fn periodic_eeq_matches_ewald() {
+    use wgpu::util::DeviceExt;
+
     let ctx = pollster::block_on(GpuD4Context::request()).unwrap();
-    bulk_case(&ctx, 24, 1.0);
-    bulk_case(&ctx, 160, 1.0);
-    bulk_case(&ctx, 160, 4.0);
+    for boundary in [
+        PeriodicBoundary::Chain,
+        PeriodicBoundary::Slab,
+        PeriodicBoundary::Bulk,
+    ] {
+        periodic_case(&ctx, 24, 1.0, boundary);
+        periodic_case(&ctx, 160, 1.0, boundary);
+    }
+    periodic_case(&ctx, 160, 4.0, PeriodicBoundary::Bulk);
+
+    // The cutoff excludes self images. Moving O along the open axis
+    // removes the only C-O pair and makes the adjoint RHS exactly zero.
+    let mut chain = Structure::new(
+        vec![Element::Carbon, Element::Oxygen],
+        vec![Point3::origin(), Point3::new(1., 2., 0.)],
+    )
+    .unwrap()
+    .with_lattice(
+        Lattice::new(Matrix3::new(3., 0., 0., 0., 0., 0., 0., 0., 0.)),
+        PeriodicBoundary::Chain,
+    );
+    let mut options = Options::gfn2();
+    options.cutoff.cn = 6.;
+    options.cutoff.disp2 = 2.75;
+    options.cutoff.disp3 = 2.75;
+    let mut plan = EeqGpuD4::d4(ctx.clone(), &chain, options).unwrap();
+    plan.evaluate_energy().unwrap();
+    let (_, [charge_steps, adjoint_steps]) = plan.periodic_charge_work().unwrap();
+    assert!(charge_steps > 0 && adjoint_steps == 0);
+    let baseline = plan.evaluate().unwrap();
+    assert!(plan.periodic_charge_work().unwrap().1[1] > 0);
+    let charges = plan.charges().to_vec();
+    assert_eq!(charges.len(), 2);
+
+    // The translated position is exact in f32. Subtracting the image
+    // index from the unwrapped fractional coordinate loses precision.
+    chain.positions[1].x += 1024. * 3.;
+    plan.update_geometry(&chain).unwrap();
+    let host = plan.evaluate().unwrap();
+    let same_charges = |q: &[f64]| {
+        assert_eq!(q.len(), charges.len());
+        assert!(q.iter().zip(&charges).all(|(x, y)| (x - y).abs() < 1e-7));
+    };
+    same_charges(plan.charges());
+    let from_device = |plan: &mut EeqGpuD4, x: f32| {
+        let positions = [[0_f32; 4], [x, 2., 0., 0.]];
+        let input = ctx
+            .device()
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&positions),
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
+        let mut encoder = ctx.device().create_command_encoder(&Default::default());
+        plan.encode_from_positions(&mut encoder, &input, true)
+            .unwrap();
+        ctx.queue().submit([encoder.finish()]);
+        plan.readback()
+    };
+    let resident = from_device(&mut plan, chain.positions[1].x as f32).unwrap();
+    same_charges(plan.charges());
+    for result in [host, resident] {
+        assert!((result.energy - baseline.energy).abs() < 1e-9);
+        for (a, b) in result
+            .gradient
+            .iter()
+            .flatten()
+            .zip(baseline.gradient.iter().flatten())
+        {
+            assert!((a - b).abs() < 1e-8);
+        }
+    }
+
+    chain.positions[1] = Point3::new(1., 7., 0.);
+    plan.update_geometry(&chain).unwrap();
+    let isolated = plan.evaluate().unwrap();
+    assert!(isolated.charge_potential.iter().all(|&x| x == 0.));
+    assert!(isolated.gradient.iter().flatten().all(|&x| x == 0.));
+    assert!(isolated.sigma.iter().flatten().all(|&x| x == 0.));
+    assert_eq!(plan.periodic_charge_work().unwrap().1[1], 0);
+    let state = Eeq2019State::new(&chain, 0.).unwrap();
+    assert_eq!(plan.charges().len(), state.charges().len());
+    assert!(plan
+        .charges()
+        .iter()
+        .zip(state.charges())
+        .all(|(x, y)| (x - y).abs() < 5e-6));
+
+    chain.positions[1] = Point3::new(1e6, 2., 0.);
+    assert!(plan.update_geometry(&chain).is_err());
+    assert!(from_device(&mut plan, 1e6).is_err());
 }

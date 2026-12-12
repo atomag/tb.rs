@@ -80,7 +80,7 @@ fn read_manifest(root: &Path) -> Result<Vec<ModuleSpec>, String> {
     modules.extend(read_modules(
         &root.join(DISPERSION_MANIFEST),
         Catalog::Dispersion,
-        55,
+        57,
     )?);
     Ok(modules)
 }

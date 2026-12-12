@@ -2,16 +2,20 @@
 //!
 //! [`GpuD4::encode`] records CN, reference interpolation, C6, pair/ATM,
 //! CN-chain, and terminal reduction stages. Geometry-dependent numerical work
-//! stays on the device. CPU preparation packs model tables and a cell image stencil.
+//! stays on the device after input packing. Host inputs use f32 centering,
+//! wrapping and lattice stencils. Device coordinates stay on the GPU.
 //! All coordinates are Bohr, energies Hartree, and gradients Hartree/Bohr.
 //!
 //! Cartesian/strain derivatives hold the supplied charges fixed. The result
 //! also returns `dE/dq` for a caller-owned EEQ or electronic response chain.
 //! The independent constructor accepts molecules and Chain/Slab/Bulk cells.
 //! Atom counts are bounded by device memory and checked shader/dispatch indices.
-//! Native `EeqGpuD4` explicitly combines CPU-f64 EEQ2019 charges and adjoint
-//! response with GPU dispersion for molecules and bulk Ewald cells. Its returned
-//! gradients/strain include the charge response. There is no TB/SCF dependency.
+//! Native `EeqGpuD4::new` runs EEQ2019 and the adjoint on the GPU.
+//! Neutral chains and slabs use mixed Ewald sums. The gradient and strain
+//! derivative include charge response before the terminal reduction.
+//! Energy-only evaluation reduces the direct pair and ATM records.
+//! A subsequent gradient evaluation reuses those records and the EEQ operator.
+//! The explicit CPU reference constructor selects host EEQ at construction.
 
 #[cfg(not(feature = "precompiled-shaders"))]
 use crate::d4::shaders;
@@ -75,6 +79,8 @@ pub struct GpuD4Context {
     pipelines: Vec<wgpu::ComputePipeline>,
     periodic_layouts: [wgpu::BindGroupLayout; 2],
     periodic_pipelines: [wgpu::ComputePipeline; 4],
+    #[cfg(not(target_arch = "wasm32"))]
+    energy_only_status: wgpu::Buffer,
     adapter: Option<wgpu::AdapterInfo>,
     #[cfg(not(target_arch = "wasm32"))]
     eeq_kernels: std::sync::OnceLock<Arc<eeq_gpu::Kernels>>,
@@ -224,7 +230,7 @@ impl GpuD4Context {
         ];
         let mut periodic_layout_vec = Vec::with_capacity(2);
         let mut periodic_pipeline_layouts = Vec::with_capacity(2);
-        for spec in periodic_defs {
+        for (index, spec) in periodic_defs.into_iter().enumerate() {
             let entries = spec
                 .iter()
                 .map(|&(binding, storage_ro)| wgpu::BindGroupLayoutEntry {
@@ -235,7 +241,7 @@ impl GpuD4Context {
                             None => wgpu::BufferBindingType::Uniform,
                             Some(read_only) => wgpu::BufferBindingType::Storage { read_only },
                         },
-                        has_dynamic_offset: false,
+                        has_dynamic_offset: index == 1 && binding == 0,
                         min_binding_size: None,
                     },
                     count: None,
@@ -281,9 +287,20 @@ impl GpuD4Context {
         if let Some(e) = scope.pop().await {
             return Err(error(e));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let energy_only_status = {
+            use wgpu::util::DeviceExt;
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("D4 energy only"),
+                contents: bytemuck::bytes_of(&0x40_u32),
+                usage: wgpu::BufferUsages::COPY_SRC,
+            })
+        };
         Ok(Self {
             device,
             queue,
+            #[cfg(not(target_arch = "wasm32"))]
+            energy_only_status,
             layouts,
             pipelines,
             periodic_layouts: [p_layout0, p_layout1],

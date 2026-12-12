@@ -973,8 +973,7 @@ impl D4Dispersion {
     /// Evaluate standalone EEQ2019 DFT-D4 energy and optional analytical gradient/virial
     /// (including the constrained EEQ2019 charge-response adjoint).
     ///
-    /// Expects `structure` to already be canonicalized if periodic (or call
-    /// `structure.central_cell_canonicalized()` first).
+    /// The charge solve and dispersion terms use the same wrapped geometry.
     pub fn evaluate_eeq(
         &self,
         structure: &Structure,
@@ -984,6 +983,7 @@ impl D4Dispersion {
         let eeq = crate::d4::charges::Eeq2019State::new(structure, structure.total_charge)
             .ok_or_else(|| Error::Numerical("native DFT-D4 EEQ2019 solve failed".into()))?;
         let charges = eeq.charges().to_vec();
+        let structure = eeq.structure();
         let (atm_energy, non_scf_derivatives) = if with_derivatives {
             let (energy, gradient, virial) = self.non_scf_full(structure, cache)?;
             (energy, Some((gradient, virial)))

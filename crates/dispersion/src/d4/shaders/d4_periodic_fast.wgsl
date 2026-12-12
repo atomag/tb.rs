@@ -9,7 +9,8 @@ struct PeriodicParams_std140_0
     @align(16) cutoffs_0 : vec4<f32>,
     @align(16) pair_0 : vec4<f32>,
     @align(16) atm_0 : vec4<f32>,
-    @align(16) widths_0 : vec4<f32>,
+    @align(16) widths_0 : vec2<f32>,
+    @align(8) batch_0 : vec2<u32>,
 };
 
 @binding(0) @group(0) var<uniform> params_0 : PeriodicParams_std140_0;
@@ -70,7 +71,7 @@ fn invalidCnDims_0() -> bool
     var _S3 : vec2<u32> = vec2<u32>(arrayLength(&metadata_0), 16);
     var meta_len_0 : u32 = _S3.x;
     var _S4 : vec2<u32> = vec2<u32>(arrayLength(&charges_0), 4);
-    return ((((((((((((((u32(n_0 == u32(0)) | (u32(cn_images_0 == u32(0))))) | (u32(cn_images_0 > all_images_0)))) | (u32(n_0 > atoms_len_0)))) | (u32(n_0 > pos_len_0)))) | (u32(n_0 > meta_len_0)))) | (u32(n_0 > (_S4.x))))) | (u32(all_images_0 > ((meta_len_0 - min(n_0, meta_len_0)) / u32(2)))))) != u32(0);
+    return ((((((((((((((u32(n_0 == u32(0)) | (u32(cn_images_0 == u32(0))))) | (u32(cn_images_0 > all_images_0)))) | (u32(n_0 > atoms_len_0)))) | (u32(n_0 > pos_len_0)))) | (u32(n_0 > meta_len_0)))) | (u32(n_0 > (_S4.x))))) | (u32(all_images_0 > (meta_len_0 - min(n_0, meta_len_0)))))) != u32(0);
 }
 
 fn isFinite4_0( x_1 : vec4<f32>) -> bool
@@ -419,15 +420,16 @@ fn invalidAtmNbrDims_0() -> bool
         planes_0 = u32(1);
     }
     var _S21 : u32 = max(n_2, u32(1));
+    var rows_0 : u32 = params_0.batch_0.y;
     var _S22 : u32 = max(atm_cap_0, u32(1));
     var _S23 : u32 = (((((((((u32(n_2 == u32(0)) | (((u32(c6_mode_0 != u32(1)) & (u32(c6_mode_0 != u32(2)))))))) | (u32(atm_images_0 == u32(0))))) | (u32(atm_cap_0 == u32(0))))) | (u32(atm_images_0 > all_images_1)))) | (u32(n_2 > atoms_len_1)));
     var _S24 : u32 = factors_len_0 / planes_0;
     var _S25 : u32 = _S24 / _S21;
-    var _S26 : u32 = (((_S23 | (u32(n_2 > _S25)))) | (u32(all_images_1 > ((meta_len_1 - min(n_2, meta_len_1)) / u32(2)))));
+    var _S26 : u32 = (((((_S23 | (u32(n_2 > _S25)))) | (u32((params_0.batch_0.x) >= n_2)))) | (u32(all_images_1 > (meta_len_1 - min(n_2, meta_len_1)))));
     var _S27 : u32 = vecs_len_0 / u32(3) / _S22;
-    var _S28 : u32 = (((_S26 | (u32(n_2 > _S27)))) | (u32(n_2 > nbr_meta_len_0)));
-    var _S29 : u32 = (nbr_meta_len_0 - min(n_2, nbr_meta_len_0)) / _S22;
-    return ((_S28 | (u32(n_2 > _S29)))) != u32(0);
+    var _S28 : u32 = (((((_S26 | (u32(rows_0 > _S27)))) | (u32(rows_0 == u32(0))))) | (u32(rows_0 > nbr_meta_len_0)));
+    var _S29 : u32 = (nbr_meta_len_0 - min(rows_0, nbr_meta_len_0)) / _S22;
+    return ((_S28 | (u32(rows_0 > _S29)))) != u32(0);
 }
 
 var<workgroup> wg_count_0 : atomic<u32>;
@@ -481,8 +483,18 @@ fn d4_periodic_atm_neighbors_main(@builtin(workgroup_id) gid_1 : vec3<u32>, @bui
     var atm_images_1 : u32 = params_0.images_0.z;
     var c6_mode_1 : u32 = params_0.flags_0.x;
     var atm_cap_1 : u32 = params_0.flags_0.y;
-    var i_1 : u32 = gid_1.x + gid_1.y * params_0.flags_0.w;
-    if(i_1 >= n_3)
+    var row_0 : u32 = gid_1.x + gid_1.y * params_0.flags_0.w;
+    var i_1 : u32 = params_0.batch_0.x + row_0;
+    var valid_i_1 : bool;
+    if(row_0 >= (params_0.batch_0.y))
+    {
+        valid_i_1 = true;
+    }
+    else
+    {
+        valid_i_1 = i_1 >= n_3;
+    }
+    if(valid_i_1)
     {
         return;
     }
@@ -494,7 +506,6 @@ fn d4_periodic_atm_neighbors_main(@builtin(workgroup_id) gid_1 : vec3<u32>, @bui
     }
     workgroupBarrier();
     var ai_0 : Atom_std430_0 = atoms_0[i_1];
-    var valid_i_1 : bool;
     if(isFinite4_0(atoms_0[i_1].position_0))
     {
         valid_i_1 = isFinite4_0(ai_0.descriptor_0);
@@ -546,7 +557,7 @@ fn d4_periodic_atm_neighbors_main(@builtin(workgroup_id) gid_1 : vec3<u32>, @bui
         }
         var _S46 : bool = c6_mode_1 == u32(2);
         var _S47 : u32 = n_3 * atm_images_1;
-        var _S48 : u32 = i_1 * atm_cap_1;
+        var _S48 : u32 = row_0 * atm_cap_1;
         var site_1 : u32 = lane_2;
         for(;;)
         {
@@ -691,7 +702,7 @@ fn d4_periodic_atm_neighbors_main(@builtin(workgroup_id) gid_1 : vec3<u32>, @bui
                 atm_nbr_vecs_0[vbase_0] = vec4<f32>(rij_0, r2_1);
                 atm_nbr_vecs_0[vbase_0 + u32(1)] = vec4<f32>(ir_0, t_or_edge_0, sqrt(_S54), _S55);
                 atm_nbr_vecs_0[vbase_0 + u32(2)] = vec4<f32>(r_2 * sw_0.y, cij_0.y * inv_cij_0, dq_or_deriv_0, s_r4r2_j_0);
-                atm_nbr_meta_0[n_3 + out_idx_0] = j_1;
+                atm_nbr_meta_0[params_0.batch_0.y + out_idx_0] = j_1;
             }
             site_1 = site_1 + u32(64);
         }
@@ -700,7 +711,7 @@ fn d4_periodic_atm_neighbors_main(@builtin(workgroup_id) gid_1 : vec3<u32>, @bui
     if(_S34)
     {
         var final_count_0 : u32 = atomicLoad(&(wg_count_0));
-        atm_nbr_meta_0[i_1] = final_count_0;
+        atm_nbr_meta_0[row_0] = final_count_0;
         if(final_count_0 > atm_cap_1)
         {
             var _S61 : u32 = atomicOr(&(status_0[i32(0)]), u32(16));
@@ -713,10 +724,11 @@ fn invalidPairAtmDims_0() -> bool
 {
     var n_4 : u32 = params_0.counts0_0.x;
     var pair_images_0 : u32 = params_0.images_0.y;
+    var atm_images_2 : u32 = params_0.images_0.z;
     var all_images_2 : u32 = params_0.images_0.w;
     var c6_mode_2 : u32 = params_0.flags_0.x;
     var atm_cap_2 : u32 = params_0.flags_0.y;
-    var atm_enabled_0 : u32 = (u32((params_0.atm_0.z) != 0.0f) & (u32((params_0.images_0.z) > u32(0))));
+    var atm_enabled_0 : u32 = (u32((params_0.atm_0.z) != 0.0f) & (u32(atm_images_2 > u32(0))));
     var _S62 : vec2<u32> = vec2<u32>(arrayLength(&atoms_0), 64);
     var atoms_len_2 : u32 = _S62.x;
     var _S63 : vec2<u32> = vec2<u32>(arrayLength(&metadata_0), 16);
@@ -739,17 +751,18 @@ fn invalidPairAtmDims_0() -> bool
         planes_1 = u32(1);
     }
     var _S68 : u32 = max(n_4, u32(1));
+    var rows_1 : u32 = params_0.batch_0.y;
     var _S69 : u32 = max(atm_cap_2, u32(1));
     var bad_mode_0 : u32 = (u32(c6_mode_2 != u32(1)) & (u32(c6_mode_2 != u32(2))));
     var _S70 : u32 = u32(atm_cap_2 == u32(0));
     var _S71 : u32 = vecs_len_1 / u32(3) / _S69;
-    var _S72 : u32 = (((_S70 | (u32(n_4 > _S71)))) | (u32(n_4 > nbr_meta_len_1)));
-    var _S73 : u32 = (nbr_meta_len_1 - min(n_4, nbr_meta_len_1)) / _S69;
-    var bad_atm_0 : u32 = (atm_enabled_0 & (((_S72 | (u32(n_4 > _S73))))));
-    var _S74 : u32 = (((((((((u32(n_4 == u32(0)) | (bad_mode_0))) | (u32(pair_images_0 == u32(0))))) | (u32(pair_images_0 > all_images_2)))) | (u32(n_4 > atoms_len_2)))) | (u32(n_4 > (direct_len_0 / u32(2)))));
+    var _S72 : u32 = (((((_S70 | (u32(rows_1 > _S71)))) | (u32(rows_1 == u32(0))))) | (u32(rows_1 > nbr_meta_len_1)));
+    var _S73 : u32 = (nbr_meta_len_1 - min(rows_1, nbr_meta_len_1)) / _S69;
+    var bad_atm_0 : u32 = (atm_enabled_0 & (((_S72 | (u32(rows_1 > _S73))))));
+    var _S74 : u32 = (((((((((((u32(n_4 == u32(0)) | (bad_mode_0))) | (u32(pair_images_0 == u32(0))))) | (u32(pair_images_0 > all_images_2)))) | (u32(atm_images_2 > all_images_2)))) | (u32(n_4 > atoms_len_2)))) | (u32(n_4 > (direct_len_0 / u32(2)))));
     var _S75 : u32 = factors_len_1 / planes_1;
     var _S76 : u32 = _S75 / _S68;
-    return ((((((_S74 | (u32(n_4 > _S76)))) | (u32(all_images_2 > ((meta_len_2 - min(n_4, meta_len_2)) / u32(2)))))) | (bad_atm_0))) != u32(0);
+    return ((((((((_S74 | (u32(n_4 > _S76)))) | (u32((params_0.batch_0.x) >= n_4)))) | (u32(all_images_2 > (meta_len_2 - min(n_4, meta_len_2)))))) | (bad_atm_0))) != u32(0);
 }
 
 fn zeroOwned_0() -> Owned_0
@@ -1089,7 +1102,7 @@ fn d4_periodic_pair_atm_main(@builtin(workgroup_id) gid_2 : vec3<u32>, @builtin(
     }
     var n_5 : u32 = params_0.counts0_0.x;
     var pair_images_1 : u32 = params_0.images_0.y;
-    var atm_images_2 : u32 = params_0.images_0.z;
+    var atm_images_3 : u32 = params_0.images_0.z;
     var c6_mode_3 : u32 = params_0.flags_0.x;
     var atm_cap_3 : u32 = params_0.flags_0.y;
     var computeSigma_2 : bool = (params_0.flags_0.z) != u32(0);
@@ -1098,20 +1111,29 @@ fn d4_periodic_pair_atm_main(@builtin(workgroup_id) gid_2 : vec3<u32>, @builtin(
     var atm_enabled_1 : bool;
     if((params_0.atm_0.z) != 0.0f)
     {
-        atm_enabled_1 = atm_images_2 > u32(0);
+        atm_enabled_1 = atm_images_3 > u32(0);
     }
     else
     {
         atm_enabled_1 = false;
     }
-    var i_2 : u32 = gid_2.x + gid_2.y * params_0.flags_0.w;
-    if(i_2 >= n_5)
+    var row_1 : u32 = gid_2.x + gid_2.y * params_0.flags_0.w;
+    var i_2 : u32 = params_0.batch_0.x + row_1;
+    var valid_i_2 : bool;
+    if(row_1 >= (params_0.batch_0.y))
+    {
+        valid_i_2 = true;
+    }
+    else
+    {
+        valid_i_2 = i_2 >= n_5;
+    }
+    if(valid_i_2)
     {
         return;
     }
     var lane_4 : u32 = tid_2.x;
     var ai_1 : Atom_std430_0 = atoms_0[i_2];
-    var valid_i_2 : bool;
     if(isFinite4_0(atoms_0[i_2].position_0))
     {
         valid_i_2 = isFinite4_0(ai_1.descriptor_0);
@@ -1282,7 +1304,7 @@ fn d4_periodic_pair_atm_main(@builtin(workgroup_id) gid_2 : vec3<u32>, @builtin(
         }
         if(atm_enabled_1)
         {
-            var _S117 : u32 = min(atm_nbr_meta_0[i_2], atm_cap_3);
+            var _S117 : u32 = min(atm_nbr_meta_0[row_1], atm_cap_3);
             if(c6_mode_3 == u32(1))
             {
                 site_2 = n_5 * n_5;
@@ -1301,7 +1323,7 @@ fn d4_periodic_pair_atm_main(@builtin(workgroup_id) gid_2 : vec3<u32>, @builtin(
             var atm_alp_0 : f32 = params_0.atm_0.w;
             var _S123 : f32 = 2.0f * atm_alp_0;
             var _S124 : f32 = atm_alp_0 * 0.3333333432674408f;
-            var _S125 : u32 = i_2 * atm_cap_3;
+            var _S125 : u32 = row_1 * atm_cap_3;
             var m1_0 : u32 = lane_4;
             for(;;)
             {
@@ -1327,7 +1349,7 @@ fn d4_periodic_pair_atm_main(@builtin(workgroup_id) gid_2 : vec3<u32>, @builtin(
                 var dq_or_deriv_ij_0 : f32 = atm_nbr_vecs_0[vbase1_0 + u32(2)].z;
                 var s3_r4r2_j_0 : f32 = 1.73205077648162842f * atm_nbr_vecs_0[vbase1_0 + u32(2)].w;
                 var _S133 : f32 = _S103 * s3_r4r2_j_0;
-                var j_3 : u32 = atm_nbr_meta_0[n_5 + idx1_0];
+                var j_3 : u32 = atm_nbr_meta_0[params_0.batch_0.y + idx1_0];
                 var dq_ij_0 : f32;
                 if(_S118)
                 {
@@ -1381,8 +1403,8 @@ fn d4_periodic_pair_atm_main(@builtin(workgroup_id) gid_2 : vec3<u32>, @builtin(
                         m2_0 = m2_0 + u32(1);
                         continue;
                     }
-                    var k_0 : u32 = atm_nbr_meta_0[n_5 + idx2_0];
-                    var cjk_0 : vec4<f32> = factors_0[site_2 + j_3 * n_5 + atm_nbr_meta_0[n_5 + idx2_0]];
+                    var k_0 : u32 = atm_nbr_meta_0[params_0.batch_0.y + idx2_0];
+                    var cjk_0 : vec4<f32> = factors_0[site_2 + j_3 * n_5 + atm_nbr_meta_0[params_0.batch_0.y + idx2_0]];
                     if(!isFinite4_0(cjk_0))
                     {
                         valid_i_2 = true;
@@ -1667,7 +1689,7 @@ fn invalidCnChainDims_0() -> bool
     var _S162 : vec2<u32> = vec2<u32>(arrayLength(&direct_0), 128);
     var direct_len_1 : u32 = _S162.x;
     var _S163 : vec2<u32> = vec2<u32>(arrayLength(&result_0), 128);
-    return ((((((((((((((((u32(n_6 == u32(0)) | (u32(cn_images_2 == u32(0))))) | (u32(cn_images_2 > all_images_3)))) | (u32(n_6 > atoms_len_3)))) | (u32(n_6 > pos_len_1)))) | (u32(n_6 > meta_len_3)))) | (u32(n_6 > (direct_len_1 / u32(2)))))) | (u32((n_6 + u32(1)) > (_S163.x / u32(2)))))) | (u32(all_images_3 > ((meta_len_3 - min(n_6, meta_len_3)) / u32(2)))))) != u32(0);
+    return ((((((((((((((((u32(n_6 == u32(0)) | (u32(cn_images_2 == u32(0))))) | (u32(cn_images_2 > all_images_3)))) | (u32(n_6 > atoms_len_3)))) | (u32(n_6 > pos_len_1)))) | (u32(n_6 > meta_len_3)))) | (u32(n_6 > (direct_len_1 / u32(2)))))) | (u32((n_6 + u32(1)) > (_S163.x / u32(2)))))) | (u32(all_images_3 > (meta_len_3 - min(n_6, meta_len_3)))))) != u32(0);
 }
 
 fn zeroResponse_0() -> Response_0

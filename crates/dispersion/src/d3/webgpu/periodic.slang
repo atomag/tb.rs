@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "common.slang"
+#include "../../d4/shaders/precision.slang"
 
 // The header holds the cell, reciprocal rows, admission status and row (size, start).
 // `link` (binding 5) holds N*N basis-pair records [sqrt(C6), dsC6_i, dsC6_j, R0] where
 // dsC6_i = (dC6/dCN_i)/sqrt(C6) and R0 = 4/3 R_vdW, written by periodic_c6_pairs.
-// Workspace (`partial`) layout in vec4 units:
-//   [0, 40N)      8 five-vec4 tile slots per atom (4 two-body stripes, 4 ATM stripes)
-//   [40N, 45N)    five-vec4 atom totals
-//   [45N, 109N)   per-thread ATM edge offsets within each row (vec4<u32> per lane, one per stripe)
-//   [109N, ...)   2 vec4 (32 bytes) per ATM edge: [v_ij.xyz, 1/r_ij], [R0_ij, sC6_ij, dsC6_ij, bitcast(j)]
+// Each owner has five vec4 per active pair stripe. ATM adds 64 vec4 of lane offsets.
+// After fill, ATM reuses the offsets for its four reductions. Gather then
+// replaces the first pair stripe with the owner total. Edges follow the rows.
 // Every ATM edge list holds all images within the ATM cutoff, so each owner gathers its own
 // energy, CN derivative, gradient and sigma in registers: no per-edge scatter/gather.
 [[vk::binding(8, 0)]] RWStructuredBuffer<float4> images;
 static const uint stripes = 4u;
-static const uint header_vec4 = 109u;
+static const uint batch_rows = 64u;
 
 uint partial_length()
 {
@@ -24,17 +23,17 @@ uint partial_length()
 
 uint atom_partial(uint i)
 {
-    return 5u * (8u * cfg.dims.x + i);
+    return cfg.dims.z * i;
 }
 
 uint lane_offsets(uint i)
 {
-    return 45u * cfg.dims.x + 64u * i;
+    return atom_partial(i) + cfg.dims.z - 64u;
 }
 
 uint edge_slot(uint edge)
 {
-    return header_vec4 * cfg.dims.x + 2u * edge;
+    return atom_partial(cfg.dims.x) + 2u * edge;
 }
 
 uint row_start(uint i)
@@ -58,32 +57,84 @@ void store_pair(uint i, uint j, float4 v)
     link[b + 3u] = u.w;
 }
 
-float3 lattice_mul(int3 t)
+// Count and fill use the same rounding boundaries for the cutoff predicate.
+float4 image_sample(float3 d, int3 t)
 {
-    return images[0].xyz * float(t.x) + images[1].xyz * float(t.y) + images[2].xyz * float(t.z);
+    let zero = cfg.flags.z;
+    var v = d4_round4(images[0] * float(t.x), zero);
+    if (cfg.dims.w != 1u)
+        v = d4_round4(v + d4_round4(images[1] * float(t.y), zero), zero);
+    if (cfg.dims.w == 7u)
+        v = d4_round4(v + d4_round4(images[2] * float(t.z), zero), zero);
+    v = d4_round4(v + float4(d, 0.0), zero);
+    let sq = d4_round4(v * v, zero);
+    let xy = asfloat(asuint(sq.x + sq.y) ^ zero);
+    return float4(v.xyz, asfloat(asuint(xy + sq.z) ^ zero));
+}
+
+bool atm_edge(float rr)
+{
+    return cfg.scales.z != 0.0 && rr >= 1e-4 && rr <= cfg.cutoffs.z;
 }
 
 struct Bounds
 {
     int3 lo;
     int3 hi;
+    float scale;
 };
+
+// Allow for the dot, cross, normalization and endpoint rounding in f32.
+static const float bound_error = 16.0 * 1.1920929e-7;
+
+int2 image_interval(float center, float radius)
+{
+    let outward = radius + bound_error * (abs(center) + radius + 1.0);
+    return int2(int(ceil(center - outward)), int(floor(center + outward)));
+}
+
+// Intersect the last periodic line with the cutoff sphere. Round outward
+// for f32 dot, cross and translation error. The final test uses the actual rr.
+int2 line_bounds(float3 v, float r, float scale)
+{
+    let axis = images[6];
+    let perp = cross(v, axis.xyz);
+    let padded = r + bound_error * (r + scale);
+    let remaining = padded * padded - dot(perp, perp);
+    if (remaining < 0.0) return int2(1, 0);
+    let center = -dot(v, axis.xyz) * axis.w;
+    return image_interval(center, sqrt(remaining) * axis.w);
+}
 
 Bounds image_bounds(float3 v, float r)
 {
     Bounds limits = (Bounds)0;
-    for (var a = 0u; a < 3u; a++)
+    limits.scale = length(v);
+    if (cfg.dims.w == 1u)
     {
-        if ((cfg.dims.w & (1u << a)) != 0u)
-        {
-            let axis = images[4u + a];
-            let center = -dot(axis.xyz, v);
-            let radius = r * axis.w + 0.0001;
-            limits.lo[a] = int(ceil(center - radius));
-            limits.hi[a] = int(floor(center + radius));
-        }
+        let x = line_bounds(v, r, limits.scale);
+        limits.lo.x = x.x;
+        limits.hi.x = x.y;
+        return limits;
+    }
+    let dims = select(cfg.dims.w == 3u, 1u, 3u);
+    let padded = r + images[3].z * (r + limits.scale);
+    for (var a = 0u; a < dims; a++)
+    {
+        let axis = images[4u + a];
+        let center = -dot(axis.xyz, v);
+        let interval = image_interval(center, padded * axis.w);
+        limits.lo[a] = interval.x;
+        limits.hi[a] = interval.y;
     }
     return limits;
+}
+
+int2 y_bounds(Bounds bounds, float3 v, int x, float r)
+{
+    if (cfg.dims.w != 3u) return int2(bounds.lo.y, bounds.hi.y);
+    let shift = images[0].xyz * float(x);
+    return line_bounds(v + shift, r, bounds.scale + abs(float(x)) * images[3].y);
 }
 
 bool admitted()
@@ -125,18 +176,36 @@ void periodic_cell()
     let b = images[1].xyz;
     let c = images[2].xyz;
     images[3] = float4(0.0, 0.0, 0.0, 1.0);
-    if (!valid_position(a) || !valid_position(b) || !valid_position(c))
+    // Peak required edge count (lo, hi), overflow flag, next owner.
+    images[7] = float4(0.0);
+    if (!valid_position(a) || (cfg.dims.w != 1u && !valid_position(b)) ||
+        (cfg.dims.w == 7u && !valid_position(c)))
     {
         return;
     }
-    let det = dot(a, cross(b, c));
-    if (abs(det) < 1e-3)
+    // Resident producers may supply zero open columns. Form the dual of
+    // the active subspace without dividing by a fictitious volume.
+    float3 u, v = float3(0.0), w = float3(0.0);
+    if (cfg.dims.w == 1u)
     {
-        return;
+        if (length(a) < 1e-3) return;
+        u = a / dot(a,a);
     }
-    let u = cross(b, c) / det;
-    let v = cross(c, a) / det;
-    let w = cross(a, b) / det;
+    else if (cfg.dims.w == 3u)
+    {
+        let normal = cross(a,b);
+        if (length(normal) < 1e-3) return;
+        u = cross(b,normal) / dot(normal,normal);
+        v = cross(normal,a) / dot(normal,normal);
+    }
+    else
+    {
+        let det = dot(a, cross(b,c));
+        if (abs(det) < 1e-3) return;
+        u = cross(b,c) / det;
+        v = cross(c,a) / det;
+        w = cross(a,b) / det;
+    }
     let radius =
         sqrt(max(cfg.cutoffs.x, max(cfg.cutoffs.y, select(cfg.scales.z != 0.0, cfg.cutoffs.z, 0.0))));
     let lengths = float3(length(u), length(v), length(w));
@@ -149,8 +218,60 @@ void periodic_cell()
     }
     images[4] = float4(u, lengths.x);
     images[5] = float4(v, lengths.y);
-    images[6] = float4(w, lengths.z);
-    images[3] = float4(radius, 0.0, 0.0, 0.0);
+    if (cfg.dims.w != 7u)
+    {
+        let axis = select(cfg.dims.w == 1u, a, b);
+        let inv = 1.0 / length(axis);
+        images[6] = float4(axis * inv, inv);
+    }
+    else
+    {
+        images[6] = float4(w, lengths.z);
+    }
+    // Sum |a_i| |dual_i| bounds the scale of cancelling image shifts.
+    // Count and fill share the same search radius whenever ATM is enabled.
+    let la = length(a);
+    var scale = la * lengths.x;
+    if (cfg.dims.w != 1u) scale += length(b) * lengths.y;
+    if (cfg.dims.w == 7u) scale += length(c) * lengths.z;
+    let reach = select(cfg.scales.z != 0.0, radius, sqrt(cfg.cutoffs.y));
+    images[3] = float4(reach, la, bound_error * (1.0 + scale), 0.0);
+}
+
+// Split the radius once per basis pair. The leading 12 significant bits
+// square exactly in f32. Keep the rest of rc² separate until subtracting rr.
+float3 cn_radius(float2 a, float2 b)
+{
+    let zero = cfg.flags.z;
+    let rc = asfloat(asuint(a.x + b.x) ^ zero);
+    let rem = asfloat(asuint(max(a.x, b.x) - rc) ^ zero);
+    let residual = asfloat(asuint(rem + min(a.x, b.x)) ^ zero) + (a.y + b.y);
+    let hi = asfloat(asuint(rc) & 0xfffff000u);
+    let lo = asfloat(asuint(rc - hi) ^ zero) + residual;
+    return float3(rc, hi * hi, lo * (2.0 * hi + lo));
+}
+
+// (rc/r - 1) = (rc² - rr)/(rr + rc*r). Rounding sqrt(rr) now perturbs
+// only the denominator. Return the count, its low part and d(count)/dt.
+float3 cn_factor(float3 rc, float rr, float r)
+{
+    let zero = cfg.flags.z;
+    let delta = asfloat(asuint(rc.y - rr) ^ zero) + rc.z;
+    let t = 16.0 * delta / (rr + rc.x * r);
+    if (abs(t) <= 0.25)
+    {
+        // The first omitted sigmoid term is at most 8.2e-11 here.
+        // Preserve the offset from 1/2 across equivalent neighbors.
+        let x = t * t;
+        let offset = t * (0.25 + x * (-1.0 / 48.0 + x * (1.0 / 480.0 - x * (17.0 / 80640.0))));
+        let hi = asfloat(asuint(0.5 + offset) ^ zero);
+        let lo = asfloat(asuint(0.5 - hi) ^ zero) + offset;
+        return float3(hi, lo, 0.25 - offset * offset);
+    }
+    let e = exp(-abs(t));
+    let q = 1.0 / (1.0 + e);
+    let count = select(t >= 0.0, 0.5 + 0.5 * (1.0 - e) * q, e * q);
+    return float3(count, 0.0, e * q * q);
 }
 
 // CN, reference weights and ATM edge counts of row i. Lane l visits j = l + 64 m; that j
@@ -164,10 +285,10 @@ void periodic_count(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
     let i = gid.x;
     let n = cfg.dims.x;
     let pi = pos[i].xyz;
-    let rci = atoms[i].radial.x;
+    let rci = atoms[i].radial.xz;
     let atm = cfg.scales.z != 0.0;
-    let reach = sqrt(max(cfg.cutoffs.x, select(atm, cfg.cutoffs.z, 0.0)));
-    var cn = 0.0;
+    let reach = select(atm, images[3].x, sqrt(cfg.cutoffs.x));
+    D4Sum4 cn = (D4Sum4)0;
     var bad = images[3].w;
     uint cnt[4] = {};
     var m = 0u;
@@ -184,18 +305,18 @@ void periodic_count(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
             continue;
         }
         let d = pos[j].xyz - pi;
-        let rc = rci + atoms[j].radial.x;
+        let rc = cn_radius(rci, atoms[j].radial.xz);
         let bounds = image_bounds(d, reach);
         var c = 0u;
         for (var x = bounds.lo.x; x <= bounds.hi.x; x++)
         {
-            for (var y = bounds.lo.y; y <= bounds.hi.y; y++)
+            let ys = y_bounds(bounds, d, x, reach);
+            for (var y = ys.x; y <= ys.y; y++)
             {
                 for (var z = bounds.lo.z; z <= bounds.hi.z; z++)
                 {
                     let t = int3(x, y, z);
-                    let v = d + lattice_mul(t);
-                    let rr = dot(v, v);
+                    let rr = image_sample(d, t).w;
                     if (rr < 1e-4)
                     {
                         if (i != j || any(t != int3(0)))
@@ -206,63 +327,85 @@ void periodic_count(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
                     }
                     if (rr <= cfg.cutoffs.x)
                     {
-                        cn += sigmoid(16.0 * (rc * inverse_sqrt(rr) - 1.0)).x;
+                        let value = cn_factor(rc, rr, sqrt(rr));
+                        cn = d4_accumulate4(cn, float4(value.x, 0.0, 0.0, 0.0), cfg.flags.z);
+                        cn.lo.x = asfloat(asuint(cn.lo.x + value.y) ^ cfg.flags.z);
                     }
-                    if (atm && rr <= cfg.cutoffs.z)
+                    if (atm_edge(rr))
                     {
                         c++;
                     }
                 }
             }
         }
-        cnt[stripe] += c;
+        // The host admits N times this per-pair limit in a u32 row.
+        // Reject excess hits before the scan if large shifts lose precision.
+        let max_hits = select(cfg.dims.w == 7u, 63u * 63u * 63u,
+                              select(cfg.dims.w == 3u, 63u * 63u, 63u));
+        if (c > max_hits) bad = 1.0;
+        else cnt[stripe] += c;
     }
-    let mine = uint4(cnt[0], cnt[1], cnt[2], cnt[3]);
-    counts[lane] = mine;
-    red0[lane] = float4(cn, bad, 0.0, 0.0);
-    GroupMemoryBarrierWithGroupSync();
-    // Inclusive Hillis-Steele scan of per-stripe counts across lanes.
-    for (var step = 1u; step < 64u; step *= 2u)
+    red0[lane] = float4(cn.hi.x, bad, cn.lo.x, 0.0);
+    if (atm)
     {
-        var add = uint4(0u);
-        if (lane >= step)
+        let mine = uint4(cnt[0], cnt[1], cnt[2], cnt[3]);
+        counts[lane] = mine;
+        GroupMemoryBarrierWithGroupSync();
+        for (var step = 1u; step < 64u; step *= 2u)
         {
-            add = counts[lane - step];
+            var add = uint4(0u);
+            if (lane >= step)
+            {
+                add = counts[lane - step];
+            }
+            GroupMemoryBarrierWithGroupSync();
+            counts[lane] += add;
+            GroupMemoryBarrierWithGroupSync();
         }
-        GroupMemoryBarrierWithGroupSync();
-        counts[lane] += add;
-        GroupMemoryBarrierWithGroupSync();
+        let total = counts[63];
+        let stripe_base = uint4(0u, total.x, total.x + total.y, total.x + total.y + total.z);
+        partial[lane_offsets(i) + lane] = asfloat(stripe_base + counts[lane] - mine);
+        if (lane == 0u)
+        {
+            images[8u + i] = asfloat(uint4(stripe_base.w + total.w, 0u, 0u, 0u));
+        }
     }
+    GroupMemoryBarrierWithGroupSync();
     for (var step = 32u; step > 0u; step /= 2u)
     {
         if (lane < step)
         {
-            red0[lane] += red0[lane + step];
+            let left = red0[lane];
+            let right = red0[lane + step];
+            let seed = D4Sum4(float4(left.x, 0.0, 0.0, 0.0), float4(left.z + right.z, 0.0, 0.0, 0.0));
+            let sum = d4_accumulate4(seed, float4(right.x, 0.0, 0.0, 0.0), cfg.flags.z);
+            red0[lane] = float4(sum.hi.x, left.y + right.y, sum.lo.x, 0.0);
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    let total = counts[63];
-    let stripe_base = uint4(0u, total.x, total.x + total.y, total.x + total.y + total.z);
-    partial[lane_offsets(i) + lane] = asfloat(stripe_base + counts[lane] - mine);
     if (lane == 0u)
     {
-        images[8u + i] = asfloat(uint4(stripe_base.w + total.w, 0u, 0u, 0u));
         for (var r = 0u; r < 16u; r++)
         {
             weights[16u * i + r] = 0.0;
         }
-        let cn_i = red0[0].x;
-        weights[16u * i + 14u] = cn_i;
+        let cn_i = red0[0].xz;
+        weights[16u * i + 14u] = cn_i.x + cn_i.y;
         weights[16u * i + 15u] = red0[0].y;
         if (red0[0].y == 0.0)
         {
             float logs[7] = {};
             var largest = -1e30;
+            var pivot = 0u;
             for (var r = 0u; r < atoms[i].info.y; r++)
             {
-                let d = cn_i - ref_cn(i, r);
+                let d = asfloat(asuint(cn_i.x - ref_cn(i, r)) ^ cfg.flags.z) + cn_i.y;
                 logs[r] = -4.0 * d * d;
-                largest = max(largest, logs[r]);
+                if (logs[r] > largest)
+                {
+                    largest = logs[r];
+                    pivot = r;
+                }
             }
             if (largest < -700.0)
             {
@@ -270,21 +413,30 @@ void periodic_count(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
             }
             else
             {
+                // Center on the largest weight. Normalization implies sum(dw) = 0.
+                let origin = ref_cn(i, pivot);
                 var norm = 0.0;
                 var mean = 0.0;
                 for (var r = 0u; r < atoms[i].info.y; r++)
                 {
                     logs[r] = exp(logs[r] - largest);
                     norm += logs[r];
-                    mean += logs[r] * ref_cn(i, r);
+                    mean += logs[r] * (ref_cn(i, r) - origin);
                 }
                 mean /= norm;
+                var others = 0.0;
                 for (var r = 0u; r < atoms[i].info.y; r++)
                 {
                     let w = logs[r] / norm;
                     weights[16u * i + r] = w;
-                    weights[16u * i + 7u + r] = 8.0 * w * (ref_cn(i, r) - mean);
+                    if (r != pivot)
+                    {
+                        let dw = 8.0 * w * ((ref_cn(i, r) - origin) - mean);
+                        weights[16u * i + 7u + r] = dw;
+                        others += dw;
+                    }
                 }
+                weights[16u * i + 7u + pivot] = -others;
             }
         }
     }
@@ -302,16 +454,20 @@ uint2 add64(uint2 a, uint2 b)
 [numthreads(64, 1, 1)]
 void periodic_scan(uint lane : SV_GroupIndex)
 {
-    let n = cfg.dims.x;
-    let chunk = (n + 63u) / 64u;
-    let first = min(lane * chunk, n);
-    let last = min(first + chunk, n);
-    var sum = uint2(0u);
-    for (var i = first; i < last; i++)
+    // Only lane zero accesses the cursor. Publish it in shared memory.
+    if (lane == 0u)
     {
-        sum = add64(sum, uint2(asuint(images[8u + i].x), 0u));
+        scan64[0] = asuint(images[7].zw);
     }
-    scan64[lane] = sum;
+    GroupMemoryBarrierWithGroupSync();
+    let i = scan64[0].y + lane;
+    var count = 0u;
+    if (i < cfg.dims.x)
+    {
+        count = asuint(images[8u + i].x);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    scan64[lane] = uint2(count, 0u);
     GroupMemoryBarrierWithGroupSync();
     for (var step = 1u; step < 64u; step *= 2u)
     {
@@ -324,17 +480,17 @@ void periodic_scan(uint lane : SV_GroupIndex)
         scan64[lane] = add64(scan64[lane], add);
         GroupMemoryBarrierWithGroupSync();
     }
-    let total = scan64[63];
-    var run = select(lane > 0u, scan64[max(lane, 1u) - 1u], uint2(0u));
-    for (var i = first; i < last; i++)
+    if (i < cfg.dims.x)
     {
-        images[8u + i].y = asfloat(run.x);
-        run = add64(run, uint2(asuint(images[8u + i].x), 0u));
+        images[8u + i].y = asfloat(scan64[lane].x - count);
     }
     if (lane == 0u)
     {
-        let room = (partial_length() - header_vec4 * n) / 2u;
-        images[7] = asfloat(uint4(total.x, total.y, uint(total.y != 0u || total.x > room), 0u));
+        let total = scan64[63];
+        let prev = asuint(images[7].xy);
+        let peak = select(total.y > prev.y || (total.y == prev.y && total.x > prev.x), total, prev);
+        let room = (partial_length() - atom_partial(cfg.dims.x)) / 2u;
+        images[7] = asfloat(uint4(peak, uint(peak.y != 0u || peak.x > room), i + batch_rows));
     }
 }
 
@@ -358,18 +514,23 @@ void periodic_c6_pairs(uint3 gid : SV_DispatchThreadID)
     if (weights[16u * i + 15u] == 0.0 && weights[16u * j + 15u] == 0.0)
     {
         let start = ns * ns + 49u * block;
+        // Sum(dw) = 0 permits subtracting a constant from each derivative
+        // contraction. This removes the common C6 term before cancellation.
+        var first_row = 0.0;
         for (var a = 0u; a < atoms[i].info.y; a++)
         {
-            var row = 0.0;
+            let first = tables[start + 7u * a];
+            var row = first * weights[16u * j];
             var drow = 0.0;
-            for (var b = 0u; b < atoms[j].info.y; b++)
+            for (var b = 1u; b < atoms[j].info.y; b++)
             {
                 let value = tables[start + 7u * a + b];
                 row += value * weights[16u * j + b];
-                drow += value * weights[16u * j + 7u + b];
+                drow += (value - first) * weights[16u * j + 7u + b];
             }
             c6 += weights[16u * i + a] * row;
-            di += weights[16u * i + 7u + a] * row;
+            if (a == 0u) first_row = row;
+            else di += weights[16u * i + 7u + a] * (row - first_row);
             dj += weights[16u * i + a] * drow;
         }
     }
@@ -388,10 +549,12 @@ void periodic_c6_pairs(uint3 gid : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void periodic_fill(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 {
-    let i = gid.x;
+    let atm = cfg.scales.z != 0.0;
+    let i = gid.x + asuint(images[7].w) - select(atm, batch_rows, 0u);
     let n = cfg.dims.x;
     let stripe = gid.y;
     var bj = 0.0;
+    var mismatch = 0.0;
     var grad = float3(0.0);
     var dc = 0.0;
     var sx = float3(0.0);
@@ -399,12 +562,24 @@ void periodic_fill(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
     var sz = float3(0.0);
     if (admitted() && weights[16u * i + 15u] == 0.0)
     {
-        let offsets = asuint(partial[lane_offsets(i) + lane]);
-        var edge = row_start(i) + offsets[stripe];
+        var edge = 0u;
+        var stop = 0u;
+        if (atm)
+        {
+            // Each lane owns [edge, stop). The next stripe starts after lane 63.
+            let base = lane_offsets(i);
+            let start = row_start(i);
+            edge = start + asuint(partial[base + lane])[stripe];
+            if (lane < 63u)
+                stop = start + asuint(partial[base + lane + 1u])[stripe];
+            else if (stripe + 1u < stripes)
+                stop = start + asuint(partial[base])[stripe + 1u];
+            else
+                stop = start + asuint(images[8u + i].x);
+        }
         let pi = pos[i].xyz;
         let si = atoms[i].info.x;
         let r4i = 3.0 * atoms[i].radial.y;
-        let atm = cfg.scales.z != 0.0;
         for (var j = stripe * 64u + lane; j < n; j += stripes * 64u)
         {
             let rec = pair_rec(i, j);
@@ -417,23 +592,31 @@ void periodic_fill(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
             let ratio = r4i * atoms[j].radial.y;
             for (var x = bounds.lo.x; x <= bounds.hi.x; x++)
             {
-                for (var y = bounds.lo.y; y <= bounds.hi.y; y++)
+                let ys = y_bounds(bounds, d, x, images[3].x);
+                for (var y = ys.x; y <= ys.y; y++)
                 {
                     for (var z = bounds.lo.z; z <= bounds.hi.z; z++)
                     {
-                        let t = int3(x, y, z);
-                        let v = d + lattice_mul(t);
-                        let rr = dot(v, v);
+                        let geom = image_sample(d, int3(x, y, z));
+                        let v = geom.xyz;
+                        let rr = geom.w;
                         if (rr < 1e-4)
                         {
                             continue;
                         }
-                        if (atm && rr <= cfg.cutoffs.z)
+                        if (atm_edge(rr))
                         {
-                            let slot = edge_slot(edge);
-                            partial[slot] = float4(v, inverse_sqrt(rr));
-                            partial[slot + 1u] = record;
-                            edge++;
+                            if (edge < stop)
+                            {
+                                let slot = edge_slot(edge);
+                                partial[slot] = float4(v, inverse_sqrt(rr));
+                                partial[slot + 1u] = record;
+                                edge++;
+                            }
+                            else
+                            {
+                                mismatch = 1.0;
+                            }
                         }
                         if (c6 > 0.0 && rr <= cfg.cutoffs.y)
                         {
@@ -450,8 +633,9 @@ void periodic_fill(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
                 }
             }
         }
+        if (edge != stop) mismatch = 1.0;
     }
-    red0[lane] = float4(bj, bj, 0.0, 0.0);
+    red0[lane] = float4(bj, bj, 0.0, mismatch);
     red1[lane] = float4(grad, dc);
     red2[lane] = float4(sx, 0.0);
     red3[lane] = float4(sy, 0.0);
@@ -459,7 +643,7 @@ void periodic_fill(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
     reduce_five(lane);
     if (lane == 0u)
     {
-        save_partial(5u * (8u * i + stripe));
+        save_partial(atom_partial(i) + 5u * stripe);
     }
 }
 
@@ -469,9 +653,14 @@ void periodic_fill(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 [numthreads(64, 1, 1)]
 void periodic_atm(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 {
-    let i = gid.x;
+    let i = gid.x + asuint(images[7].w) - batch_rows;
     let stripe = gid.y;
-    let live = admitted() && weights[16u * i + 15u] == 0.0 && cfg.scales.z != 0.0;
+    // A failed fill must never expose stale edges from the preceding batch.
+    var live = admitted() && weights[16u * i + 15u] == 0.0;
+    for (var s = 0u; s < min((cfg.dims.x + 63u) / 64u, stripes); s++)
+    {
+        if (partial[atom_partial(i) + 5u * s].w != 0.0) live = false;
+    }
     let size = select(live, asuint(images[8u + i].x), 0u);
     let start = row_start(i);
     let s9 = cfg.scales.z;
@@ -552,11 +741,11 @@ void periodic_atm(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
     reduce_five(lane);
     if (lane == 0u)
     {
-        save_partial(5u * (8u * i + stripes + stripe));
+        save_partial(lane_offsets(i) + 5u * stripe);
     }
 }
 
-// Sum the 4 two-body and 4 ATM workgroup slots of each atom (one thread per atom).
+// Each invocation owns one row and can reuse it after the last stripe read.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void periodic_gather(uint3 gid : SV_DispatchThreadID)
@@ -566,19 +755,20 @@ void periodic_gather(uint3 gid : SV_DispatchThreadID)
     {
         return;
     }
-    float4 acc[5] = {};
-    for (var s = 0u; s < 8u; s++)
+    D4Sum4 acc[5] = {};
+    let a = atom_partial(i);
+    let slots = min((cfg.dims.x + 63u) / 64u, stripes) + select(cfg.scales.z != 0.0, stripes, 0u);
+    for (var s = 0u; s < slots; s++)
     {
-        let b = 5u * (8u * i + s);
+        let b = a + 5u * s;
         for (var r = 0u; r < 5u; r++)
         {
-            acc[r] += partial[b + r];
+            acc[r] = d4_accumulate4(acc[r],partial[b+r],cfg.flags.z);
         }
     }
-    let a = atom_partial(i);
     for (var r = 0u; r < 5u; r++)
     {
-        partial[a + r] = acc[r];
+        partial[a + r] = acc[r].hi + acc[r].lo;
     }
 }
 
@@ -609,21 +799,23 @@ void periodic_cn_gradient(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
             }
             let d = pos[j].xyz - pos[i].xyz;
             let bounds = image_bounds(d, sqrt(cfg.cutoffs.x));
-            let rc = atoms[i].radial.x + atoms[j].radial.x;
+            let rc = cn_radius(atoms[i].radial.xz, atoms[j].radial.xz);
             for (var x = bounds.lo.x; x <= bounds.hi.x; x++)
             {
-                for (var y = bounds.lo.y; y <= bounds.hi.y; y++)
+                let ys = y_bounds(bounds, d, x, sqrt(cfg.cutoffs.x));
+                for (var y = ys.x; y <= ys.y; y++)
                 {
                     for (var z = bounds.lo.z; z <= bounds.hi.z; z++)
                     {
-                        let v = d + lattice_mul(int3(x, y, z));
-                        let rr = dot(v, v);
+                        let geom = image_sample(d, int3(x, y, z));
+                        let v = geom.xyz;
+                        let rr = geom.w;
                         if (rr < 1e-4 || rr > cfg.cutoffs.x)
                         {
                             continue;
                         }
-                        let ir = inverse_sqrt(rr);
-                        let radial = -16.0 * rc * ir * ir * ir * sigmoid(16.0 * (rc * ir - 1.0)).y;
+                        let r = sqrt(rr);
+                        let radial = -16.0 * rc.x * cn_factor(rc, rr, r).z / (rr * r);
                         let dv = radial * deriv * v;
                         g -= dv;
                         sx += 0.5 * dv.x * v;
@@ -654,32 +846,40 @@ void periodic_cn_gradient(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 [numthreads(64, 1, 1)]
 void periodic_result(uint lane : SV_GroupIndex)
 {
-    var e = float4(0.0);
-    var sx = float4(0.0);
-    var sy = float4(0.0);
-    var sz = float4(0.0);
-    var net = float4(0.0);
+    D4Sum4 totals[5] = {};
     for (var i = lane; i < cfg.dims.x; i += 64u)
     {
-        e += float4(output[5u + 2u * i].xyz, weights[16u * i + 15u]);
         let a = atom_partial(i);
-        sx += partial[a + 2u];
-        sy += partial[a + 3u];
-        sz += partial[a + 4u];
-        net += float4(output[6u + 2u * i].xyz, 0.0);
+        let zero = cfg.flags.z;
+        let bad = weights[16u * i + 15u] + partial[a].w;
+        totals[0] = d4_accumulate4(totals[0],float4(output[5u+2u*i].xyz,bad),zero);
+        totals[1] = d4_accumulate4(totals[1],partial[a+2u],zero);
+        totals[2] = d4_accumulate4(totals[2],partial[a+3u],zero);
+        totals[3] = d4_accumulate4(totals[3],partial[a+4u],zero);
+        totals[4] = d4_accumulate4(totals[4],float4(output[6u+2u*i].xyz,0.0),zero);
     }
-    red0[lane] = e;
-    red1[lane] = sx;
-    red2[lane] = sy;
-    red3[lane] = sz;
-    red4[lane] = net;
+    red0[lane] = totals[0].hi + totals[0].lo;
+    red1[lane] = totals[1].hi + totals[1].lo;
+    red2[lane] = totals[2].hi + totals[2].lo;
+    red3[lane] = totals[3].hi + totals[3].lo;
+    red4[lane] = totals[4].hi + totals[4].lo;
     reduce_five(lane);
     if (lane == 0u)
     {
-        output[0] = red0[0] + float4(0.0, 0.0, 0.0, float(asuint(images[7].z)));
+        output[0] = red0[0];
         output[1] = red1[0];
         output[2] = red2[0];
         output[3] = red3[0];
         output[4] = red4[0];
+        if (!admitted())
+        {
+            // Negative status distinguishes capacity errors. Preserve the
+            // exact peak in the unused sigma components for one final read.
+            let peak = asuint(images[7].xy);
+            output[0].w = -1.0;
+            output[1].w = float(peak.x & 65535u);
+            output[2].w = float(peak.x >> 16u);
+            output[3].w = float(peak.y);
+        }
     }
 }

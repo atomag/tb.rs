@@ -15,7 +15,7 @@ use mctc::table;
 
 pub(super) const MAX_ELEMENT: usize = 103;
 pub(super) const MAX_REFERENCE: usize = 7;
-const DECIMAL_SCALE: f64 = 10_000.0;
+pub(super) const DECIMAL_SCALE: f64 = 10_000.0;
 pub(super) const ANGSTROM_TO_BOHR: f64 = 1.889_726_124_625_770_2;
 
 #[rustfmt::skip]
@@ -85,12 +85,23 @@ pub(super) fn reference_c6(
     reference_i: usize,
     reference_j: usize,
 ) -> f64 {
+    reference_c6_scaled(atomic_number_i, atomic_number_j, reference_i, reference_j) as f64
+        / DECIMAL_SCALE
+}
+
+#[inline]
+pub(super) fn reference_c6_scaled(
+    atomic_number_i: usize,
+    atomic_number_j: usize,
+    reference_i: usize,
+    reference_j: usize,
+) -> u32 {
     if atomic_number_i == 0
         || atomic_number_j == 0
         || atomic_number_i > MAX_ELEMENT
         || atomic_number_j > MAX_ELEMENT
     {
-        return 0.0;
+        return 0;
     }
     let (high, low, ref_high, ref_low) = if atomic_number_i > atomic_number_j {
         (atomic_number_i, atomic_number_j, reference_i, reference_j)
@@ -100,21 +111,20 @@ pub(super) fn reference_c6(
     let n_high = reference_count(high);
     let n_low = reference_count(low);
     if ref_high >= n_high || ref_low >= n_low {
-        return 0.0;
+        return 0;
     }
     let pair_start = usize::from(REFERENCE_BLOCKS[high].c6_start)
         + n_high * usize::from(REFERENCE_BLOCKS[low].refs_before);
     let offset = pair_start + ref_high * n_low + ref_low;
-    C6_SCALED[offset] as f64 / DECIMAL_SCALE
+    C6_SCALED[offset]
 }
 
 #[inline]
-pub(super) fn covalent_radius(atomic_number: usize) -> f64 {
-    COVALENT_RADII_2009_SCALED
-        .get(atomic_number)
-        .copied()
-        .unwrap_or(0) as f64
-        / DECIMAL_SCALE
+pub(super) const fn covalent_radius(atomic_number: usize) -> f64 {
+    if atomic_number >= COVALENT_RADII_2009_SCALED.len() {
+        return 0.0;
+    }
+    COVALENT_RADII_2009_SCALED[atomic_number] as f64 / DECIMAL_SCALE
         * (4.0 / 3.0)
         * ANGSTROM_TO_BOHR
 }
@@ -127,15 +137,20 @@ pub(super) fn r4r2(atomic_number: usize) -> f64 {
 
 #[inline]
 pub(super) fn vdw_radius(atomic_number_i: usize, atomic_number_j: usize) -> f64 {
+    vdw_radius_scaled(atomic_number_i, atomic_number_j) as f64 / DECIMAL_SCALE * ANGSTROM_TO_BOHR
+}
+
+#[inline]
+pub(super) fn vdw_radius_scaled(atomic_number_i: usize, atomic_number_j: usize) -> u16 {
     if atomic_number_i == 0
         || atomic_number_j == 0
         || atomic_number_i > MAX_ELEMENT
         || atomic_number_j > MAX_ELEMENT
     {
-        return 0.0;
+        return 0;
     }
     let high = atomic_number_i.max(atomic_number_j);
     let low = atomic_number_i.min(atomic_number_j);
     let pair = low + high * (high - 1) / 2 - 1;
-    VDW_RADII_SCALED[pair] as f64 / DECIMAL_SCALE * ANGSTROM_TO_BOHR
+    VDW_RADII_SCALED[pair]
 }
