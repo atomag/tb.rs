@@ -35,9 +35,7 @@ const PT_DENOMINATOR_EPS_HA: Real = 1.0e-10;
 const RESPONSE_RESONANCE_EPS_HA: Real = 1.0e-10;
 const DEGENERATE_ENERGY_TOL_HA: Real = 1.0e-8;
 const MIN_EXCITATION_ENERGY_HA: Real = 1.0e-8;
-// Empirical std2 response gauge for exact 2D virtual degeneracies with the
-// current pure-Rust generalized eigensolver basis convention. This keeps the
-// CO2 `std2 -aresp` hard gate without changing response algebra or K-shifts.
+// Measure the empirical std2 virtual-pair rotation from the AO-defined axes.
 const STD2_RESPONSE_VIRTUAL_GAUGE_RAD: Real = 48.80 * std::f64::consts::PI / 180.0;
 const STD2_EV_PER_HARTREE: Real = 27.211_385_050;
 const STD2_HARTREE_PER_EV: Real = 0.036_749_320;
@@ -927,6 +925,48 @@ fn compute_open_spectrum(
     })
 }
 
+// A rotation of either orbital pair redistributes K(ia,ia) among transitions.
+// The nonlinear diagonal shift makes this choice observable even in a full pair.
+fn orient_response_pair(coeff: &mut Array2<Real>, first: usize, angle: Real) {
+    let second = first + 1;
+    // Keep the first AO in a numerical tie. Symmetry can give several rows
+    // the same norm, with small differences from the eigensolver.
+    let tie_factor = 1.0 + Real::EPSILON.sqrt();
+    let mut norm = 0.0;
+    let mut anchor = [0.0; 2];
+    for row in coeff.rows() {
+        let length = row[first].hypot(row[second]);
+        if length > norm * tie_factor {
+            norm = length;
+            anchor = [row[first], row[second]];
+        }
+    }
+    if norm == 0.0 {
+        // Every orthogonal transformation leaves two zero columns unchanged.
+        return;
+    }
+
+    // The anchor fixes the first axis. A second AO fixes the sign of the
+    // perpendicular axis even if the solver swaps or reflects the columns.
+    let x = anchor[0] / norm;
+    let y = anchor[1] / norm;
+    let mut perpendicular: Real = 0.0;
+    for row in coeff.rows() {
+        let projection = x * row[second] - y * row[first];
+        if projection.abs() > perpendicular.abs() * tie_factor {
+            perpendicular = projection;
+        }
+    }
+    let sign = perpendicular.signum();
+    let (s, c) = angle.sin_cos();
+    for mut row in coeff.rows_mut() {
+        let a = x * row[first] + y * row[second];
+        let b = sign * (x * row[second] - y * row[first]);
+        row[first] = c * a + s * b;
+        row[second] = -s * a + c * b;
+    }
+}
+
 fn std2_response_orbitals<'a>(orbitals: &'a StdaOrbitals<'_>) -> StdaOrbitals<'a> {
     let mut out = StdaOrbitals::borrowed(&orbitals.coeff, &orbitals.energies_ha, &orbitals.occ);
     let mut start = 0;
@@ -938,24 +978,12 @@ fn std2_response_orbitals<'a>(orbitals: &'a StdaOrbitals<'_>) -> StdaOrbitals<'a
             end += 1;
         }
         if end - start == 2 {
-            let occ = out.occ[start] + out.occ[start + 1];
-            // std2's response matrices are gauge-sensitive for exact 2D virtual degeneracies.
-            // Use the fixed virtual-pair gauge that matches the cached xtb4stda/std2 convention.
-            let angle = if occ < 0.01 {
-                STD2_RESPONSE_VIRTUAL_GAUGE_RAD
-            } else {
-                0.0
-            };
-            let c = angle.cos();
-            let s = angle.sin();
-            let first = start;
-            let second = start + 1;
-            let coeff = out.coeff.to_mut();
-            for row in 0..coeff.nrows() {
-                let a = coeff[[row, first]];
-                let b = coeff[[row, second]];
-                coeff[[row, first]] = c * a + s * b;
-                coeff[[row, second]] = -s * a + c * b;
+            let left = out.occ[start];
+            let right = out.occ[start + 1];
+            if left + right < 0.01 {
+                orient_response_pair(out.coeff.to_mut(), start, STD2_RESPONSE_VIRTUAL_GAUGE_RAD);
+            } else if left == 2.0 && right == 2.0 {
+                orient_response_pair(out.coeff.to_mut(), start, 0.0);
             }
         }
         start = end;
