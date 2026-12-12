@@ -4919,6 +4919,7 @@ fn read_le(bytes: &[u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::tempdir;
 
     /// Collect the message types present in a chunk-0 region, in order.
     fn region_types(region: &[u8]) -> Vec<MessageType> {
@@ -5063,7 +5064,7 @@ mod tests {
         // behind is cleared rather than re-emitted (issue #73).
         use crate::writer::FileBuilder;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir().unwrap();
         let path = dir.path().join("stale_flag.h5");
 
         let mut b = FileBuilder::new();
@@ -5120,7 +5121,7 @@ mod tests {
         use crate::type_builders::VlStringElement;
         use crate::writer::FileBuilder;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir().unwrap();
         let path = dir.path().join("vlen_null.h5");
 
         let mut b = FileBuilder::new();
@@ -5159,7 +5160,7 @@ mod tests {
         // (panicking in debug, wrapping in release).
         use crate::writer::FileBuilder;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir().unwrap();
         let path = dir.path().join("edit_root_overflow.h5");
 
         const UB: u64 = 512;

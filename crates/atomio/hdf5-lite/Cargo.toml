@@ -42,9 +42,12 @@ serde_json = "1"
 [lib]
 name = "hdf5_lite"
 doctest = false
-# In-crate unit tests need `tempfile`, which is not vendored.
+# The workspace selects only the read_util integration test by default.
 test = false
 
 [[test]]
 name = "read_util"
 path = "tests/read_util.rs"
+
+[lints]
+workspace = true

@@ -176,6 +176,8 @@ pub(crate) mod signature;
 pub(crate) mod source;
 pub(crate) mod superblock;
 pub(crate) mod symbol_table;
+#[cfg(all(test, feature = "edit"))]
+mod test_dir;
 pub(crate) mod type_builders;
 pub(crate) mod vl_data;
 #[cfg(feature = "zfp")]

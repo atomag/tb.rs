@@ -1282,8 +1282,8 @@ fn read_uint(data: &[u8], pos: usize, size: usize) -> Result<u64, Error> {
 mod tests {
     use super::*;
     use crate::reader::File as PureFile;
+    use crate::test_dir::tempdir;
     use crate::writer::FileBuilder;
-    use tempfile::tempdir;
 
     fn i32_bytes(range: std::ops::Range<i32>) -> Vec<u8> {
         let mut b = Vec::new();
