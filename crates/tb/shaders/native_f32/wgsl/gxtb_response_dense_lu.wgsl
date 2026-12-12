@@ -1,147 +1,798 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
-// Pivoted resident LU and normal/transpose RHS solves for EEQBC response.
-// Row-major PA=LU. Encode copy, pivot/update for k=0..n, then two solve passes.
-// Separate RHS passes prevent concurrent component stores to a shared vec4.
-// Every pivot is selected on device; host encodes the known extent only.
-// Pivot is one 64-lane workgroup; the Schur update is a 2D parallel dispatch.
-// General nonsymmetric matrices are supported so the transpose contract is tested.
-// Explicit KKT mode validates A=[B,1;1^T,0]. For either solve, subtracting
-// c from every atomic RHS and restoring c to the multiplier is exact:
-// A*[0,...,0,c]^T = [c,...,c,0]^T, also for A^T. This removes the large
-// common RHS before cancellation-prone triangular solves; original A/b and
-// their residual thresholds remain unchanged.
-struct Params {counts:vec4<u32>,values:vec4<f32>,}; // n,k,transpose,preserve-primal; absolute pivot floor,residual tolerance,relative pivot floor,KKT gauge mode (0/1)
-struct State {descriptor:vec4<f32>,chain:vec4<f32>,solve:vec4<f32>,adjoints:vec4<f32>,};
-@group(0) @binding(0) var<uniform> params:Params;
-@group(0) @binding(1) var<storage,read> matrix:array<f32>;
-@group(0) @binding(2) var<storage,read_write> factors:array<f32>;
-@group(0) @binding(3) var<storage,read_write> pivots:array<u32>;
-@group(0) @binding(4) var<storage,read_write> states:array<State>;
-@group(0) @binding(5) var<storage,read_write> status:atomic<u32>;
-var<workgroup> maxima:array<f32,64>;
-var<workgroup> indices:array<u32,64>;
-var<workgroup> chosen:u32;
-var<workgroup> scratch:array<f32,64>;
-fn finite(x:f32)->bool {return (bitcast<u32>(x)&0x7f800000u)!=0x7f800000u;}
-fn valid()->bool {
-    let n=params.counts.x;
-    return n>0u&&n<=arrayLength(&states)&&n<=arrayLength(&pivots)&&n<=arrayLength(&matrix)/n&&n<=arrayLength(&factors)/n
-        &&params.values.x>0.0&&params.values.y>0.0&&finite(params.values.x)&&finite(params.values.y)
-        &&(params.values.w==0.0||(params.values.w==1.0&&n>=2u));
+// Generated from Slang source `gxtb_response_dense_lu.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
+
+struct Params_std140_0
+{
+    @align(16) counts_0 : vec4<u32>,
+    @align(16) values_0 : vec4<f32>,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : Params_std140_0;
+struct State_std430_0
+{
+    @align(16) descriptor_0 : vec4<f32>,
+    @align(16) chain_0 : vec4<f32>,
+    @align(16) solve_0 : vec4<f32>,
+    @align(16) adjoints_0 : vec4<f32>,
+};
+
+@binding(4) @group(0) var<storage, read_write> states_0 : array<State_std430_0>;
+
+@binding(3) @group(0) var<storage, read_write> pivots_0 : array<u32>;
+
+@binding(1) @group(0) var<storage, read> matrix_value_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read_write> factors_0 : array<f32>;
+
+@binding(5) @group(0) var<storage, read_write> status_0 : array<atomic<u32>>;
+
+fn states_length_0() -> u32
+{
+    var _S1 : vec2<u32> = vec2<u32>(arrayLength(&states_0), 64);
+    return _S1.x;
 }
-fn solution(i:u32,transpose:bool)->f32 {if transpose {return states[i].solve.w;}return states[i].solve.z;}
-fn write_solution(i:u32,transpose:bool,x:f32) {if transpose {states[i].solve.w=x;} else {states[i].solve.z=x;}}
-@compute @workgroup_size(64,1,1)
-fn gxtb_response_lu_copy_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>) {
-    if !valid() {atomicOr(&status,1u);return;}let n=params.counts.x;let i=gid.x+gid.y*grid.x*64u;if i>=n*n {return;}
-    let value=matrix[i];if !finite(value) {atomicOr(&status,4u);}factors[i]=value;
-    if i<n {
-        pivots[i]=i;if params.counts.w==0u {states[i].solve.z=0.0;}states[i].solve.w=0.0;
-        if params.values.w==1.0 {
-            if i+1u<n {
-                if matrix[i*n+n-1u]!=1.0||matrix[(n-1u)*n+i]!=1.0 {atomicOr(&status,2u);}
-            } else if matrix[n*n-1u]!=0.0 {atomicOr(&status,2u);}
+
+fn pivots_length_0() -> u32
+{
+    var _S2 : vec2<u32> = vec2<u32>(arrayLength(&pivots_0), 4);
+    return _S2.x;
+}
+
+fn matrix_value_length_0() -> u32
+{
+    var _S3 : vec2<u32> = vec2<u32>(arrayLength(&matrix_value_0), 4);
+    return _S3.x;
+}
+
+fn factors_length_0() -> u32
+{
+    var _S4 : vec2<u32> = vec2<u32>(arrayLength(&factors_0), 4);
+    return _S4.x;
+}
+
+fn finite_0( x_0 : f32) -> bool
+{
+    return (((bitcast<u32>((x_0))) & (u32(2139095040)))) != u32(2139095040);
+}
+
+fn valid_0() -> bool
+{
+    var _S5 : u32 = params_0.counts_0.x;
+    var _S6 : bool;
+    if(_S5 > u32(0))
+    {
+        var _S7 : u32 = states_length_0();
+        _S6 = _S5 <= _S7;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        var _S8 : u32 = pivots_length_0();
+        _S6 = _S5 <= _S8;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        var _S9 : u32 = matrix_value_length_0() / _S5;
+        _S6 = _S5 <= _S9;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        var _S10 : u32 = factors_length_0();
+        var _S11 : u32 = _S10 / _S5;
+        _S6 = _S5 <= _S11;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        _S6 = (params_0.values_0.x) > 0.0f;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        _S6 = (params_0.values_0.y) > 0.0f;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        _S6 = finite_0(params_0.values_0.x);
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        _S6 = finite_0(params_0.values_0.y);
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        if((params_0.values_0.w) == 0.0f)
+        {
+            _S6 = true;
+        }
+        else
+        {
+            if((params_0.values_0.w) == 1.0f)
+            {
+                _S6 = _S5 >= u32(2);
+            }
+            else
+            {
+                _S6 = false;
+            }
         }
     }
-}
-@compute @workgroup_size(64,1,1)
-fn gxtb_response_lu_pivot_main(@builtin(local_invocation_index) lane:u32) {
-    if !valid() {atomicOr(&status,1u);return;}let n=params.counts.x;let k=params.counts.y;
-    if k>=n {atomicOr(&status,1u);return;}
-    var maximum=-1.0;var selected=k;
-    for(var row=k+lane;row<n;row+=64u) {
-        let a=abs(factors[row*n+k]);if a>maximum {maximum=a;selected=row;}
+    else
+    {
+        _S6 = false;
     }
-    maxima[lane]=maximum;indices[lane]=selected;workgroupBarrier();
-    for(var stride=32u;stride>0u;stride/=2u) {
-        if lane<stride {let other=lane+stride;
-            if maxima[other]>maxima[lane]||(maxima[other]==maxima[lane]&&indices[other]<indices[lane]) {maxima[lane]=maxima[other];indices[lane]=indices[other];}
+    return _S6;
+}
+
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_response_lu_copy_main( _S12 : computeInput_0, @builtin(global_invocation_id) gid_0 : vec3<u32>)
+{
+    var _S13 : bool = valid_0();
+    if(!_S13)
+    {
+        var _S14 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S15 : u32 = params_0.counts_0.x;
+    var _S16 : u32 = gid_0.x + gid_0.y * _S12.grid_0.x * u32(64);
+    var _S17 : u32 = _S15 * _S15;
+    if(_S16 >= _S17)
+    {
+        return;
+    }
+    var _S18 : f32 = matrix_value_0[_S16];
+    if(!finite_0(_S18))
+    {
+        var _S19 : u32 = atomicOr(&(status_0[i32(0)]), u32(4));
+    }
+    factors_0[_S16] = _S18;
+    if(_S16 < _S15)
+    {
+        pivots_0[_S16] = _S16;
+        if((params_0.counts_0.w) == u32(0))
+        {
+            states_0[_S16].solve_0[i32(2)] = 0.0f;
+        }
+        states_0[_S16].solve_0[i32(3)] = 0.0f;
+        if((params_0.values_0.w) == 1.0f)
+        {
+            if((_S16 + u32(1)) < _S15)
+            {
+                var _S20 : bool;
+                if(matrix_value_0[_S16 * _S15 + _S15 - u32(1)] != 1.0f)
+                {
+                    _S20 = true;
+                }
+                else
+                {
+                    _S20 = matrix_value_0[(_S15 - u32(1)) * _S15 + _S16] != 1.0f;
+                }
+                if(_S20)
+                {
+                    var _S21 : u32 = atomicOr(&(status_0[i32(0)]), u32(2));
+                }
+            }
+            else
+            {
+                if(matrix_value_0[_S17 - u32(1)] != 0.0f)
+                {
+                    var _S22 : u32 = atomicOr(&(status_0[i32(0)]), u32(2));
+                }
+            }
+        }
+    }
+    return;
+}
+
+var<workgroup> maxima_0 : array<f32, i32(64)>;
+
+var<workgroup> indices_0 : array<u32, i32(64)>;
+
+var<workgroup> chosen_0 : u32;
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_response_lu_pivot_main(@builtin(local_invocation_index) lane_0 : u32)
+{
+    var _S23 : bool;
+    var _S24 : bool = valid_0();
+    if(!_S24)
+    {
+        var _S25 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S26 : u32 = params_0.counts_0.x;
+    var _S27 : u32 = params_0.counts_0.y;
+    if(_S27 >= _S26)
+    {
+        var _S28 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S29 : u32 = _S27 + lane_0;
+    var maximum_0 : f32 = -1.0f;
+    var selected_0 : u32 = _S27;
+    var row_0 : u32 = _S29;
+    for(;;)
+    {
+        if(row_0 < _S26)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S30 : f32 = abs(factors_0[row_0 * _S26 + _S27]);
+        if(_S30 > maximum_0)
+        {
+            maximum_0 = _S30;
+            selected_0 = row_0;
+        }
+        row_0 = row_0 + u32(64);
+    }
+    maxima_0[lane_0] = maximum_0;
+    indices_0[lane_0] = selected_0;
+    workgroupBarrier();
+    var stride_0 : u32 = u32(32);
+    for(;;)
+    {
+        if(stride_0 > u32(0))
+        {
+        }
+        else
+        {
+            break;
+        }
+        if(lane_0 < stride_0)
+        {
+            var _S31 : u32 = lane_0 + stride_0;
+            if((maxima_0[_S31]) > (maxima_0[lane_0]))
+            {
+                _S23 = true;
+            }
+            else
+            {
+                if((maxima_0[_S31]) == (maxima_0[lane_0]))
+                {
+                    _S23 = (indices_0[_S31]) < (indices_0[lane_0]);
+                }
+                else
+                {
+                    _S23 = false;
+                }
+            }
+            if(_S23)
+            {
+                maxima_0[lane_0] = maxima_0[_S31];
+                indices_0[lane_0] = indices_0[_S31];
+            }
         }
         workgroupBarrier();
+        stride_0 = stride_0 / u32(2);
     }
-    if lane==0u {
-        chosen=indices[0];pivots[k]=chosen;
-        var column_scale=0.0;
-        for(var row=0u;row<n;row+=1u) {column_scale=max(column_scale,abs(matrix[row*n+k]));}
-        if !finite(maxima[0])||maxima[0]<=max(params.values.x,params.values.z*column_scale) {atomicOr(&status,16u);}
+    if(lane_0 == u32(0))
+    {
+        chosen_0 = indices_0[i32(0)];
+        pivots_0[_S27] = indices_0[i32(0)];
+        var column_scale_0 : f32 = 0.0f;
+        row_0 = u32(0);
+        for(;;)
+        {
+            if(row_0 < _S26)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S32 : f32 = max(column_scale_0, abs(matrix_value_0[row_0 * _S26 + _S27]));
+            var row_1 : u32 = row_0 + u32(1);
+            column_scale_0 = _S32;
+            row_0 = row_1;
+        }
+        if(!finite_0(maxima_0[i32(0)]))
+        {
+            _S23 = true;
+        }
+        else
+        {
+            _S23 = (maxima_0[i32(0)]) <= (max(params_0.values_0.x, params_0.values_0.z * column_scale_0));
+        }
+        if(_S23)
+        {
+            var _S33 : u32 = atomicOr(&(status_0[i32(0)]), u32(16));
+        }
     }
     workgroupBarrier();
-    if atomicLoad(&status)==0u {
-        for(var col=lane;col<n;col+=64u) {let a=factors[k*n+col];factors[k*n+col]=factors[chosen*n+col];factors[chosen*n+col]=a;}
+    var _S34 : u32 = atomicLoad(&(status_0[i32(0)]));
+    if(_S34 == u32(0))
+    {
+        var col_0 : u32 = lane_0;
+        for(;;)
+        {
+            if(col_0 < _S26)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S35 : u32 = _S27 * _S26 + col_0;
+            var _S36 : f32 = factors_0[_S35];
+            factors_0[_S35] = factors_0[chosen_0 * _S26 + col_0];
+            factors_0[chosen_0 * _S26 + col_0] = _S36;
+            col_0 = col_0 + u32(64);
+        }
     }
-    storageBarrier();workgroupBarrier();
-    if atomicLoad(&status)==0u {
-        let pivot=factors[k*n+k];for(var row=k+1u+lane;row<n;row+=64u) {factors[row*n+k]/=pivot;}
+    storageBarrier();
+    workgroupBarrier();
+    var _S37 : u32 = atomicLoad(&(status_0[i32(0)]));
+    if(_S37 == u32(0))
+    {
+        var _S38 : f32 = factors_0[_S27 * _S26 + _S27];
+        row_0 = _S27 + u32(1) + lane_0;
+        for(;;)
+        {
+            if(row_0 < _S26)
+            {
+            }
+            else
+            {
+                break;
+            }
+            factors_0[row_0 * _S26 + _S27] = factors_0[row_0 * _S26 + _S27] / _S38;
+            row_0 = row_0 + u32(64);
+        }
     }
+    return;
 }
-@compute @workgroup_size(8,8,1)
-fn gxtb_response_lu_update_main(@builtin(global_invocation_id) gid:vec3<u32>) {
-    if !valid() {atomicOr(&status,1u);return;}let n=params.counts.x;let k=params.counts.y;
-    if gid.x>=n||gid.y>=n||gid.x<=k||gid.y<=k||atomicLoad(&status)!=0u {return;}
-    let index=gid.y*n+gid.x;factors[index]-=factors[gid.y*n+k]*factors[k*n+gid.x];
+
+@compute
+@workgroup_size(8, 8, 1)
+fn gxtb_response_lu_update_main(@builtin(global_invocation_id) gid_1 : vec3<u32>)
+{
+    var _S39 : bool = valid_0();
+    if(!_S39)
+    {
+        var _S40 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S41 : u32 = params_0.counts_0.x;
+    var _S42 : u32 = params_0.counts_0.y;
+    var _S43 : u32 = gid_1.x;
+    var _S44 : bool;
+    if(_S43 >= _S41)
+    {
+        _S44 = true;
+    }
+    else
+    {
+        _S44 = (gid_1.y) >= _S41;
+    }
+    if(_S44)
+    {
+        _S44 = true;
+    }
+    else
+    {
+        _S44 = _S43 <= _S42;
+    }
+    if(_S44)
+    {
+        _S44 = true;
+    }
+    else
+    {
+        _S44 = (gid_1.y) <= _S42;
+    }
+    if(_S44)
+    {
+        _S44 = true;
+    }
+    else
+    {
+        var _S45 : u32 = atomicLoad(&(status_0[i32(0)]));
+        _S44 = _S45 != u32(0);
+    }
+    if(_S44)
+    {
+        return;
+    }
+    var _S46 : u32 = gid_1.y * _S41;
+    factors_0[_S46 + _S43] = factors_0[_S46 + _S43] - factors_0[_S46 + _S42] * factors_0[_S42 * _S41 + _S43];
+    return;
 }
-@compute @workgroup_size(64,1,1)
-fn gxtb_response_lu_solve_main(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) group:vec3<u32>) {
-    if !valid() {atomicOr(&status,1u);return;}let n=params.counts.x;let transpose=params.counts.z==1u;
-    if group.x>=1u {return;}
-    var rhs_gauge=0.0;
-    if params.values.w==1.0 {rhs_gauge=select(states[0].solve.x,states[0].solve.y,transpose);}
-    for(var row=lane;row<n;row+=64u) {
-        var b=select(states[row].solve.x,states[row].solve.y,transpose);
-        if params.values.w==1.0&&row+1u<n {b-=rhs_gauge;}
-        write_solution(row,transpose,b);
+
+fn write_solution_0( i_0 : u32,  transpose_0 : bool,  x_1 : f32)
+{
+    if(transpose_0)
+    {
+        states_0[i_0].solve_0[i32(3)] = x_1;
     }
-    storageBarrier();workgroupBarrier();
-    if !transpose && lane==0u {
-        for(var k=0u;k<n;k+=1u) {let p=pivots[k];if p>=n {atomicOr(&status,1u);continue;}
-            let b=solution(k,false);write_solution(k,false,solution(p,false));write_solution(p,false,b);
+    else
+    {
+        states_0[i_0].solve_0[i32(2)] = x_1;
+    }
+    return;
+}
+
+fn solution_0( i_1 : u32,  transpose_1 : bool) -> f32
+{
+    if(transpose_1)
+    {
+        return states_0[i_1].solve_0.w;
+    }
+    return states_0[i_1].solve_0.z;
+}
+
+var<workgroup> scratch_0 : array<f32, i32(64)>;
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_response_lu_solve_main(@builtin(local_invocation_index) lane_1 : u32, @builtin(workgroup_id) group_0 : vec3<u32>)
+{
+    var b_0 : f32;
+    var _S47 : bool;
+    var sum_0 : f32;
+    var col_1 : u32;
+    var stride_1 : u32;
+    var _S48 : bool = valid_0();
+    if(!_S48)
+    {
+        var _S49 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S50 : u32 = params_0.counts_0.x;
+    var _S51 : bool = (params_0.counts_0.z) == u32(1);
+    if((group_0.x) >= u32(1))
+    {
+        return;
+    }
+    var rhs_gauge_0 : f32;
+    if((params_0.values_0.w) == 1.0f)
+    {
+        rhs_gauge_0 = select(states_0[i32(0)].solve_0.x, states_0[i32(0)].solve_0.y, _S51);
+    }
+    else
+    {
+        rhs_gauge_0 = 0.0f;
+    }
+    var row_2 : u32 = lane_1;
+    for(;;)
+    {
+        if(row_2 < _S50)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var b_1 : f32 = select(states_0[row_2].solve_0.x, states_0[row_2].solve_0.y, _S51);
+        if((params_0.values_0.w) == 1.0f)
+        {
+            _S47 = (row_2 + u32(1)) < _S50;
+        }
+        else
+        {
+            _S47 = false;
+        }
+        if(_S47)
+        {
+            b_0 = b_1 - rhs_gauge_0;
+        }
+        else
+        {
+            b_0 = b_1;
+        }
+        write_solution_0(row_2, _S51, b_0);
+        row_2 = row_2 + u32(64);
+    }
+    storageBarrier();
+    workgroupBarrier();
+    if(!_S51)
+    {
+        _S47 = lane_1 == u32(0);
+    }
+    else
+    {
+        _S47 = false;
+    }
+    var step_0 : u32;
+    if(_S47)
+    {
+        step_0 = u32(0);
+        for(;;)
+        {
+            if(step_0 < _S50)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S52 : u32 = pivots_0[step_0];
+            if(pivots_0[step_0] >= _S50)
+            {
+                var _S53 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+                step_0 = step_0 + u32(1);
+                continue;
+            }
+            var _S54 : f32 = solution_0(step_0, false);
+            write_solution_0(step_0, false, solution_0(_S52, false));
+            write_solution_0(_S52, false, _S54);
+            step_0 = step_0 + u32(1);
         }
     }
-    storageBarrier();workgroupBarrier();
-    // Forward L or U^T solve. Reductions and storage barriers are unconditional.
-    for(var row=0u;row<n;row+=1u) {
-        var sum=0.0;var error=0.0;
-        for(var col=lane;col<row;col+=64u) {
-            let coefficient=select(factors[row*n+col],factors[col*n+row],transpose);
-            let value=coefficient*solution(col,transpose)-error;let next=sum+value;error=(next-sum)-value;sum=next;
+    storageBarrier();
+    workgroupBarrier();
+    row_2 = u32(0);
+    for(;;)
+    {
+        if(row_2 < _S50)
+        {
         }
-        scratch[lane]=sum-error;workgroupBarrier();
-        for(var stride=32u;stride>0u;stride/=2u) {if lane<stride {scratch[lane]+=scratch[lane+stride];}workgroupBarrier();}
-        if lane==0u {let diag=select(1.0,factors[row*n+row],transpose);write_solution(row,transpose,(solution(row,transpose)-scratch[0])/diag);}
-        storageBarrier();workgroupBarrier();
-    }
-    // Backward U or L^T solve.
-    for(var step=0u;step<n;step+=1u) {
-        let row=n-1u-step;var sum=0.0;var error=0.0;
-        for(var col=row+1u+lane;col<n;col+=64u) {
-            let coefficient=select(factors[row*n+col],factors[col*n+row],transpose);
-            let value=coefficient*solution(col,transpose)-error;let next=sum+value;error=(next-sum)-value;sum=next;
+        else
+        {
+            break;
         }
-        scratch[lane]=sum-error;workgroupBarrier();
-        for(var stride=32u;stride>0u;stride/=2u) {if lane<stride {scratch[lane]+=scratch[lane+stride];}workgroupBarrier();}
-        if lane==0u {let diag=select(factors[row*n+row],1.0,transpose);write_solution(row,transpose,(solution(row,transpose)-scratch[0])/diag);}
-        storageBarrier();workgroupBarrier();
+        b_0 = 0.0f;
+        sum_0 = 0.0f;
+        col_1 = lane_1;
+        for(;;)
+        {
+            if(col_1 < row_2)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S55 : f32 = select(factors_0[row_2 * _S50 + col_1], factors_0[col_1 * _S50 + row_2], _S51) * solution_0(col_1, _S51) - b_0;
+            var _S56 : f32 = sum_0 + _S55;
+            var _S57 : f32 = _S56 - sum_0 - _S55;
+            var col_2 : u32 = col_1 + u32(64);
+            b_0 = _S57;
+            sum_0 = _S56;
+            col_1 = col_2;
+        }
+        scratch_0[lane_1] = sum_0 - b_0;
+        workgroupBarrier();
+        stride_1 = u32(32);
+        for(;;)
+        {
+            if(stride_1 > u32(0))
+            {
+            }
+            else
+            {
+                break;
+            }
+            if(lane_1 < stride_1)
+            {
+                scratch_0[lane_1] = scratch_0[lane_1] + scratch_0[lane_1 + stride_1];
+            }
+            workgroupBarrier();
+            stride_1 = stride_1 / u32(2);
+        }
+        if(lane_1 == u32(0))
+        {
+            write_solution_0(row_2, _S51, (solution_0(row_2, _S51) - scratch_0[i32(0)]) / select(1.0f, factors_0[row_2 * _S50 + row_2], _S51));
+        }
+        storageBarrier();
+        workgroupBarrier();
+        row_2 = row_2 + u32(1);
     }
-    if transpose && lane==0u {
-        for(var step=0u;step<n;step+=1u) {let k=n-1u-step;let p=pivots[k];if p>=n {continue;}
-            let b=solution(k,true);write_solution(k,true,solution(p,true));write_solution(p,true,b);
+    step_0 = u32(0);
+    for(;;)
+    {
+        if(step_0 < _S50)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S58 : u32 = _S50 - u32(1) - step_0;
+        var _S59 : u32 = _S58 + u32(1) + lane_1;
+        b_0 = 0.0f;
+        sum_0 = 0.0f;
+        col_1 = _S59;
+        for(;;)
+        {
+            if(col_1 < _S50)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S60 : f32 = select(factors_0[_S58 * _S50 + col_1], factors_0[col_1 * _S50 + _S58], _S51) * solution_0(col_1, _S51) - b_0;
+            var _S61 : f32 = sum_0 + _S60;
+            var _S62 : f32 = _S61 - sum_0 - _S60;
+            var col_3 : u32 = col_1 + u32(64);
+            b_0 = _S62;
+            sum_0 = _S61;
+            col_1 = col_3;
+        }
+        scratch_0[lane_1] = sum_0 - b_0;
+        workgroupBarrier();
+        stride_1 = u32(32);
+        for(;;)
+        {
+            if(stride_1 > u32(0))
+            {
+            }
+            else
+            {
+                break;
+            }
+            if(lane_1 < stride_1)
+            {
+                scratch_0[lane_1] = scratch_0[lane_1] + scratch_0[lane_1 + stride_1];
+            }
+            workgroupBarrier();
+            stride_1 = stride_1 / u32(2);
+        }
+        if(lane_1 == u32(0))
+        {
+            write_solution_0(_S58, _S51, (solution_0(_S58, _S51) - scratch_0[i32(0)]) / select(factors_0[_S58 * _S50 + _S58], 1.0f, _S51));
+        }
+        storageBarrier();
+        workgroupBarrier();
+        step_0 = step_0 + u32(1);
+    }
+    if(_S51)
+    {
+        _S47 = lane_1 == u32(0);
+    }
+    else
+    {
+        _S47 = false;
+    }
+    if(_S47)
+    {
+        step_0 = u32(0);
+        for(;;)
+        {
+            if(step_0 < _S50)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S63 : u32 = _S50 - u32(1) - step_0;
+            var _S64 : u32 = pivots_0[_S63];
+            if(pivots_0[_S63] >= _S50)
+            {
+                step_0 = step_0 + u32(1);
+                continue;
+            }
+            var _S65 : f32 = solution_0(_S63, true);
+            write_solution_0(_S63, true, solution_0(_S64, true));
+            write_solution_0(_S64, true, _S65);
+            step_0 = step_0 + u32(1);
         }
     }
-    storageBarrier();workgroupBarrier();
-    if params.values.w==1.0&&lane==0u {
-        write_solution(n-1u,transpose,solution(n-1u,transpose)+rhs_gauge);
+    storageBarrier();
+    workgroupBarrier();
+    if((params_0.values_0.w) == 1.0f)
+    {
+        _S47 = lane_1 == u32(0);
     }
-    storageBarrier();workgroupBarrier();
-    for(var row=lane;row<n;row+=64u) {
-        var sum=0.0;var error=0.0;var norm=0.0;
-        for(var col=0u;col<n;col+=1u) {
-            let a=select(matrix[row*n+col],matrix[col*n+row],transpose);let value=a*solution(col,transpose);
-            let y=value-error;let t=sum+y;error=(t-sum)-y;sum=t;norm+=abs(value);
+    else
+    {
+        _S47 = false;
+    }
+    if(_S47)
+    {
+        var _S66 : u32 = _S50 - u32(1);
+        write_solution_0(_S66, _S51, solution_0(_S66, _S51) + rhs_gauge_0);
+    }
+    storageBarrier();
+    workgroupBarrier();
+    row_2 = lane_1;
+    for(;;)
+    {
+        if(row_2 < _S50)
+        {
         }
-        let b=select(states[row].solve.x,states[row].solve.y,transpose);
-        let absolute_residual=abs(sum-error-b);
-        let residual=max(absolute_residual/(norm+abs(b)+1.0e-20),absolute_residual/(1.0+abs(b)));
-        if transpose {states[row].adjoints.w=residual;} else {states[row].adjoints.z=residual;}
-        if !finite(residual)||!finite(solution(row,transpose))||residual>params.values.y {atomicOr(&status,32u);}
+        else
+        {
+            break;
+        }
+        b_0 = 0.0f;
+        sum_0 = 0.0f;
+        col_1 = u32(0);
+        var norm_0 : f32 = 0.0f;
+        for(;;)
+        {
+            if(col_1 < _S50)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S67 : f32 = select(matrix_value_0[row_2 * _S50 + col_1], matrix_value_0[col_1 * _S50 + row_2], _S51) * solution_0(col_1, _S51);
+            var _S68 : f32 = _S67 - b_0;
+            var _S69 : f32 = sum_0 + _S68;
+            var _S70 : f32 = _S69 - sum_0 - _S68;
+            var norm_1 : f32 = norm_0 + abs(_S67);
+            var col_4 : u32 = col_1 + u32(1);
+            b_0 = _S70;
+            sum_0 = _S69;
+            col_1 = col_4;
+            norm_0 = norm_1;
+        }
+        var _S71 : f32 = select(states_0[row_2].solve_0.x, states_0[row_2].solve_0.y, _S51);
+        var _S72 : f32 = abs(sum_0 - b_0 - _S71);
+        var _S73 : f32 = abs(_S71);
+        var _S74 : f32 = max(_S72 / (norm_0 + _S73 + 9.99999968265522539e-21f), _S72 / (1.0f + _S73));
+        if(_S51)
+        {
+            states_0[row_2].adjoints_0[i32(3)] = _S74;
+        }
+        else
+        {
+            states_0[row_2].adjoints_0[i32(2)] = _S74;
+        }
+        if(!finite_0(_S74))
+        {
+            _S47 = true;
+        }
+        else
+        {
+            _S47 = !finite_0(solution_0(row_2, _S51));
+        }
+        var _S75 : bool;
+        if(_S47)
+        {
+            _S75 = true;
+        }
+        else
+        {
+            _S75 = _S74 > (params_0.values_0.y);
+        }
+        if(_S75)
+        {
+            var _S76 : u32 = atomicOr(&(status_0[i32(0)]), u32(32));
+        }
+        row_2 = row_2 + u32(64);
     }
+    return;
 }

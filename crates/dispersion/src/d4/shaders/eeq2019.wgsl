@@ -1,292 +1,886 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
-// EEQ2019 constrained molecular charge solve and its analytical adjoint.
-// Source: ref/multicharge/src/multicharge/model/eeq.f90 get_amat_0d/get_damat_0d.
-// Solve P J P x=P b on sum(x)=Q. Reject non-positive constrained curvature.
-// All buffers persist across geometry and right-hand-side updates.
-struct Config {dims:vec4<u32>, values:vec4<f32>}; // n,mode,max_iterations,unused; Q,tolerance
-@group(0) @binding(0) var<uniform> config:Config;
-@group(0) @binding(1) var<storage,read> pos:array<vec4<f32>>; // xyz; 4/3 rcov
-@group(0) @binding(2) var<storage,read> param:array<vec4<f32>>; // chi,eta,kcnchi,eeq_radius
-@group(0) @binding(3) var<storage,read_write> matrix:array<f32>; // row-major
-@group(0) @binding(4) var<storage,read_write> vecs:array<vec4<f32>>; // x,r,p,Jp
-@group(0) @binding(5) var<storage,read_write> aux:array<vec4<f32>>; // b, capped EEQ CN, raw CN
-@group(0) @binding(6) var<storage,read_write> control:array<vec4<f32>>; // r2, done, iteration, error
-@group(0) @binding(7) var<storage,read_write> charges:array<f32>; // live q for D4
-@group(0) @binding(8) var<storage,read_write> response:array<vec4<f32>>; // potential / gradient and virial
-const PI:f32=3.141592653589793;
-fn erf_approx(x:f32)->f32 {
-    let a=abs(x);
-    if a==0.0{return 0.0;}
-    let t=1.0/(1.0+0.3275911*a);
-    let p=t*(0.254829592+t*(-0.284496736+t*(1.421413741+t*(-1.453152027+t*1.061405429))));
-    return sign(x)*(1.0-p*exp(-a*a));
-}
-fn softplus(x:f32)->f32{return max(x,0.0)+log(1.0+exp(-abs(x)));}
-fn finite(v:f32)->bool{return (bitcast<u32>(v)&0x7f800000u)!=0x7f800000u;}
-// Binding 8 is rebound to a separate indirect-arguments buffer for these
-// two small entry points. Matvec binds the normal response instead, since
-// wgpu forbids STORAGE_WRITE and INDIRECT use in the same dispatch.
-fn set_active_dispatch(enabled:bool) {
-    let x=select(0u,config.dims.w,enabled);
-    let one=select(0u,1u,enabled);
-    response[0]=bitcast<vec4<f32>>(vec4<u32>(x,one,one,0u));
-}
-@compute @workgroup_size(1)
-fn eeq_prepare_indirect() { set_active_dispatch(control[0].y==0.0); }
-@compute @workgroup_size(64)
-fn eeq_cn(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>){
-    let n=config.dims.x;let i=id.x+id.y*grid.x*64u;
-    if i>=n{return;}
-    var cn=0.0;
-    for(var j=0u;j<n;j+=1u){
-        if i==j{continue;}
-        let v=pos[i].xyz-pos[j].xyz;let r2=dot(v,v);
-        if r2>625.0{continue;}
-        if r2<1.0e-12 {continue;}
-        let rc=pos[i].w+pos[j].w;
-        let arg=-7.5*(sqrt(r2)-rc)/rc;
-        cn+=0.5*(1.0+erf_approx(arg));
-    }
-    let capped=softplus(8.0)-softplus(8.0-cn);
-    aux[i]=vec4<f32>(0.0,capped,cn,0.0);
-}
-@compute @workgroup_size(64)
-fn eeq_matrix(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>){
-    let n=config.dims.x;let ordinal=id.x+id.y*grid.x*64u;
-    if ordinal>=n*n{return;}
-    let i=ordinal/n;let j=ordinal%n;
-    var a=0.0;
-    if i==j {a=param[i].y+0.7978845608028654/param[i].w;}
-    else {
-        let v=pos[i].xyz-pos[j].xyz;
-        let r2=dot(v,v);
-        if r2<1.0e-12 {control[0].w=1.0;return;}
-        let r=sqrt(r2);let s=sqrt(param[i].w*param[i].w+param[j].w*param[j].w);
-        a=erf_approx(r/s)/r;
-    }
-    matrix[ordinal]=a;
-    if i==j {
-        let cn=aux[i].y;
-        aux[i].x=-param[i].x+param[i].z*cn/sqrt(cn+1.0e-14);
-    }
-}
-@compute @workgroup_size(64)
-fn eeq_init(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>){
-    let n=config.dims.x;let i=id.x+id.y*grid.x*64u;
-    if i>=n{return;}
-    let initial=select(config.values.x/f32(n),0.0,config.dims.y==1u);
-    var ax=0.0;
-    if config.dims.y==0u {
-        for(var j=0u;j<n;j+=1u) {ax+=matrix[i*n+j]*initial;}
-    }
-    let b=select(aux[i].x,response[4u*i].x,config.dims.y==1u);
-    vecs[i]=vec4<f32>(initial,b-ax,0.0,0.0);
-}
-@compute @workgroup_size(1)
-fn eeq_start(){
-    let n=config.dims.x;
-    var mean=0.0;var norm=0.0;var b2=0.0;
-    for(var i=0u;i<n;i+=1u){mean+=vecs[i].y;b2+=select(aux[i].x*aux[i].x,response[4u*i].x*response[4u*i].x,config.dims.y==1u);}
-    mean/=f32(n);
-    for(var i=0u;i<n;i+=1u){
-        let v=vecs[i].y-mean;vecs[i].y=v;vecs[i].z=v;norm+=v*v;
-    }
-    let done=sqrt(norm)<=config.values.y*sqrt(1.0+b2);
-    control[0]=vec4<f32>(norm,select(0.0,1.0,done),0.0,0.0);
-}
-@compute @workgroup_size(64)
-fn eeq_matvec(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>){
-    let n=config.dims.x;let i=id.x+id.y*grid.x*64u;
-    if i>=n||control[0].y!=0.0{return;}
-    var ap=0.0;
-    for(var j=0u;j<n;j+=1u){ap+=matrix[i*n+j]*vecs[j].z;}
-    vecs[i].w=ap;
-}
-@compute @workgroup_size(1)
-fn eeq_step(){
-    if control[0].y!=0.0{return;}
-    let n=config.dims.x;
-    var p_ap=0.0;var p_sum=0.0;var ap_sum=0.0;
-    for(var i=0u;i<n;i+=1u){p_ap+=vecs[i].z*vecs[i].w;p_sum+=vecs[i].z;ap_sum+=vecs[i].w;}
-    let old=control[0].x;
-    if !finite(p_ap)||p_ap<=0.0||old<=0.0 {
-        control[0].y=-1.0;control[0].w=2.0;
-        set_active_dispatch(false);
-        return;
-    }
-    let alpha=old/p_ap;let ap_mean=ap_sum/f32(n);
-    var mean=0.0;
-    for(var i=0u;i<n;i+=1u){
-        var v=vecs[i];v.x+=alpha*v.z;v.y-=alpha*(v.w-ap_mean);vecs[i]=v;mean+=v.y;
-    }
-    mean/=f32(n);var norm=0.0;
-    for(var i=0u;i<n;i+=1u){let r=vecs[i].y-mean;vecs[i].y=r;norm+=r*r;}
-    let tolerance=config.values.y;
-    let done=sqrt(norm)<=tolerance;
-    let beta=norm/old;
-    for(var i=0u;i<n;i+=1u){vecs[i].z=vecs[i].y+beta*vecs[i].z;}
-    control[0]=vec4<f32>(norm,select(0.0,1.0,done),control[0].z+1.0,0.0);
-    set_active_dispatch(!done);
-}
-@compute @workgroup_size(1)
-fn eeq_finalize(){
-    if control[0].y!=1.0{return;}
-    let n=config.dims.x;
-    var sum=0.0;var compensation=0.0;
-    for(var i=0u;i<n;i+=1u){
-        let value=vecs[i].x;
-        let next=sum+value;
-        if abs(sum)>=abs(value){compensation+=(sum-next)+value;}
-        else {compensation+=(value-next)+sum;}
-        sum=next;
-    }
-    let required=select(config.values.x,0.0,config.dims.y==1u);
-    let correction=(required-(sum+compensation))/f32(n);
-    for(var i=0u;i<n;i+=1u){
-        vecs[i].x+=correction;
-        if config.dims.y==0u {charges[i]=vecs[i].x;}
-    }
-}
-// This entry uses a dedicated bind group: binding 3 points to the EEQ
-// response buffer and binding 8 to the D4 high/low terminal records.
-// D4 Response has eight vec4 fields, with dE/dq at field seven (.x).
-@compute @workgroup_size(64)
-fn eeq_import_d4_potential(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>){
-    let n=config.dims.x;let i=id.x+id.y*grid.x*64u;
-    if i>=n{return;}
-    let high=response[8u*(2u+i)+7u].x;
-    let low=response[8u*(2u+n+i)+7u].x;
-    matrix[16u*i]=high+low;
-}
-@compute @workgroup_size(64)
-fn eeq_response(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>){
-    let n=config.dims.x;let i=id.x+id.y*grid.x*64u;
-    if i>=n{return;}
-    let qi=charges[i];let zi=vecs[i].x;
-    let cn=aux[i].y;let cap=softplus(8.0);
-    let slope_cap=1.0-exp(cn-cap);
-    let wi=zi*param[i].z*(0.5*cn+1.0e-14)/pow(cn+1.0e-14,1.5)*slope_cap;
-    var g=vec3<f32>(0.0);var sx=vec3<f32>(0.0);var sy=vec3<f32>(0.0);var sz=vec3<f32>(0.0);
-    for(var j=0u;j<n;j+=1u){
-        if i==j{continue;}
-        let v=pos[i].xyz-pos[j].xyz;let r2=dot(v,v);
-        if r2<1.0e-12 {continue;}
-        let r=sqrt(r2);
-        let qj=charges[j];let zj=vecs[j].x;
-        let gamma=inverseSqrt(param[i].w*param[i].w+param[j].w*param[j].w);
-        let arg=gamma*r;
-        // Off-diagonal J_ij already stores erf(gamma*r)/r for this geometry.
-        // Reuse it for the analytic derivative instead of evaluating erf twice.
-        let kernel=matrix[i*n+j];
-        let slope=(1.1283791670955126*gamma*exp(-arg*arg)-kernel)/r2;
-        let weight=-(zi*qj+zj*qi);
-        var dv=weight*slope*v;
-        if r<=25.0 {
-            let rc=pos[i].w+pos[j].w;
-            let t=-7.5*(r-rc)/rc;
-            let cnj=aux[j].y;let sj=1.0-exp(cnj-cap);
-            let wj=zj*param[j].z*(0.5*cnj+1.0e-14)/pow(cnj+1.0e-14,1.5)*sj;
-            let deriv=-7.5/(1.772453850905516*rc)*exp(-t*t);
-            dv+=(wi+wj)*deriv/r*v;
-        }
-        g+=dv;sx+=0.5*dv.x*v;sy+=0.5*dv.y*v;sz+=0.5*dv.z*v;
-    }
-    response[4u*i]=vec4<f32>(g,0.0);
-    response[4u*i+1u]=vec4<f32>(sx,0.0);
-    response[4u*i+2u]=vec4<f32>(sy,0.0);
-    response[4u*i+3u]=vec4<f32>(sz,0.0);
+// Generated from Slang source `d4/shaders/eeq2019.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
+
+@binding(6) @group(0) var<storage, read_write> control_0 : array<vec4<f32>>;
+
+struct Config_std140_0
+{
+    @align(16) dims_0 : vec4<u32>,
+    @align(16) values_0 : vec4<f32>,
+};
+
+@binding(0) @group(0) var<uniform> config_0 : Config_std140_0;
+@binding(8) @group(0) var<storage, read_write> response_0 : array<vec4<f32>>;
+
+@binding(1) @group(0) var<storage, read> pos_0 : array<vec4<f32>>;
+
+@binding(5) @group(0) var<storage, read_write> aux_0 : array<vec4<f32>>;
+
+@binding(2) @group(0) var<storage, read> param_0 : array<vec4<f32>>;
+
+@binding(3) @group(0) var<storage, read_write> interaction_matrix_0 : array<f32>;
+
+@binding(4) @group(0) var<storage, read_write> vecs_0 : array<vec4<f32>>;
+
+@binding(7) @group(0) var<storage, read_write> charges_0 : array<f32>;
+
+fn set_active_dispatch_0( enabled_0 : bool)
+{
+    var _S1 : u32 = select(u32(0), u32(1), enabled_0);
+    response_0[i32(0)] = (bitcast<vec4<f32>>((vec4<u32>(select(u32(0), config_0.dims_0.w, enabled_0), _S1, _S1, u32(0)))));
+    return;
 }
 
-var<workgroup> fused_q:array<f32,512>;
-var<workgroup> fused_r:array<f32,512>;
-var<workgroup> fused_p:array<f32,512>;
-var<workgroup> fused_ap:array<f32,512>;
-var<workgroup> fused_norm:f32;
-var<workgroup> fused_done:u32;
-var<workgroup> fused_error:u32;
-var<workgroup> fused_steps:u32;
-// One-workgroup projected Krylov solve for small and medium molecules.
-// All iterations share workgroup storage; a single dispatch removes 192
-// per-iteration dispatches and global-memory synchronization traffic.
-@compute @workgroup_size(64)
-fn eeq_fused(@builtin(local_invocation_index) lane:u32){
-    let n=config.dims.x;
-    if n==0u||n>512u{return;}
-    let adjoint=config.dims.y==1u;
-    let uniform_charge=select(config.values.x/f32(n),0.0,adjoint);
-    for(var i=lane;i<n;i+=64u){
-        var ax=0.0;
-        if !adjoint {
-            for(var j=0u;j<n;j+=1u){ax+=matrix[i*n+j]*uniform_charge;}
+@compute
+@workgroup_size(1, 1, 1)
+fn eeq_prepare_indirect()
+{
+    set_active_dispatch_0((control_0[i32(0)].y) == 0.0f);
+    return;
+}
+
+fn erf_approx_0( x_0 : f32) -> f32
+{
+    var _S2 : f32 = abs(x_0);
+    if(_S2 == 0.0f)
+    {
+        return 0.0f;
+    }
+    var _S3 : f32 = 1.0f / (1.0f + 0.32759109139442444f * _S2);
+    return f32((i32(sign((x_0))))) * (1.0f - _S3 * (0.25482958555221558f + _S3 * (-0.2844967246055603f + _S3 * (1.42141377925872803f + _S3 * (-1.45315206050872803f + _S3 * 1.06140542030334473f)))) * exp(- _S2 * _S2));
+}
+
+fn softplus_0( x_1 : f32) -> f32
+{
+    return max(x_1, 0.0f) + log(1.0f + exp(- abs(x_1)));
+}
+
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn eeq_cn( _S4 : computeInput_0, @builtin(global_invocation_id) id_0 : vec3<u32>)
+{
+    var _S5 : u32 = config_0.dims_0.x;
+    var _S6 : u32 = id_0.x + id_0.y * _S4.grid_0.x * u32(64);
+    if(_S6 >= _S5)
+    {
+        return;
+    }
+    var j_0 : u32 = u32(0);
+    var cn_0 : f32 = 0.0f;
+    for(;;)
+    {
+        if(j_0 < _S5)
+        {
         }
-        let b=select(aux[i].x,response[4u*i].x,adjoint);
-        fused_q[i]=uniform_charge;fused_r[i]=b-ax;
+        else
+        {
+            break;
+        }
+        if(_S6 == j_0)
+        {
+            j_0 = j_0 + u32(1);
+            continue;
+        }
+        var _S7 : vec3<f32> = pos_0[_S6].xyz - pos_0[j_0].xyz;
+        var _S8 : f32 = dot(_S7, _S7);
+        if(_S8 > 625.0f)
+        {
+            j_0 = j_0 + u32(1);
+            continue;
+        }
+        if(_S8 < 9.999999960041972e-13f)
+        {
+            j_0 = j_0 + u32(1);
+            continue;
+        }
+        var _S9 : f32 = pos_0[_S6].w + pos_0[j_0].w;
+        cn_0 = cn_0 + 0.5f * (1.0f + erf_approx_0(-7.5f * (sqrt(_S8) - _S9) / _S9));
+        j_0 = j_0 + u32(1);
+    }
+    aux_0[_S6] = vec4<f32>(0.0f, softplus_0(8.0f) - softplus_0(8.0f - cn_0), cn_0, 0.0f);
+    return;
+}
+
+struct computeInput_1
+{
+    @builtin(num_workgroups) grid_1 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn eeq_matrix( _S10 : computeInput_1, @builtin(global_invocation_id) id_1 : vec3<u32>)
+{
+    var _S11 : u32 = config_0.dims_0.x;
+    var _S12 : u32 = id_1.x + id_1.y * _S10.grid_1.x * u32(64);
+    if(_S12 >= (_S11 * _S11))
+    {
+        return;
+    }
+    var _S13 : u32 = _S12 / _S11;
+    var _S14 : u32 = _S12 % _S11;
+    var _S15 : bool = _S13 == _S14;
+    var a_0 : f32;
+    if(_S15)
+    {
+        a_0 = param_0[_S13].y + 0.79788458347320557f / param_0[_S13].w;
+    }
+    else
+    {
+        var _S16 : vec3<f32> = pos_0[_S13].xyz - pos_0[_S14].xyz;
+        var _S17 : f32 = dot(_S16, _S16);
+        if(_S17 < 9.999999960041972e-13f)
+        {
+            control_0[i32(0)][i32(3)] = 1.0f;
+            return;
+        }
+        var _S18 : f32 = sqrt(_S17);
+        a_0 = erf_approx_0(_S18 / sqrt(param_0[_S13].w * param_0[_S13].w + param_0[_S14].w * param_0[_S14].w)) / _S18;
+    }
+    interaction_matrix_0[_S12] = a_0;
+    if(_S15)
+    {
+        var _S19 : f32 = aux_0[_S13].y;
+        aux_0[_S13][i32(0)] = - param_0[_S13].x + param_0[_S13].z * _S19 / sqrt(_S19 + 9.99999982451670044e-15f);
+    }
+    return;
+}
+
+struct computeInput_2
+{
+    @builtin(num_workgroups) grid_2 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn eeq_init( _S20 : computeInput_2, @builtin(global_invocation_id) id_2 : vec3<u32>)
+{
+    var _S21 : u32 = config_0.dims_0.x;
+    var _S22 : u32 = id_2.x + id_2.y * _S20.grid_2.x * u32(64);
+    if(_S22 >= _S21)
+    {
+        return;
+    }
+    var _S23 : f32 = select(config_0.values_0.x / f32(_S21), 0.0f, (config_0.dims_0.y) == u32(1));
+    var ax_0 : f32;
+    if((config_0.dims_0.y) == u32(0))
+    {
+        var j_1 : u32 = u32(0);
+        ax_0 = 0.0f;
+        for(;;)
+        {
+            if(j_1 < _S21)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var ax_1 : f32 = ax_0 + interaction_matrix_0[_S22 * _S21 + j_1] * _S23;
+            j_1 = j_1 + u32(1);
+            ax_0 = ax_1;
+        }
+    }
+    else
+    {
+        ax_0 = 0.0f;
+    }
+    vecs_0[_S22] = vec4<f32>(_S23, select(aux_0[_S22].x, response_0[u32(4) * _S22].x, (config_0.dims_0.y) == u32(1)) - ax_0, 0.0f, 0.0f);
+    return;
+}
+
+@compute
+@workgroup_size(1, 1, 1)
+fn eeq_start()
+{
+    var _S24 : u32 = config_0.dims_0.x;
+    var i_0 : u32 = u32(0);
+    var mean_0 : f32 = 0.0f;
+    var b2_0 : f32 = 0.0f;
+    for(;;)
+    {
+        if(i_0 < _S24)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var mean_1 : f32 = mean_0 + vecs_0[i_0].y;
+        var _S25 : u32 = u32(4) * i_0;
+        var b2_1 : f32 = b2_0 + select(aux_0[i_0].x * aux_0[i_0].x, response_0[_S25].x * response_0[_S25].x, (config_0.dims_0.y) == u32(1));
+        i_0 = i_0 + u32(1);
+        mean_0 = mean_1;
+        b2_0 = b2_1;
+    }
+    var mean_2 : f32 = mean_0 / f32(_S24);
+    i_0 = u32(0);
+    var norm_0 : f32 = 0.0f;
+    for(;;)
+    {
+        if(i_0 < _S24)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S26 : f32 = vecs_0[i_0].y - mean_2;
+        vecs_0[i_0][i32(1)] = _S26;
+        vecs_0[i_0][i32(2)] = _S26;
+        var norm_1 : f32 = norm_0 + _S26 * _S26;
+        i_0 = i_0 + u32(1);
+        norm_0 = norm_1;
+    }
+    control_0[i32(0)] = vec4<f32>(norm_0, select(0.0f, 1.0f, (sqrt(norm_0)) <= (config_0.values_0.y * sqrt(1.0f + b2_0))), 0.0f, 0.0f);
+    return;
+}
+
+struct computeInput_3
+{
+    @builtin(num_workgroups) grid_3 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn eeq_matvec( _S27 : computeInput_3, @builtin(global_invocation_id) id_3 : vec3<u32>)
+{
+    var _S28 : u32 = config_0.dims_0.x;
+    var _S29 : u32 = id_3.x + id_3.y * _S27.grid_3.x * u32(64);
+    var _S30 : bool;
+    if(_S29 >= _S28)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        _S30 = (control_0[i32(0)].y) != 0.0f;
+    }
+    if(_S30)
+    {
+        return;
+    }
+    var j_2 : u32 = u32(0);
+    var ap_0 : f32 = 0.0f;
+    for(;;)
+    {
+        if(j_2 < _S28)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var ap_1 : f32 = ap_0 + interaction_matrix_0[_S29 * _S28 + j_2] * vecs_0[j_2].z;
+        j_2 = j_2 + u32(1);
+        ap_0 = ap_1;
+    }
+    vecs_0[_S29][i32(3)] = ap_0;
+    return;
+}
+
+fn finite_0( v_0 : f32) -> bool
+{
+    return (((bitcast<u32>((v_0))) & (u32(2139095040)))) != u32(2139095040);
+}
+
+@compute
+@workgroup_size(1, 1, 1)
+fn eeq_step()
+{
+    if((control_0[i32(0)].y) != 0.0f)
+    {
+        return;
+    }
+    var _S31 : u32 = config_0.dims_0.x;
+    var i_1 : u32 = u32(0);
+    var p_ap_0 : f32 = 0.0f;
+    var p_sum_0 : f32 = 0.0f;
+    var ap_sum_0 : f32 = 0.0f;
+    for(;;)
+    {
+        if(i_1 < _S31)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var p_ap_1 : f32 = p_ap_0 + vecs_0[i_1].z * vecs_0[i_1].w;
+        var p_sum_1 : f32 = p_sum_0 + vecs_0[i_1].z;
+        var ap_sum_1 : f32 = ap_sum_0 + vecs_0[i_1].w;
+        i_1 = i_1 + u32(1);
+        p_ap_0 = p_ap_1;
+        p_sum_0 = p_sum_1;
+        ap_sum_0 = ap_sum_1;
+    }
+    var _S32 : f32 = control_0[i32(0)].x;
+    var _S33 : bool;
+    if(!finite_0(p_ap_0))
+    {
+        _S33 = true;
+    }
+    else
+    {
+        _S33 = p_ap_0 <= 0.0f;
+    }
+    if(_S33)
+    {
+        _S33 = true;
+    }
+    else
+    {
+        _S33 = _S32 <= 0.0f;
+    }
+    if(_S33)
+    {
+        control_0[i32(0)][i32(1)] = -1.0f;
+        control_0[i32(0)][i32(3)] = 2.0f;
+        set_active_dispatch_0(false);
+        return;
+    }
+    var _S34 : f32 = _S32 / p_ap_0;
+    var _S35 : f32 = f32(_S31);
+    var _S36 : f32 = ap_sum_0 / _S35;
+    i_1 = u32(0);
+    var mean_3 : f32 = 0.0f;
+    for(;;)
+    {
+        if(i_1 < _S31)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var v_1 : vec4<f32> = vecs_0[i_1];
+        v_1[i32(0)] = v_1[i32(0)] + _S34 * vecs_0[i_1].z;
+        v_1[i32(1)] = v_1[i32(1)] - _S34 * (v_1.w - _S36);
+        vecs_0[i_1] = v_1;
+        var mean_4 : f32 = mean_3 + v_1.y;
+        i_1 = i_1 + u32(1);
+        mean_3 = mean_4;
+    }
+    var mean_5 : f32 = mean_3 / _S35;
+    i_1 = u32(0);
+    var norm_2 : f32 = 0.0f;
+    for(;;)
+    {
+        if(i_1 < _S31)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S37 : f32 = vecs_0[i_1].y - mean_5;
+        vecs_0[i_1][i32(1)] = _S37;
+        var norm_3 : f32 = norm_2 + _S37 * _S37;
+        i_1 = i_1 + u32(1);
+        norm_2 = norm_3;
+    }
+    var _S38 : bool = (sqrt(norm_2)) <= (config_0.values_0.y);
+    var _S39 : f32 = norm_2 / _S32;
+    i_1 = u32(0);
+    for(;;)
+    {
+        if(i_1 < _S31)
+        {
+        }
+        else
+        {
+            break;
+        }
+        vecs_0[i_1][i32(2)] = vecs_0[i_1].y + _S39 * vecs_0[i_1].z;
+        i_1 = i_1 + u32(1);
+    }
+    control_0[i32(0)] = vec4<f32>(norm_2, select(0.0f, 1.0f, _S38), control_0[i32(0)].z + 1.0f, 0.0f);
+    set_active_dispatch_0(!_S38);
+    return;
+}
+
+@compute
+@workgroup_size(1, 1, 1)
+fn eeq_finalize()
+{
+    if((control_0[i32(0)].y) != 1.0f)
+    {
+        return;
+    }
+    var _S40 : u32 = config_0.dims_0.x;
+    var sum_0 : f32 = 0.0f;
+    var i_2 : u32 = u32(0);
+    var compensation_0 : f32 = 0.0f;
+    for(;;)
+    {
+        if(i_2 < _S40)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S41 : f32 = vecs_0[i_2].x;
+        var _S42 : f32 = sum_0 + _S41;
+        if((abs(sum_0)) >= (abs(_S41)))
+        {
+            compensation_0 = compensation_0 + (sum_0 - _S42 + _S41);
+        }
+        else
+        {
+            compensation_0 = compensation_0 + (_S41 - _S42 + sum_0);
+        }
+        var i_3 : u32 = i_2 + u32(1);
+        sum_0 = _S42;
+        i_2 = i_3;
+    }
+    var _S43 : f32 = (select(config_0.values_0.x, 0.0f, (config_0.dims_0.y) == u32(1)) - (sum_0 + compensation_0)) / f32(_S40);
+    i_2 = u32(0);
+    for(;;)
+    {
+        if(i_2 < _S40)
+        {
+        }
+        else
+        {
+            break;
+        }
+        vecs_0[i_2][i32(0)] = vecs_0[i_2][i32(0)] + _S43;
+        if((config_0.dims_0.y) == u32(0))
+        {
+            charges_0[i_2] = vecs_0[i_2].x;
+        }
+        i_2 = i_2 + u32(1);
+    }
+    return;
+}
+
+struct computeInput_4
+{
+    @builtin(num_workgroups) grid_4 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn eeq_import_d4_potential( _S44 : computeInput_4, @builtin(global_invocation_id) id_4 : vec3<u32>)
+{
+    var _S45 : u32 = config_0.dims_0.x;
+    var _S46 : u32 = id_4.x + id_4.y * _S44.grid_4.x * u32(64);
+    if(_S46 >= _S45)
+    {
+        return;
+    }
+    interaction_matrix_0[u32(16) * _S46] = response_0[u32(8) * (u32(2) + _S46) + u32(7)].x + response_0[u32(8) * (u32(2) + _S45 + _S46) + u32(7)].x;
+    return;
+}
+
+struct computeInput_5
+{
+    @builtin(num_workgroups) grid_5 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn eeq_response( _S47 : computeInput_5, @builtin(global_invocation_id) id_5 : vec3<u32>)
+{
+    var _S48 : u32 = config_0.dims_0.x;
+    var _S49 : u32 = id_5.x + id_5.y * _S47.grid_5.x * u32(64);
+    if(_S49 >= _S48)
+    {
+        return;
+    }
+    var _S50 : f32 = charges_0[_S49];
+    var _S51 : f32 = vecs_0[_S49].x;
+    var _S52 : f32 = aux_0[_S49].y;
+    var _S53 : f32 = softplus_0(8.0f);
+    var _S54 : f32 = _S51 * param_0[_S49].z * (0.5f * _S52 + 9.99999982451670044e-15f) / pow(_S52 + 9.99999982451670044e-15f, 1.5f) * (1.0f - exp(_S52 - _S53));
+    var _S55 : vec3<f32> = vec3<f32>(0.0f);
+    var j_3 : u32 = u32(0);
+    var g_0 : vec3<f32> = _S55;
+    var sx_0 : vec3<f32> = _S55;
+    var sy_0 : vec3<f32> = _S55;
+    var sz_0 : vec3<f32> = _S55;
+    for(;;)
+    {
+        if(j_3 < _S48)
+        {
+        }
+        else
+        {
+            break;
+        }
+        if(_S49 == j_3)
+        {
+            j_3 = j_3 + u32(1);
+            continue;
+        }
+        var _S56 : vec3<f32> = pos_0[_S49].xyz - pos_0[j_3].xyz;
+        var _S57 : f32 = dot(_S56, _S56);
+        if(_S57 < 9.999999960041972e-13f)
+        {
+            j_3 = j_3 + u32(1);
+            continue;
+        }
+        var _S58 : f32 = sqrt(_S57);
+        var _S59 : f32 = vecs_0[j_3].x;
+        var _S60 : f32 = inverseSqrt(param_0[_S49].w * param_0[_S49].w + param_0[j_3].w * param_0[j_3].w);
+        var _S61 : f32 = _S60 * _S58;
+        var dv_0 : vec3<f32> = vec3<f32>((- (_S51 * charges_0[j_3] + _S59 * _S50) * ((1.128379225730896f * _S60 * exp(- _S61 * _S61) - interaction_matrix_0[_S49 * _S48 + j_3]) / _S57))) * _S56;
+        var dv_1 : vec3<f32>;
+        if(_S58 <= 25.0f)
+        {
+            var _S62 : f32 = pos_0[_S49].w + pos_0[j_3].w;
+            var _S63 : f32 = -7.5f * (_S58 - _S62) / _S62;
+            var _S64 : f32 = aux_0[j_3].y;
+            dv_1 = dv_0 + vec3<f32>(((_S54 + _S59 * param_0[j_3].z * (0.5f * _S64 + 9.99999982451670044e-15f) / pow(_S64 + 9.99999982451670044e-15f, 1.5f) * (1.0f - exp(_S64 - _S53))) * (-7.5f / (1.7724539041519165f * _S62) * exp(- _S63 * _S63)) / _S58)) * _S56;
+        }
+        else
+        {
+            dv_1 = dv_0;
+        }
+        var sx_1 : vec3<f32> = sx_0 + vec3<f32>((0.5f * dv_1.x)) * _S56;
+        var sy_1 : vec3<f32> = sy_0 + vec3<f32>((0.5f * dv_1.y)) * _S56;
+        var sz_1 : vec3<f32> = sz_0 + vec3<f32>((0.5f * dv_1.z)) * _S56;
+        g_0 = g_0 + dv_1;
+        sx_0 = sx_1;
+        sy_0 = sy_1;
+        sz_0 = sz_1;
+        j_3 = j_3 + u32(1);
+    }
+    var _S65 : u32 = u32(4) * _S49;
+    response_0[_S65] = vec4<f32>(g_0, 0.0f);
+    response_0[_S65 + u32(1)] = vec4<f32>(sx_0, 0.0f);
+    response_0[_S65 + u32(2)] = vec4<f32>(sy_0, 0.0f);
+    response_0[_S65 + u32(3)] = vec4<f32>(sz_0, 0.0f);
+    return;
+}
+
+var<workgroup> fused_q_0 : array<f32, i32(512)>;
+
+var<workgroup> fused_r_0 : array<f32, i32(512)>;
+
+var<workgroup> fused_p_0 : array<f32, i32(512)>;
+
+var<workgroup> fused_norm_0 : f32;
+
+var<workgroup> fused_done_0 : u32;
+
+var<workgroup> fused_error_0 : u32;
+
+var<workgroup> fused_steps_0 : u32;
+
+var<workgroup> fused_ap_0 : array<f32, i32(512)>;
+
+@compute
+@workgroup_size(64, 1, 1)
+fn eeq_fused(@builtin(local_invocation_index) lane_0 : u32)
+{
+    var j_4 : u32;
+    var ax_2 : f32;
+    var _S66 : u32 = config_0.dims_0.x;
+    var _S67 : bool;
+    if(_S66 == u32(0))
+    {
+        _S67 = true;
+    }
+    else
+    {
+        _S67 = _S66 > u32(512);
+    }
+    if(_S67)
+    {
+        return;
+    }
+    var _S68 : bool = (config_0.dims_0.y) == u32(1);
+    var _S69 : f32 = f32(_S66);
+    var _S70 : f32 = select(config_0.values_0.x / _S69, 0.0f, _S68);
+    var i_4 : u32 = lane_0;
+    for(;;)
+    {
+        if(i_4 < _S66)
+        {
+        }
+        else
+        {
+            break;
+        }
+        if(!_S68)
+        {
+            j_4 = u32(0);
+            ax_2 = 0.0f;
+            for(;;)
+            {
+                if(j_4 < _S66)
+                {
+                }
+                else
+                {
+                    break;
+                }
+                var ax_3 : f32 = ax_2 + interaction_matrix_0[i_4 * _S66 + j_4] * _S70;
+                j_4 = j_4 + u32(1);
+                ax_2 = ax_3;
+            }
+        }
+        else
+        {
+            ax_2 = 0.0f;
+        }
+        var _S71 : f32 = select(aux_0[i_4].x, response_0[u32(4) * i_4].x, _S68);
+        fused_q_0[i_4] = _S70;
+        fused_r_0[i_4] = _S71 - ax_2;
+        i_4 = i_4 + u32(64);
     }
     workgroupBarrier();
-    if lane==0u {
-        var mean=0.0;var r2=0.0;
-        for(var i=0u;i<n;i+=1u){mean+=fused_r[i];}
-        mean/=f32(n);
-        for(var i=0u;i<n;i+=1u) {
-            let r=fused_r[i]-mean;
-            fused_r[i]=r;fused_p[i]=r;r2+=r*r;
+    var _S72 : bool = lane_0 == u32(0);
+    var correction_0 : f32;
+    if(_S72)
+    {
+        i_4 = u32(0);
+        ax_2 = 0.0f;
+        for(;;)
+        {
+            if(i_4 < _S66)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var mean_6 : f32 = ax_2 + fused_r_0[i_4];
+            i_4 = i_4 + u32(1);
+            ax_2 = mean_6;
         }
-        fused_norm=r2;fused_done=select(0u,1u,sqrt(r2)<=config.values.y);
-        fused_error=0u;fused_steps=0u;
+        var mean_7 : f32 = ax_2 / _S69;
+        i_4 = u32(0);
+        correction_0 = 0.0f;
+        for(;;)
+        {
+            if(i_4 < _S66)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S73 : f32 = fused_r_0[i_4] - mean_7;
+            fused_r_0[i_4] = _S73;
+            fused_p_0[i_4] = _S73;
+            var r2_0 : f32 = correction_0 + _S73 * _S73;
+            i_4 = i_4 + u32(1);
+            correction_0 = r2_0;
+        }
+        fused_norm_0 = correction_0;
+        fused_done_0 = select(u32(0), u32(1), (sqrt(correction_0)) <= (config_0.values_0.y));
+        fused_error_0 = u32(0);
+        fused_steps_0 = u32(0);
     }
     workgroupBarrier();
-    for(var iter=0u;iter<config.dims.z;iter+=1u) {
-        if fused_done!=0u{break;}
-        for(var i=lane;i<n;i+=64u) {
-            var ap=0.0;
-            for(var j=0u;j<n;j+=1u){ap+=matrix[i*n+j]*fused_p[j];}
-            fused_ap[i]=ap;
+    var iter_0 : u32 = u32(0);
+    for(;;)
+    {
+        if(iter_0 < (config_0.dims_0.z))
+        {
+        }
+        else
+        {
+            break;
+        }
+        if(fused_done_0 != u32(0))
+        {
+            break;
+        }
+        i_4 = lane_0;
+        for(;;)
+        {
+            if(i_4 < _S66)
+            {
+            }
+            else
+            {
+                break;
+            }
+            j_4 = u32(0);
+            ax_2 = 0.0f;
+            for(;;)
+            {
+                if(j_4 < _S66)
+                {
+                }
+                else
+                {
+                    break;
+                }
+                var ap_2 : f32 = ax_2 + interaction_matrix_0[i_4 * _S66 + j_4] * fused_p_0[j_4];
+                j_4 = j_4 + u32(1);
+                ax_2 = ap_2;
+            }
+            fused_ap_0[i_4] = ax_2;
+            i_4 = i_4 + u32(64);
         }
         workgroupBarrier();
-        if lane==0u {
-            var denom=0.0;var mean_ap=0.0;
-            for(var i=0u;i<n;i+=1u){
-                denom+=fused_p[i]*fused_ap[i];mean_ap+=fused_ap[i];
+        if(_S72)
+        {
+            j_4 = u32(0);
+            ax_2 = 0.0f;
+            correction_0 = 0.0f;
+            for(;;)
+            {
+                if(j_4 < _S66)
+                {
+                }
+                else
+                {
+                    break;
+                }
+                var denom_0 : f32 = ax_2 + fused_p_0[j_4] * fused_ap_0[j_4];
+                var mean_ap_0 : f32 = correction_0 + fused_ap_0[j_4];
+                j_4 = j_4 + u32(1);
+                ax_2 = denom_0;
+                correction_0 = mean_ap_0;
             }
-            if !finite(denom)||denom<=0.0||fused_norm<=0.0 {
-                fused_done=2u;fused_error=2u;
-            }else{
-                let alpha=fused_norm/denom;mean_ap/=f32(n);
-                var mean_r=0.0;
-                for(var i=0u;i<n;i+=1u){
-                    fused_q[i]+=alpha*fused_p[i];
-                    fused_r[i]-=alpha*(fused_ap[i]-mean_ap);
-                    mean_r+=fused_r[i];
+            if(!finite_0(ax_2))
+            {
+                _S67 = true;
+            }
+            else
+            {
+                _S67 = ax_2 <= 0.0f;
+            }
+            var _S74 : bool;
+            if(_S67)
+            {
+                _S74 = true;
+            }
+            else
+            {
+                _S74 = fused_norm_0 <= 0.0f;
+            }
+            if(_S74)
+            {
+                fused_done_0 = u32(2);
+                fused_error_0 = u32(2);
+            }
+            else
+            {
+                var _S75 : f32 = fused_norm_0 / ax_2;
+                var mean_ap_1 : f32 = correction_0 / _S69;
+                var i_5 : u32 = u32(0);
+                var mean_r_0 : f32 = 0.0f;
+                for(;;)
+                {
+                    if(i_5 < _S66)
+                    {
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    fused_q_0[i_5] = fused_q_0[i_5] + _S75 * fused_p_0[i_5];
+                    var _S76 : f32 = fused_r_0[i_5] - _S75 * (fused_ap_0[i_5] - mean_ap_1);
+                    fused_r_0[i_5] = _S76;
+                    var mean_r_1 : f32 = mean_r_0 + _S76;
+                    i_5 = i_5 + u32(1);
+                    mean_r_0 = mean_r_1;
                 }
-                mean_r/=f32(n);var norm=0.0;
-                for(var i=0u;i<n;i+=1u) {
-                    fused_r[i]-=mean_r;norm+=fused_r[i]*fused_r[i];
+                var mean_r_2 : f32 = mean_r_0 / _S69;
+                var i_6 : u32 = u32(0);
+                var norm_4 : f32 = 0.0f;
+                for(;;)
+                {
+                    if(i_6 < _S66)
+                    {
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    var _S77 : f32 = fused_r_0[i_6] - mean_r_2;
+                    fused_r_0[i_6] = _S77;
+                    var norm_5 : f32 = norm_4 + _S77 * _S77;
+                    i_6 = i_6 + u32(1);
+                    norm_4 = norm_5;
                 }
-                let beta=norm/fused_norm;
-                fused_norm=norm;fused_steps+=1u;
-                if sqrt(norm)<=config.values.y {fused_done=1u;}
-                else {
-                    for(var i=0u;i<n;i+=1u){fused_p[i]=fused_r[i]+beta*fused_p[i];}
+                var _S78 : f32 = norm_4 / fused_norm_0;
+                fused_norm_0 = norm_4;
+                fused_steps_0 = fused_steps_0 + u32(1);
+                if((sqrt(norm_4)) <= (config_0.values_0.y))
+                {
+                    fused_done_0 = u32(1);
+                }
+                else
+                {
+                    var i_7 : u32 = u32(0);
+                    for(;;)
+                    {
+                        if(i_7 < _S66)
+                        {
+                        }
+                        else
+                        {
+                            break;
+                        }
+                        fused_p_0[i_7] = fused_r_0[i_7] + _S78 * fused_p_0[i_7];
+                        i_7 = i_7 + u32(1);
+                    }
                 }
             }
         }
         workgroupBarrier();
+        iter_0 = iter_0 + u32(1);
     }
-    if lane==0u {
-        var sum=0.0;var correction=0.0;
-        for(var i=0u;i<n;i+=1u) {
-            let v=fused_q[i];let next=sum+v;
-            if abs(sum)>=abs(v){correction+=(sum-next)+v;}
-            else{correction+=(v-next)+sum;}
-            sum=next;
+    if(_S72)
+    {
+        ax_2 = 0.0f;
+        i_4 = u32(0);
+        correction_0 = 0.0f;
+        for(;;)
+        {
+            if(i_4 < _S66)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S79 : f32 = fused_q_0[i_4];
+            var _S80 : f32 = ax_2 + fused_q_0[i_4];
+            if((abs(ax_2)) >= (abs(fused_q_0[i_4])))
+            {
+                correction_0 = correction_0 + (ax_2 - _S80 + _S79);
+            }
+            else
+            {
+                correction_0 = correction_0 + (_S79 - _S80 + ax_2);
+            }
+            var i_8 : u32 = i_4 + u32(1);
+            ax_2 = _S80;
+            i_4 = i_8;
         }
-        let needed=select(config.values.x,0.0,adjoint);
-        let shift=(needed-(sum+correction))/f32(n);
-        for(var i=0u;i<n;i+=1u) {
-            let x=fused_q[i]+shift;
-            vecs[i].x=x;
-            if !adjoint {charges[i]=x;}
+        var _S81 : f32 = (select(config_0.values_0.x, 0.0f, _S68) - (ax_2 + correction_0)) / _S69;
+        i_4 = u32(0);
+        for(;;)
+        {
+            if(i_4 < _S66)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S82 : f32 = fused_q_0[i_4] + _S81;
+            vecs_0[i_4][i32(0)] = _S82;
+            if(!_S68)
+            {
+                charges_0[i_4] = _S82;
+            }
+            i_4 = i_4 + u32(1);
         }
-        control[0]=vec4<f32>(fused_norm,select(0.0,1.0,fused_done==1u),f32(fused_steps),f32(fused_error));
+        control_0[i32(0)] = vec4<f32>(fused_norm_0, select(0.0f, 1.0f, fused_done_0 == u32(1)), f32(fused_steps_0), f32(fused_error_0));
     }
+    return;
 }

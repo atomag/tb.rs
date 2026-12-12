@@ -1,7 +1,7 @@
 //! Native-f32 SCF primitives and their WebGPU kernels.
 //!
-//! Existing kernels retain canonical Slang sources with checked-in generated
-//! WGSL. New kernels may use canonical direct WGSL under `shaders/native_f32/wgsl`.
+//! Edit Slang sources under `shaders/native_f32/slang`. The shader catalog uses
+//! generated WGSL and the remaining hand-written infrastructure and FloatFloat modules.
 
 #[path = "../../xtb/gxtb/backend/cpu_f32/gxtb_acp.rs"]
 mod gxtb_acp;

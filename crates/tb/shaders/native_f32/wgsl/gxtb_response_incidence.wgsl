@@ -1,54 +1,246 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
-// Integer-incidence gather for direct physical response records. Source indices
-// address scalar components of the existing 128/160-byte response ABI. There are
-// no fitted weights, CPU derivatives or symbolic Term coefficients in this ABI.
-// One workgroup per destination; repeated images/endpoints simply occur twice.
-// Accumulation mode adds a subsequent physical owner without mapping its output.
-// counts.w is a private host-validated zero rounding mask, matching the existing
-// double-single response kernels. Branching on it here would allow fast-math
-// backends to erase the rounding boundaries needed by error-free two_sum.
-struct Params {counts:vec4<u32>,}; // rows,source scalar count,accumulate,opaque zero
-@group(0) @binding(0) var<uniform> params:Params;
-@group(0) @binding(1) var<storage,read> offsets:array<u32>;
-@group(0) @binding(2) var<storage,read> indices:array<u32>;
-@group(0) @binding(3) var<storage,read> values:array<f32>;
-@group(0) @binding(4) var<storage,read_write> output:array<vec2<f32>>;
-@group(0) @binding(5) var<storage,read_write> status:atomic<u32>;
-var<workgroup> partial:array<vec2<f32>,64>;
-var<workgroup> invalid:array<u32,64>;
-fn finite2(v:vec2<f32>)->bool {return all((bitcast<vec2<u32>>(v)&vec2<u32>(0x7f800000u))!=vec2<u32>(0x7f800000u));}
-fn rounded(v:f32)->f32 {return bitcast<f32>(bitcast<u32>(v)^params.counts.w);}
-fn two_sum(a:f32,b:f32)->vec2<f32> {
-    let s=rounded(a+b);let t=rounded(s-a);
-    return vec2<f32>(s,rounded(rounded(a-rounded(s-t))+rounded(b-t)));
+// Generated from Slang source `gxtb_response_incidence.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
+
+struct Params_std140_0
+{
+    @align(16) counts_0 : vec4<u32>,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : Params_std140_0;
+@binding(4) @group(0) var<storage, read_write> output_0 : array<vec2<f32>>;
+
+@binding(5) @group(0) var<storage, read_write> status_0 : array<atomic<u32>>;
+
+@binding(1) @group(0) var<storage, read> offsets_0 : array<u32>;
+
+@binding(3) @group(0) var<storage, read> values_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read> indices_0 : array<u32>;
+
+fn output_length_0() -> u32
+{
+    var _S1 : vec2<u32> = vec2<u32>(arrayLength(&output_0), 8);
+    return _S1.x;
 }
-fn add_ds(a:vec2<f32>,b:vec2<f32>)->vec2<f32> {let s=two_sum(a.x,b.x);return two_sum(s.x,rounded(rounded(s.y+a.y)+b.y));}
-@compute @workgroup_size(64,1,1)
-fn gxtb_response_incidence_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
-    let row=group.x+group.y*grid.x;if row>=params.counts.x {return;}
-    if row>=arrayLength(&output) {atomicOr(&status,1u);return;}
-    if arrayLength(&offsets)<2u||row>=arrayLength(&offsets)-1u||params.counts.y>arrayLength(&values)||params.counts.z>1u {
-        if lane==0u {output[row]=vec2<f32>(0.0);atomicOr(&status,1u);}return;
+
+fn offsets_length_0() -> u32
+{
+    var _S2 : vec2<u32> = vec2<u32>(arrayLength(&offsets_0), 4);
+    return _S2.x;
+}
+
+fn values_length_0() -> u32
+{
+    var _S3 : vec2<u32> = vec2<u32>(arrayLength(&values_0), 4);
+    return _S3.x;
+}
+
+fn indices_length_0() -> u32
+{
+    var _S4 : vec2<u32> = vec2<u32>(arrayLength(&indices_0), 4);
+    return _S4.x;
+}
+
+fn finite2_0( v_0 : vec2<f32>) -> bool
+{
+    var _S5 : vec2<u32> = vec2<u32>(u32(2139095040));
+    return (all(((((bitcast<vec2<u32>>((v_0))) & (_S5))) != _S5)));
+}
+
+fn rounded_0( v_1 : f32) -> f32
+{
+    return (bitcast<f32>((((bitcast<u32>((v_1))) ^ ((params_0.counts_0.w))))));
+}
+
+fn two_sum_0( a_0 : f32,  b_0 : f32) -> vec2<f32>
+{
+    var _S6 : f32 = rounded_0(a_0 + b_0);
+    var _S7 : f32 = rounded_0(_S6 - a_0);
+    return vec2<f32>(_S6, rounded_0(rounded_0(a_0 - rounded_0(_S6 - _S7)) + rounded_0(b_0 - _S7)));
+}
+
+fn add_ds_0( a_1 : vec2<f32>,  b_1 : vec2<f32>) -> vec2<f32>
+{
+    var _S8 : vec2<f32> = two_sum_0(a_1.x, b_1.x);
+    return two_sum_0(_S8.x, rounded_0(rounded_0(_S8.y + a_1.y) + b_1.y));
+}
+
+var<workgroup> partial_0 : array<vec2<f32>, i32(64)>;
+
+var<workgroup> invalid_0 : array<u32, i32(64)>;
+
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_response_incidence_main( _S9 : computeInput_0, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+{
+    var sum_0 : vec2<f32>;
+    var bad_0 : u32;
+    var _S10 : u32 = group_0.x + group_0.y * _S9.grid_0.x;
+    if(_S10 >= (params_0.counts_0.x))
+    {
+        return;
     }
-    let first=offsets[row];let end=offsets[row+1u];
-    if first>end||end>arrayLength(&indices) {if lane==0u {output[row]=vec2<f32>(0.0);atomicOr(&status,1u);}return;}
-    var sum=vec2<f32>(0.0);var bad=0u;let length=end-first;
-    // Difference-bounded indexing avoids first+lane and final-stride overflow.
-    for(var local=lane;local<length;) {
-        let source=indices[first+local];
-        if source>=params.counts.y {bad|=1u;} else {
-            let v=vec2<f32>(values[source],0.0);if !finite2(v) {bad|=4u;}else {sum=add_ds(sum,v);}
+    var _S11 : u32 = output_length_0();
+    if(_S10 >= _S11)
+    {
+        var _S12 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S13 : u32 = offsets_length_0();
+    var _S14 : bool;
+    if(_S13 < u32(2))
+    {
+        _S14 = true;
+    }
+    else
+    {
+        _S14 = _S10 >= (_S13 - u32(1));
+    }
+    if(_S14)
+    {
+        _S14 = true;
+    }
+    else
+    {
+        _S14 = (params_0.counts_0.y) > (values_length_0());
+    }
+    if(_S14)
+    {
+        _S14 = true;
+    }
+    else
+    {
+        _S14 = (params_0.counts_0.z) > u32(1);
+    }
+    if(_S14)
+    {
+        if(lane_0 == u32(0))
+        {
+            output_0[_S10] = vec2<f32>(0.0f);
+            var _S15 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
         }
-        if length-local<=64u {break;}local+=64u;
+        return;
     }
-    partial[lane]=sum;invalid[lane]=bad;workgroupBarrier();
-    for(var stride=32u;stride>0u;stride/=2u) {
-        if lane<stride {partial[lane]=add_ds(partial[lane],partial[lane+stride]);invalid[lane]|=invalid[lane+stride];}
+    var _S16 : u32 = offsets_0[_S10];
+    var _S17 : u32 = offsets_0[_S10 + u32(1)];
+    if(_S16 > _S17)
+    {
+        _S14 = true;
+    }
+    else
+    {
+        _S14 = _S17 > (indices_length_0());
+    }
+    if(_S14)
+    {
+        if(lane_0 == u32(0))
+        {
+            output_0[_S10] = vec2<f32>(0.0f);
+            var _S18 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        }
+        return;
+    }
+    var _S19 : vec2<f32> = vec2<f32>(0.0f);
+    var _S20 : u32 = _S17 - _S16;
+    var sum_1 : vec2<f32> = _S19;
+    var local_0 : u32 = lane_0;
+    var bad_1 : u32 = u32(0);
+    for(;;)
+    {
+        if(local_0 < _S20)
+        {
+        }
+        else
+        {
+            sum_0 = sum_1;
+            bad_0 = bad_1;
+            break;
+        }
+        var _S21 : u32 = indices_0[_S16 + local_0];
+        if(_S21 >= (params_0.counts_0.y))
+        {
+            var bad_2 : u32 = (bad_1 | (u32(1)));
+            sum_0 = sum_1;
+            bad_0 = bad_2;
+        }
+        else
+        {
+            var _S22 : vec2<f32> = vec2<f32>(values_0[_S21], 0.0f);
+            if(!finite2_0(_S22))
+            {
+                var bad_3 : u32 = (bad_1 | (u32(4)));
+                sum_0 = sum_1;
+                bad_0 = bad_3;
+            }
+            else
+            {
+                sum_0 = add_ds_0(sum_1, _S22);
+                bad_0 = bad_1;
+            }
+        }
+        if((_S20 - local_0) <= u32(64))
+        {
+            break;
+        }
+        var local_1 : u32 = local_0 + u32(64);
+        sum_1 = sum_0;
+        local_0 = local_1;
+        bad_1 = bad_0;
+    }
+    partial_0[lane_0] = sum_0;
+    invalid_0[lane_0] = bad_0;
+    workgroupBarrier();
+    var stride_0 : u32 = u32(32);
+    for(;;)
+    {
+        if(stride_0 > u32(0))
+        {
+        }
+        else
+        {
+            break;
+        }
+        if(lane_0 < stride_0)
+        {
+            partial_0[lane_0] = add_ds_0(partial_0[lane_0], partial_0[lane_0 + stride_0]);
+            invalid_0[lane_0] = ((invalid_0[lane_0]) | ((invalid_0[lane_0 + stride_0])));
+        }
         workgroupBarrier();
+        stride_0 = stride_0 / u32(2);
     }
-    if lane==0u {
-        var value=partial[0];if params.counts.z==1u {value=add_ds(output[row],value);}
-        var flags=invalid[0];if !finite2(value) {flags|=8u;}
-        if flags!=0u {atomicOr(&status,flags);value=vec2<f32>(0.0);}output[row]=value;
+    if(lane_0 == u32(0))
+    {
+        var value_0 : vec2<f32> = partial_0[i32(0)];
+        var value_1 : vec2<f32>;
+        if((params_0.counts_0.z) == u32(1))
+        {
+            value_1 = add_ds_0(output_0[_S10], value_0);
+        }
+        else
+        {
+            value_1 = value_0;
+        }
+        var flags_0 : u32 = invalid_0[i32(0)];
+        var flags_1 : u32;
+        if(!finite2_0(value_1))
+        {
+            flags_1 = (flags_0 | (u32(8)));
+        }
+        else
+        {
+            flags_1 = flags_0;
+        }
+        if(flags_1 != u32(0))
+        {
+            var _S23 : u32 = atomicOr(&(status_0[i32(0)]), flags_1);
+            value_1 = _S19;
+        }
+        output_0[_S10] = value_1;
     }
+    return;
 }

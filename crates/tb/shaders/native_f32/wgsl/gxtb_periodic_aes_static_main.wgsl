@@ -1,237 +1,647 @@
-// Canonical direct WGSL source: gxtb_periodic_aes_static_main.wgsl
-// Geometry-static periodic g-xTB AES producer. Each invocation owns one
-// target/source atom pair and reconstructs the sd/dd/sq Ewald operator directly
-// from compact Wigner-Seitz, direct-space, and reciprocal-space geometry.
-// DQ/QQ follow SI116 and multipole/periodic_higher.rs with separate 80/10-Bohr
-// real-space support. Packed pair layout: SD3, DD9, SQ6, DQ18, QQ36.
+// Generated from Slang source `gxtb_periodic_aes_static_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-const PI: f32 = 3.14159265358979323846;
-const SQRT_PI: f32 = 1.7724538509055160273;
-const EPS: f32 = 1.4901161193847656e-8;
-const ERF_P: f32 = 0.3275911;
-const ERF_A1: f32 = 0.254829592;
-const ERF_A2: f32 = -0.284496736;
-const ERF_A3: f32 = 1.421413741;
-const ERF_A4: f32 = -1.453152027;
-const ERF_A5: f32 = 1.061405429;
-
-struct Params {
-    meta0: vec4<u32>, // nat, positions offset, reference offset, response offset
-    meta1: vec4<u32>, // direct offset/count, reciprocal offset/count
-    meta2: vec4<u32>, // WS offset, image-index base, reserved, reserved
-    value0: vec4<u32>, // alpha, volume, k3, k5 as f32 bits
-    value1: vec4<u32>, // k3s, k5s, weight_sd, weight_dd as f32 bits
-    value2: vec4<u32>, // weight_sq, reserved...
-    higher0: vec4<u32>, // real-space image offset/count, k7,k9
-    higher1: vec4<u32>, // k7s,k9s,weight_dq,weight_qq
+struct Params_std140_0
+{
+    @align(16) meta0_0 : vec4<u32>,
+    @align(16) meta1_0 : vec4<u32>,
+    @align(16) meta2_0 : vec4<u32>,
+    @align(16) value0_0 : vec4<u32>,
+    @align(16) value1_0 : vec4<u32>,
+    @align(16) value2_0 : vec4<u32>,
+    @align(16) higher0_0 : vec4<u32>,
+    @align(16) higher1_0 : vec4<u32>,
 };
 
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> fdata: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> idata: array<u32>;
-@group(0) @binding(3) var<storage, read_write> output: array<f32>;
+@binding(0) @group(0) var<uniform> params_0 : Params_std140_0;
+@binding(2) @group(0) var<storage, read> idata_0 : array<u32>;
 
-fn scalar_data(offset: u32, index: u32) -> f32 {
-    let packed = fdata[offset + index / 4u];
-    let lane = index & 3u;
-    if lane == 0u { return packed.x; }
-    if lane == 1u { return packed.y; }
-    if lane == 2u { return packed.z; }
-    return packed.w;
+@binding(1) @group(0) var<storage, read> fdata_0 : array<vec4<f32>>;
+
+@binding(3) @group(0) var<storage, read_write> output_0 : array<f32>;
+
+fn scalar_data_0( offset_0 : u32,  index_0 : u32) -> f32
+{
+    var _S1 : vec4<f32> = fdata_0[offset_0 + index_0 / u32(4)];
+    var _S2 : u32 = (index_0 & (u32(3)));
+    if(_S2 == u32(0))
+    {
+        return _S1.x;
+    }
+    if(_S2 == u32(1))
+    {
+        return _S1.y;
+    }
+    if(_S2 == u32(2))
+    {
+        return _S1.z;
+    }
+    return _S1.w;
 }
 
-fn portable_erf(value: f32) -> f32 {
-    let magnitude = abs(value);
-    if magnitude == 0.0 { return 0.0; }
-    let t = 1.0 / (1.0 + ERF_P * magnitude);
-    let polynomial = t * (
-        ERF_A1 + t * (ERF_A2 + t * (ERF_A3 + t * (ERF_A4 + t * ERF_A5))));
-    let result = 1.0 - polynomial * exp(-magnitude * magnitude);
-    return select(result, -result, value < 0.0);
+fn portable_erf_0( value_0 : f32) -> f32
+{
+    var _S3 : f32 = abs(value_0);
+    if(_S3 == 0.0f)
+    {
+        return 0.0f;
+    }
+    var _S4 : f32 = 1.0f / (1.0f + 0.32759109139442444f * _S3);
+    var _S5 : f32 = 1.0f - _S4 * (0.25482958555221558f + _S4 * (-0.2844967246055603f + _S4 * (1.42141377925872803f + _S4 * (-1.45315206050872803f + _S4 * 1.06140542030334473f)))) * exp(- _S3 * _S3);
+    return select(_S5, - _S5, value_0 < 0.0f);
 }
 
-fn damping(amplitude: f32, slope: f32, distance: f32, reference: f32) -> f32 {
-    return 0.5 * amplitude * (1.0 - portable_erf(-slope * (distance - reference)));
+fn damping_0( amplitude_0 : f32,  slope_0 : f32,  distance_0 : f32,  reference_0 : f32) -> f32
+{
+    return 0.5f * amplitude_0 * (1.0f - portable_erf_0(- slope_0 * (distance_0 - reference_0)));
 }
 
-fn add_kahan(sum: ptr<function, array<f32, 18>>, correction: ptr<function, array<f32, 18>>,
-    index: u32, value: f32) {
-    let adjusted = value - (*correction)[index];
-    let updated = (*sum)[index] + adjusted;
-    (*correction)[index] = (updated - (*sum)[index]) - adjusted;
-    (*sum)[index] = updated;
+fn add_kahan_0( sum_0 : ptr<function, array<f32, i32(18)>>,  correction_0 : ptr<function, array<f32, i32(18)>>,  index_1 : u32,  value_1 : f32)
+{
+    var _S6 : f32 = value_1 - (*correction_0)[index_1];
+    var _S7 : f32 = (*sum_0)[index_1] + _S6;
+    (*correction_0)[index_1] = _S7 - (*sum_0)[index_1] - _S6;
+    (*sum_0)[index_1] = _S7;
+    return;
 }
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_periodic_aes_static_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let nat = params.meta0.x;
-    let pair = gid.x;
-    if pair >= nat * nat { return; }
-    let target_atom = pair / nat;
-    let source_atom = pair - target_atom * nat;
-    let geometry_pair = source_atom * nat + target_atom;
-    let range_start = geometry_pair*params.meta2.z+1u;
-    let range_end = range_start+idata[range_start-1u];
-    if range_end <= range_start { return; }
-    let image_count = range_end - range_start;
-    let wsw = 1.0 / f32(image_count);
-
-    let alpha = bitcast<f32>(params.value0.x);
-    let volume = bitcast<f32>(params.value0.y);
-    let k3 = bitcast<f32>(params.value0.z);
-    let k5 = bitcast<f32>(params.value0.w);
-    let k3s = bitcast<f32>(params.value1.x);
-    let k5s = bitcast<f32>(params.value1.y);
-    let weight_sd = bitcast<f32>(params.value1.z);
-    let weight_dd = bitcast<f32>(params.value1.w);
-    let weight_sq = bitcast<f32>(params.value2.x);
-    let target_scale = scalar_data(params.meta0.w, target_atom);
-    let source_scale = scalar_data(params.meta0.w, source_atom);
-    let reference = scalar_data(params.meta0.z, pair);
-    let position_source = fdata[params.meta0.y + source_atom].xyz;
-    let position_target = fdata[params.meta0.y + target_atom].xyz;
-    // Preserve exact central-self geometry even when floating-point image
-    // arithmetic is reassociated by the backend (tblite Ewald self exclusion).
-    let atom_displacement = select(
-        position_source - position_target,
-        vec3<f32>(0.0),
-        source_atom == target_atom,
-    );
-    let fac = 4.0 * PI / volume;
-    let alpha2 = alpha * alpha;
-
-    var sums: array<f32, 18>;
-    var corrections: array<f32, 18>;
-    for (var image_record = range_start; image_record < range_end; image_record += 1u) {
-        let image = idata[image_record];
-        let rij = atom_displacement - fdata[params.meta2.x + image].xyz;
-        var local: array<f32, 18>;
-        local[3u] = k5 * fac / 6.0;
-        local[7u] = k5 * fac / 6.0;
-        local[11u] = k5 * fac / 6.0;
-        local[12u] = -k5 * fac / 9.0;
-        local[14u] = -k5 * fac / 9.0;
-        local[17u] = -k5 * fac / 9.0;
-
-        for (var itr = 0u; itr < params.meta1.w; itr += 1u) {
-            let g = fdata[params.meta1.z + itr].xyz;
-            let g2 = dot(g, g);
-            if g2 < EPS { continue; }
-            let gv = dot(rij, g);
-            let expk = fac * exp(-0.25 * g2 / alpha2) / g2;
-            let sink = sin(gv) * expk;
-            let cosk = cos(gv) * expk;
-            // Full +/-G grid: SD=-grad(B), DD=-Hess(B), SQ=Hess(B)/3.
-            // Physical coefficients match coulomb::gxtb_amat_sdq_rec_3d.
-            local[0u] += k3 * g.x * sink;
-            local[1u] += k3 * g.y * sink;
-            local[2u] += k3 * g.z * sink;
-            for (var a = 0u; a < 3u; a += 1u) {
-                for (var b = 0u; b < 3u; b += 1u) {
-                    local[3u + a * 3u + b] += k5 * g[a] * g[b] * cosk;
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_periodic_aes_static_main(@builtin(global_invocation_id) gid_0 : vec3<u32>)
+{
+    var itr_0 : u32;
+    var itr_1 : u32;
+    var a_0 : u32;
+    var b_0 : u32;
+    var scaled_0 : f32;
+    var _S8 : u32 = params_0.meta0_0.x;
+    var _S9 : u32 = gid_0.x;
+    if(_S9 >= (_S8 * _S8))
+    {
+        return;
+    }
+    var _S10 : u32 = _S9 / _S8;
+    var _S11 : u32 = _S9 - _S10 * _S8;
+    var _S12 : u32 = (_S11 * _S8 + _S10) * params_0.meta2_0.z + u32(1);
+    var _S13 : u32 = _S12 + idata_0[_S12 - u32(1)];
+    if(_S13 <= _S12)
+    {
+        return;
+    }
+    var _S14 : f32 = 1.0f / f32(_S13 - _S12);
+    var _S15 : f32 = (bitcast<f32>((params_0.value0_0.x)));
+    var _S16 : f32 = (bitcast<f32>((params_0.value0_0.y)));
+    var _S17 : f32 = (bitcast<f32>((params_0.value0_0.z)));
+    var _S18 : f32 = (bitcast<f32>((params_0.value0_0.w)));
+    var _S19 : f32 = (bitcast<f32>((params_0.value1_0.x)));
+    var _S20 : f32 = (bitcast<f32>((params_0.value1_0.y)));
+    var _S21 : f32 = (bitcast<f32>((params_0.value1_0.z)));
+    var _S22 : f32 = (bitcast<f32>((params_0.value1_0.w)));
+    var _S23 : f32 = (bitcast<f32>((params_0.value2_0.x)));
+    var _S24 : f32 = scalar_data_0(params_0.meta0_0.w, _S10);
+    var _S25 : f32 = scalar_data_0(params_0.meta0_0.w, _S11);
+    var _S26 : f32 = scalar_data_0(params_0.meta0_0.z, _S9);
+    var _S27 : vec3<f32> = select(fdata_0[params_0.meta0_0.y + _S11].xyz - fdata_0[params_0.meta0_0.y + _S10].xyz, vec3<f32>(0.0f), _S11 == _S10);
+    var _S28 : f32 = 12.56637096405029297f / _S16;
+    var _S29 : f32 = _S15 * _S15;
+    var sums_0 : array<f32, i32(18)>;
+    sums_0[i32(0)] = 0.0f;
+    sums_0[i32(1)] = 0.0f;
+    sums_0[i32(2)] = 0.0f;
+    sums_0[i32(3)] = 0.0f;
+    sums_0[i32(4)] = 0.0f;
+    sums_0[i32(5)] = 0.0f;
+    sums_0[i32(6)] = 0.0f;
+    sums_0[i32(7)] = 0.0f;
+    sums_0[i32(8)] = 0.0f;
+    sums_0[i32(9)] = 0.0f;
+    sums_0[i32(10)] = 0.0f;
+    sums_0[i32(11)] = 0.0f;
+    sums_0[i32(12)] = 0.0f;
+    sums_0[i32(13)] = 0.0f;
+    sums_0[i32(14)] = 0.0f;
+    sums_0[i32(15)] = 0.0f;
+    sums_0[i32(16)] = 0.0f;
+    sums_0[i32(17)] = 0.0f;
+    var corrections_0 : array<f32, i32(18)>;
+    corrections_0[i32(0)] = 0.0f;
+    corrections_0[i32(1)] = 0.0f;
+    corrections_0[i32(2)] = 0.0f;
+    corrections_0[i32(3)] = 0.0f;
+    corrections_0[i32(4)] = 0.0f;
+    corrections_0[i32(5)] = 0.0f;
+    corrections_0[i32(6)] = 0.0f;
+    corrections_0[i32(7)] = 0.0f;
+    corrections_0[i32(8)] = 0.0f;
+    corrections_0[i32(9)] = 0.0f;
+    corrections_0[i32(10)] = 0.0f;
+    corrections_0[i32(11)] = 0.0f;
+    corrections_0[i32(12)] = 0.0f;
+    corrections_0[i32(13)] = 0.0f;
+    corrections_0[i32(14)] = 0.0f;
+    corrections_0[i32(15)] = 0.0f;
+    corrections_0[i32(16)] = 0.0f;
+    corrections_0[i32(17)] = 0.0f;
+    var image_record_0 : u32 = _S12;
+    for(;;)
+    {
+        if(image_record_0 < _S13)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S30 : vec3<f32> = _S27 - fdata_0[params_0.meta2_0.x + idata_0[image_record_0]].xyz;
+        var local_0 : array<f32, i32(18)>;
+        local_0[i32(0)] = 0.0f;
+        local_0[i32(1)] = 0.0f;
+        local_0[i32(2)] = 0.0f;
+        local_0[i32(3)] = 0.0f;
+        local_0[i32(4)] = 0.0f;
+        local_0[i32(5)] = 0.0f;
+        local_0[i32(6)] = 0.0f;
+        local_0[i32(7)] = 0.0f;
+        local_0[i32(8)] = 0.0f;
+        local_0[i32(9)] = 0.0f;
+        local_0[i32(10)] = 0.0f;
+        local_0[i32(11)] = 0.0f;
+        local_0[i32(12)] = 0.0f;
+        local_0[i32(13)] = 0.0f;
+        local_0[i32(14)] = 0.0f;
+        local_0[i32(15)] = 0.0f;
+        local_0[i32(16)] = 0.0f;
+        local_0[i32(17)] = 0.0f;
+        var _S31 : f32 = _S18 * _S28;
+        local_0[u32(3)] = _S31 / 6.0f;
+        local_0[u32(7)] = _S31 / 6.0f;
+        local_0[u32(11)] = _S31 / 6.0f;
+        var _S32 : f32 = - _S18 * _S28;
+        local_0[u32(12)] = _S32 / 9.0f;
+        local_0[u32(14)] = _S32 / 9.0f;
+        local_0[u32(17)] = _S32 / 9.0f;
+        itr_0 = u32(0);
+        for(;;)
+        {
+            if(itr_0 < (params_0.meta1_0.w))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S33 : vec3<f32> = fdata_0[params_0.meta1_0.z + itr_0].xyz;
+            var _S34 : f32 = dot(_S33, _S33);
+            if(_S34 < 1.49011611938476562e-08f)
+            {
+                itr_0 = itr_0 + u32(1);
+                continue;
+            }
+            var _S35 : f32 = dot(_S30, _S33);
+            var _S36 : f32 = _S28 * exp(-0.25f * _S34 / _S29) / _S34;
+            var _S37 : f32 = sin(_S35) * _S36;
+            var _S38 : f32 = cos(_S35) * _S36;
+            var _S39 : f32 = _S33.x;
+            local_0[u32(0)] = local_0[u32(0)] + _S17 * _S39 * _S37;
+            var _S40 : f32 = _S33.y;
+            local_0[u32(1)] = local_0[u32(1)] + _S17 * _S40 * _S37;
+            var _S41 : f32 = _S33.z;
+            local_0[u32(2)] = local_0[u32(2)] + _S17 * _S41 * _S37;
+            a_0 = u32(0);
+            for(;;)
+            {
+                if(a_0 < u32(3))
+                {
+                }
+                else
+                {
+                    break;
+                }
+                b_0 = u32(0);
+                for(;;)
+                {
+                    if(b_0 < u32(3))
+                    {
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    local_0[u32(3) + a_0 * u32(3) + b_0] = local_0[u32(3) + a_0 * u32(3) + b_0] + _S18 * _S33[a_0] * _S33[b_0] * _S38;
+                    b_0 = b_0 + u32(1);
+                }
+                a_0 = a_0 + u32(1);
+            }
+            local_0[u32(12)] = local_0[u32(12)] - _S18 * _S39 * _S39 * _S38 / 3.0f;
+            var _S42 : f32 = _S18 * 2.0f;
+            var _S43 : f32 = _S42 * _S39;
+            local_0[u32(13)] = local_0[u32(13)] - _S43 * _S40 * _S38 / 3.0f;
+            local_0[u32(14)] = local_0[u32(14)] - _S18 * _S40 * _S40 * _S38 / 3.0f;
+            local_0[u32(15)] = local_0[u32(15)] - _S43 * _S41 * _S38 / 3.0f;
+            local_0[u32(16)] = local_0[u32(16)] - _S42 * _S40 * _S41 * _S38 / 3.0f;
+            local_0[u32(17)] = local_0[u32(17)] - _S18 * _S41 * _S41 * _S38 / 3.0f;
+            itr_0 = itr_0 + u32(1);
+        }
+        itr_1 = u32(0);
+        for(;;)
+        {
+            if(itr_1 < (params_0.meta1_0.y))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S44 : vec3<f32> = _S30 + fdata_0[params_0.meta1_0.x + itr_1].xyz;
+            var _S45 : f32 = dot(_S44, _S44);
+            if(_S45 < 2.22044604925031308e-16f)
+            {
+                itr_1 = itr_1 + u32(1);
+                continue;
+            }
+            var _S46 : f32 = sqrt(_S45);
+            var _S47 : f32 = 1.0f / _S46;
+            var _S48 : f32 = _S47 * _S47;
+            var _S49 : f32 = _S48 * _S47;
+            var _S50 : f32 = damping_0(_S18, _S20, _S46, _S26);
+            var _S51 : f32 = _S46 * _S15;
+            var _S52 : f32 = exp(- (_S51 * _S51)) / 1.7724539041519165f;
+            var _S53 : f32 = _S48 * (- portable_erf_0(_S51) * _S47 + 2.0f * _S52 * _S15);
+            var _S54 : f32 = damping_0(_S17, _S19, _S46, _S26) * _S49 + _S17 * _S53;
+            var _S55 : f32 = _S50 * _S49 + _S18 * _S53;
+            var _S56 : f32 = _S50 * (_S49 * _S47 * _S47) + _S18 * (_S48 * (_S53 + 4.0f * _S52 * _S29 * _S15 / 3.0f));
+            var _S57 : f32 = _S44.x;
+            local_0[u32(0)] = local_0[u32(0)] + _S57 * _S54;
+            var _S58 : f32 = _S44.y;
+            local_0[u32(1)] = local_0[u32(1)] + _S58 * _S54;
+            var _S59 : f32 = _S44.z;
+            local_0[u32(2)] = local_0[u32(2)] + _S59 * _S54;
+            a_0 = u32(0);
+            for(;;)
+            {
+                if(a_0 < u32(3))
+                {
+                }
+                else
+                {
+                    break;
+                }
+                b_0 = u32(0);
+                for(;;)
+                {
+                    if(b_0 < u32(3))
+                    {
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    local_0[u32(3) + a_0 * u32(3) + b_0] = local_0[u32(3) + a_0 * u32(3) + b_0] + (select(0.0f, 1.0f, a_0 == b_0) * _S55 - 3.0f * _S44[a_0] * _S44[b_0] * _S56);
+                    b_0 = b_0 + u32(1);
+                }
+                a_0 = a_0 + u32(1);
+            }
+            var _S60 : f32 = _S55 / 3.0f;
+            local_0[u32(12)] = local_0[u32(12)] + (_S57 * _S57 * _S56 - _S60);
+            var _S61 : f32 = 2.0f * _S57;
+            local_0[u32(13)] = local_0[u32(13)] + _S61 * _S58 * _S56;
+            local_0[u32(14)] = local_0[u32(14)] + (_S58 * _S58 * _S56 - _S60);
+            local_0[u32(15)] = local_0[u32(15)] + _S61 * _S59 * _S56;
+            local_0[u32(16)] = local_0[u32(16)] + 2.0f * _S58 * _S59 * _S56;
+            local_0[u32(17)] = local_0[u32(17)] + (_S59 * _S59 * _S56 - _S60);
+            itr_1 = itr_1 + u32(1);
+        }
+        a_0 = u32(0);
+        for(;;)
+        {
+            if(a_0 < u32(18))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var scaled_1 : f32 = local_0[a_0] * _S14;
+            if(a_0 < u32(3))
+            {
+                scaled_0 = scaled_1 * _S24;
+            }
+            else
+            {
+                if(a_0 < u32(12))
+                {
+                    scaled_0 = scaled_1 * (_S24 * _S25);
+                }
+                else
+                {
+                    scaled_0 = scaled_1;
                 }
             }
-            local[12u] -= k5 * g.x * g.x * cosk / 3.0;
-            local[13u] -= k5 * 2.0 * g.x * g.y * cosk / 3.0;
-            local[14u] -= k5 * g.y * g.y * cosk / 3.0;
-            local[15u] -= k5 * 2.0 * g.x * g.z * cosk / 3.0;
-            local[16u] -= k5 * 2.0 * g.y * g.z * cosk / 3.0;
-            local[17u] -= k5 * g.z * g.z * cosk / 3.0;
+            add_kahan_0(&(sums_0), &(corrections_0), a_0, scaled_0);
+            a_0 = a_0 + u32(1);
         }
-
-        for (var itr = 0u; itr < params.meta1.y; itr += 1u) {
-            let vec = rij + fdata[params.meta1.x + itr].xyz;
-            let r2 = dot(vec, vec);
-            if r2 < EPS * EPS { continue; }
-            let r = sqrt(r2);
-            let g1 = 1.0 / r;
-            let g3 = g1 * g1 * g1;
-            let g5 = g3 * g1 * g1;
-            let f3 = damping(k3, k3s, r, reference);
-            let f5 = damping(k5, k5s, r, reference);
-            let arg = r * alpha;
-            let expt = exp(-(arg * arg)) / SQRT_PI;
-            let erft = -portable_erf(arg) * g1;
-            let e1 = g1 * g1 * (erft + 2.0 * expt * alpha);
-            let e2 = g1 * g1 * (e1 + 4.0 * expt * alpha2 * alpha / 3.0);
-            let sd_term = f3 * g3 + k3 * e1;
-            let diag_base = f5 * g3 + k5 * e1;
-            let rank_term = f5 * g5 + k5 * e2;
-            local[0u] += vec.x * sd_term;
-            local[1u] += vec.y * sd_term;
-            local[2u] += vec.z * sd_term;
-            for (var a = 0u; a < 3u; a += 1u) {
-                for (var b = 0u; b < 3u; b += 1u) {
-                    let delta = select(0.0, 1.0, a == b);
-                    local[3u + a * 3u + b] += delta * diag_base - 3.0 * vec[a] * vec[b] * rank_term;
+        image_record_0 = image_record_0 + u32(1);
+    }
+    if(_S10 == _S11)
+    {
+        var _S62 : f32 = _S29 * _S15;
+        var _S63 : f32 = 4.0f * _S62 / 15.95208549499511719f;
+        var _S64 : f32 = 2.0f * _S18 * (-2.0f * _S62 / 5.31736183166503906f) * (_S24 * _S24);
+        sums_0[u32(3)] = sums_0[u32(3)] + _S64;
+        sums_0[u32(7)] = sums_0[u32(7)] + _S64;
+        sums_0[u32(11)] = sums_0[u32(11)] + _S64;
+        var _S65 : f32 = _S18 * _S63;
+        sums_0[u32(12)] = sums_0[u32(12)] + _S65;
+        sums_0[u32(14)] = sums_0[u32(14)] + _S65;
+        sums_0[u32(17)] = sums_0[u32(17)] + _S65;
+    }
+    var _S66 : f32 = _S18 * (12.56637096405029297f / (3.0f * _S16)) * _S24 * _S25;
+    sums_0[u32(3)] = sums_0[u32(3)] + _S66;
+    sums_0[u32(7)] = sums_0[u32(7)] + _S66;
+    sums_0[u32(11)] = sums_0[u32(11)] + _S66;
+    var _S67 : u32 = _S9 * u32(72);
+    itr_0 = u32(0);
+    for(;;)
+    {
+        if(itr_0 < u32(18))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var value_2 : f32 = sums_0[itr_0] - corrections_0[itr_0];
+        if(itr_0 < u32(3))
+        {
+            scaled_0 = value_2 * _S21;
+        }
+        else
+        {
+            if(itr_0 < u32(12))
+            {
+                scaled_0 = value_2 * _S22;
+            }
+            else
+            {
+                scaled_0 = value_2 * _S23;
+            }
+        }
+        output_0[_S67 + itr_0] = scaled_0;
+        itr_0 = itr_0 + u32(1);
+    }
+    var high_0 : array<f32, i32(54)>;
+    high_0[i32(0)] = 0.0f;
+    high_0[i32(1)] = 0.0f;
+    high_0[i32(2)] = 0.0f;
+    high_0[i32(3)] = 0.0f;
+    high_0[i32(4)] = 0.0f;
+    high_0[i32(5)] = 0.0f;
+    high_0[i32(6)] = 0.0f;
+    high_0[i32(7)] = 0.0f;
+    high_0[i32(8)] = 0.0f;
+    high_0[i32(9)] = 0.0f;
+    high_0[i32(10)] = 0.0f;
+    high_0[i32(11)] = 0.0f;
+    high_0[i32(12)] = 0.0f;
+    high_0[i32(13)] = 0.0f;
+    high_0[i32(14)] = 0.0f;
+    high_0[i32(15)] = 0.0f;
+    high_0[i32(16)] = 0.0f;
+    high_0[i32(17)] = 0.0f;
+    high_0[i32(18)] = 0.0f;
+    high_0[i32(19)] = 0.0f;
+    high_0[i32(20)] = 0.0f;
+    high_0[i32(21)] = 0.0f;
+    high_0[i32(22)] = 0.0f;
+    high_0[i32(23)] = 0.0f;
+    high_0[i32(24)] = 0.0f;
+    high_0[i32(25)] = 0.0f;
+    high_0[i32(26)] = 0.0f;
+    high_0[i32(27)] = 0.0f;
+    high_0[i32(28)] = 0.0f;
+    high_0[i32(29)] = 0.0f;
+    high_0[i32(30)] = 0.0f;
+    high_0[i32(31)] = 0.0f;
+    high_0[i32(32)] = 0.0f;
+    high_0[i32(33)] = 0.0f;
+    high_0[i32(34)] = 0.0f;
+    high_0[i32(35)] = 0.0f;
+    high_0[i32(36)] = 0.0f;
+    high_0[i32(37)] = 0.0f;
+    high_0[i32(38)] = 0.0f;
+    high_0[i32(39)] = 0.0f;
+    high_0[i32(40)] = 0.0f;
+    high_0[i32(41)] = 0.0f;
+    high_0[i32(42)] = 0.0f;
+    high_0[i32(43)] = 0.0f;
+    high_0[i32(44)] = 0.0f;
+    high_0[i32(45)] = 0.0f;
+    high_0[i32(46)] = 0.0f;
+    high_0[i32(47)] = 0.0f;
+    high_0[i32(48)] = 0.0f;
+    high_0[i32(49)] = 0.0f;
+    high_0[i32(50)] = 0.0f;
+    high_0[i32(51)] = 0.0f;
+    high_0[i32(52)] = 0.0f;
+    high_0[i32(53)] = 0.0f;
+    var errors_0 : array<f32, i32(54)>;
+    errors_0[i32(0)] = 0.0f;
+    errors_0[i32(1)] = 0.0f;
+    errors_0[i32(2)] = 0.0f;
+    errors_0[i32(3)] = 0.0f;
+    errors_0[i32(4)] = 0.0f;
+    errors_0[i32(5)] = 0.0f;
+    errors_0[i32(6)] = 0.0f;
+    errors_0[i32(7)] = 0.0f;
+    errors_0[i32(8)] = 0.0f;
+    errors_0[i32(9)] = 0.0f;
+    errors_0[i32(10)] = 0.0f;
+    errors_0[i32(11)] = 0.0f;
+    errors_0[i32(12)] = 0.0f;
+    errors_0[i32(13)] = 0.0f;
+    errors_0[i32(14)] = 0.0f;
+    errors_0[i32(15)] = 0.0f;
+    errors_0[i32(16)] = 0.0f;
+    errors_0[i32(17)] = 0.0f;
+    errors_0[i32(18)] = 0.0f;
+    errors_0[i32(19)] = 0.0f;
+    errors_0[i32(20)] = 0.0f;
+    errors_0[i32(21)] = 0.0f;
+    errors_0[i32(22)] = 0.0f;
+    errors_0[i32(23)] = 0.0f;
+    errors_0[i32(24)] = 0.0f;
+    errors_0[i32(25)] = 0.0f;
+    errors_0[i32(26)] = 0.0f;
+    errors_0[i32(27)] = 0.0f;
+    errors_0[i32(28)] = 0.0f;
+    errors_0[i32(29)] = 0.0f;
+    errors_0[i32(30)] = 0.0f;
+    errors_0[i32(31)] = 0.0f;
+    errors_0[i32(32)] = 0.0f;
+    errors_0[i32(33)] = 0.0f;
+    errors_0[i32(34)] = 0.0f;
+    errors_0[i32(35)] = 0.0f;
+    errors_0[i32(36)] = 0.0f;
+    errors_0[i32(37)] = 0.0f;
+    errors_0[i32(38)] = 0.0f;
+    errors_0[i32(39)] = 0.0f;
+    errors_0[i32(40)] = 0.0f;
+    errors_0[i32(41)] = 0.0f;
+    errors_0[i32(42)] = 0.0f;
+    errors_0[i32(43)] = 0.0f;
+    errors_0[i32(44)] = 0.0f;
+    errors_0[i32(45)] = 0.0f;
+    errors_0[i32(46)] = 0.0f;
+    errors_0[i32(47)] = 0.0f;
+    errors_0[i32(48)] = 0.0f;
+    errors_0[i32(49)] = 0.0f;
+    errors_0[i32(50)] = 0.0f;
+    errors_0[i32(51)] = 0.0f;
+    errors_0[i32(52)] = 0.0f;
+    errors_0[i32(53)] = 0.0f;
+    itr_1 = u32(0);
+    for(;;)
+    {
+        if(itr_1 < (params_0.higher0_0.y))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S68 : vec3<f32> = _S27 + fdata_0[params_0.higher0_0.x + itr_1].xyz;
+        var _S69 : f32 = dot(_S68, _S68);
+        if(_S69 < 9.99999968265522539e-21f)
+        {
+            itr_1 = itr_1 + u32(1);
+            continue;
+        }
+        var _S70 : f32 = sqrt(_S69);
+        if(_S70 >= 80.0f)
+        {
+            itr_1 = itr_1 + u32(1);
+            continue;
+        }
+        if(_S70 > 70.0f)
+        {
+            var _S71 : f32 = (80.0f - _S70) / 10.0f;
+            scaled_0 = _S71 * _S71 * _S71 * (10.0f + _S71 * (-15.0f + 6.0f * _S71));
+        }
+        else
+        {
+            scaled_0 = 1.0f;
+        }
+        var _S72 : f32 = scaled_0 * damping_0((bitcast<f32>((params_0.higher0_0.z))), (bitcast<f32>((params_0.higher1_0.x))), _S70, _S26);
+        var _S73 : f32 = scaled_0 * damping_0((bitcast<f32>((params_0.higher0_0.w))), (bitcast<f32>((params_0.higher1_0.y))), _S70, _S26);
+        var _S74 : f32 = 1.0f / _S70;
+        var _S75 : f32 = _S74 * _S74;
+        var _S76 : f32 = _S74 * _S75 * _S75 * _S75;
+        var _S77 : f32 = _S76 * _S75;
+        var _S78 : f32 = _S68.x;
+        var _S79 : f32 = _S68.y;
+        var _S80 : f32 = _S68.z;
+        var _S81 : array<vec3<f32>, i32(6)> = array<vec3<f32>, i32(6)>( vec3<f32>(_S78, 0.0f, 0.0f), vec3<f32>(_S79, _S78, 0.0f), vec3<f32>(0.0f, _S79, 0.0f), vec3<f32>(_S80, 0.0f, _S78), vec3<f32>(0.0f, _S80, _S79), vec3<f32>(0.0f, 0.0f, _S80) );
+        var _S82 : f32 = 2.0f * _S78;
+        var _S83 : array<f32, i32(6)> = array<f32, i32(6)>( _S78 * _S78, _S82 * _S79, _S79 * _S79, _S82 * _S80, 2.0f * _S79 * _S80, _S80 * _S80 );
+        a_0 = u32(0);
+        for(;;)
+        {
+            if(a_0 < u32(3))
+            {
+            }
+            else
+            {
+                break;
+            }
+            b_0 = u32(0);
+            for(;;)
+            {
+                if(b_0 < u32(6))
+                {
                 }
+                else
+                {
+                    break;
+                }
+                var _S84 : u32 = a_0 * u32(6) + b_0;
+                var _S85 : f32 = _S24 * (bitcast<f32>((params_0.higher1_0.z))) * _S72 * _S76 * (5.0f * _S68[a_0] * _S83[b_0] - 2.0f * _S69 * _S81[b_0][a_0]) - errors_0[_S84];
+                var _S86 : f32 = high_0[_S84] + _S85;
+                errors_0[_S84] = _S86 - high_0[_S84] - _S85;
+                high_0[_S84] = _S86;
+                b_0 = b_0 + u32(1);
             }
-            let trace = diag_base / 3.0;
-            local[12u] += vec.x * vec.x * rank_term - trace;
-            local[13u] += 2.0 * vec.x * vec.y * rank_term;
-            local[14u] += vec.y * vec.y * rank_term - trace;
-            local[15u] += 2.0 * vec.x * vec.z * rank_term;
-            local[16u] += 2.0 * vec.y * vec.z * rank_term;
-            local[17u] += vec.z * vec.z * rank_term - trace;
+            a_0 = a_0 + u32(1);
         }
-
-        for (var component = 0u; component < 18u; component += 1u) {
-            var scaled = local[component] * wsw;
-            if component < 3u {
-                scaled *= target_scale;
-            } else if component < 12u {
-                scaled *= target_scale * source_scale;
+        var a_1 : u32 = u32(0);
+        for(;;)
+        {
+            if(a_1 < u32(6))
+            {
             }
-            add_kahan(&sums, &corrections, component, scaled);
+            else
+            {
+                break;
+            }
+            b_0 = u32(0);
+            for(;;)
+            {
+                if(b_0 < u32(6))
+                {
+                }
+                else
+                {
+                    break;
+                }
+                var trace_0 : f32;
+                if(a_1 == b_0)
+                {
+                    var _S87 : bool;
+                    if(a_1 == u32(1))
+                    {
+                        _S87 = true;
+                    }
+                    else
+                    {
+                        _S87 = a_1 == u32(3);
+                    }
+                    var _S88 : bool;
+                    if(_S87)
+                    {
+                        _S88 = true;
+                    }
+                    else
+                    {
+                        _S88 = a_1 == u32(4);
+                    }
+                    trace_0 = select(1.0f, 2.0f, _S88);
+                }
+                else
+                {
+                    trace_0 = 0.0f;
+                }
+                var _S89 : u32 = u32(18) + a_1 * u32(6) + b_0;
+                var _S90 : f32 = (bitcast<f32>((params_0.higher1_0.w))) * _S73 * _S77 / 3.0f * (35.0f * _S83[a_1] * _S83[b_0] - 20.0f * _S69 * dot(_S81[a_1], _S81[b_0]) + 3.0f * _S69 * _S69 * trace_0) - errors_0[_S89];
+                var _S91 : f32 = high_0[_S89] + _S90;
+                errors_0[_S89] = _S91 - high_0[_S89] - _S90;
+                high_0[_S89] = _S91;
+                b_0 = b_0 + u32(1);
+            }
+            a_1 = a_1 + u32(1);
         }
+        itr_1 = itr_1 + u32(1);
     }
-
-    if target_atom == source_atom {
-        let alpha3 = alpha * alpha * alpha;
-        let rr_dd = -2.0 * alpha3 / (3.0 * SQRT_PI);
-        let rr_sq = 4.0 * alpha3 / (9.0 * SQRT_PI);
-        let scale2 = target_scale * target_scale;
-        sums[3u] += 2.0 * k5 * rr_dd * scale2;
-        sums[7u] += 2.0 * k5 * rr_dd * scale2;
-        sums[11u] += 2.0 * k5 * rr_dd * scale2;
-        sums[12u] += k5 * rr_sq;
-        sums[14u] += k5 * rr_sq;
-        sums[17u] += k5 * rr_sq;
+    a_0 = u32(0);
+    for(;;)
+    {
+        if(a_0 < u32(54))
+        {
+        }
+        else
+        {
+            break;
+        }
+        output_0[_S67 + u32(18) + a_0] = high_0[a_0] - errors_0[a_0];
+        a_0 = a_0 + u32(1);
     }
-    let surface = 4.0 * PI / (3.0 * volume);
-    let surface_dd = k5 * surface * target_scale * source_scale;
-    sums[3u] += surface_dd;
-    sums[7u] += surface_dd;
-    sums[11u] += surface_dd;
-
-    let base = pair * 72u;
-    for (var component = 0u; component < 18u; component += 1u) {
-        var value = sums[component] - corrections[component];
-        if component < 3u { value *= weight_sd; }
-        else if component < 12u { value *= weight_dd; }
-        else { value *= weight_sq; }
-        output[base + component] = value;
-    }
-    var high:array<f32,54>;var errors:array<f32,54>;
-    for(var image=0u;image<params.higher0.y;image+=1u){
-        let r=atom_displacement+fdata[params.higher0.x+image].xyz;
-        let r2=dot(r,r);if r2<1e-20 {continue;}
-        let distance=sqrt(r2);if distance>=80.0 {continue;}
-        var window=1.0;if distance>70.0 {let z=(80.0-distance)/10.0;window=z*z*z*(10.0+z*(-15.0+6.0*z));}
-        let f7=window*damping(bitcast<f32>(params.higher0.z),bitcast<f32>(params.higher1.x),distance,reference);
-        let f9=window*damping(bitcast<f32>(params.higher0.w),bitcast<f32>(params.higher1.y),distance,reference);
-        let ir=1.0/distance;let ir2=ir*ir;let ir7=ir*ir2*ir2*ir2;let ir9=ir7*ir2;
-        let v=array<vec3<f32>,6>(vec3<f32>(r.x,0.0,0.0),vec3<f32>(r.y,r.x,0.0),vec3<f32>(0.0,r.y,0.0),vec3<f32>(r.z,0.0,r.x),vec3<f32>(0.0,r.z,r.y),vec3<f32>(0.0,0.0,r.z));
-        let u=array<f32,6>(r.x*r.x,2.0*r.x*r.y,r.y*r.y,2.0*r.x*r.z,2.0*r.y*r.z,r.z*r.z);
-        for(var a=0u;a<3u;a+=1u){for(var b=0u;b<6u;b+=1u){
-            let index=a*6u+b;let value=target_scale*bitcast<f32>(params.higher1.z)*f7*ir7*(5.0*r[a]*u[b]-2.0*r2*v[b][a]);
-            let y=value-errors[index];let t=high[index]+y;errors[index]=(t-high[index])-y;high[index]=t;
-        }}
-        for(var a=0u;a<6u;a+=1u){for(var b=0u;b<6u;b+=1u){
-            var trace=0.0;if a==b {trace=select(1.0,2.0,a==1u||a==3u||a==4u);}
-            let index=18u+a*6u+b;let value=bitcast<f32>(params.higher1.w)*f9*ir9/3.0*(35.0*u[a]*u[b]-20.0*r2*dot(v[a],v[b])+3.0*r2*r2*trace);
-            let y=value-errors[index];let t=high[index]+y;errors[index]=(t-high[index])-y;high[index]=t;
-        }}
-    }
-    for(var c=0u;c<54u;c+=1u){output[base+18u+c]=high[c]-errors[c];}
+    return;
 }

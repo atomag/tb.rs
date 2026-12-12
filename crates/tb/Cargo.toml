@@ -32,7 +32,6 @@ naga = { workspace = true, optional = true }
 tb-gfn2.workspace = true
 tb-gxtb.workspace = true
 tb-gxtb-scalar = { path = "../tb-gxtb-scalar" }
-tb-wgxtb = { workspace = true, optional = true }
 anyhow.workspace = true
 mctc.workspace = true
 algebra.workspace = true
@@ -56,7 +55,6 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"]
 
 [features]
 default = ["runtime-diagnostics"]
-wgxtb = ["dep:tb-wgxtb", "tb-shaders?/wgxtb"]
 runtime-diagnostics = ["tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]
 # Native-f32 WGSL kernels, WebGPU dispatch, and CPU validation oracle.
 # Note: wgpu/webgpu is currently not maintained while optimization focuses on g-xTB.
@@ -78,18 +76,6 @@ serde = ["dep:serde"]
 [dev-dependencies]
 serde.workspace = true
 serde_json.workspace = true
-
-[[example]]
-name = "wgxtb_accuracy_panel"
-required-features = ["wgxtb"]
-
-[[example]]
-name = "wgxtb_periodic_energy_panel"
-required-features = ["wgxtb"]
-
-[[example]]
-name = "wgxtb_startup"
-required-features = ["wgxtb"]
 
 # One integration binary: each test file is a module, so the crate graph links once.
 [[test]]

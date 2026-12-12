@@ -1,20 +1,45 @@
-// Canonical direct WGSL source: gxtb_response_exchange_combine_main.wgsl
-// A = C + S*D. Each invocation updates its own element after the matrix pass.
-struct Params { n: u32, rounding_mask: u32, scale: f32, reserved: u32, };
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> product: array<vec2<f32>>;
-@group(0) @binding(2) var<storage, read_write> accumulator: array<vec2<f32>>;
-fn rounded(value: f32) -> f32 { return bitcast<f32>(bitcast<u32>(value) ^ params.rounding_mask); }
-fn two_sum(a: f32, b: f32) -> vec2<f32> {
-    let sum = rounded(a + b); let part = rounded(sum - a);
-    return vec2<f32>(sum, rounded(rounded(a - rounded(sum - part)) + rounded(b - part)));
+// Generated from Slang source `gxtb_response_exchange_combine_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
+
+struct Params_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) rounding_mask_0 : u32,
+    @align(8) scale_0 : f32,
+    @align(4) reserved_0 : u32,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : Params_std140_0;
+@binding(2) @group(0) var<storage, read_write> accumulator_0 : array<vec2<f32>>;
+
+@binding(1) @group(0) var<storage, read> product_0 : array<vec2<f32>>;
+
+fn rounded_0( value_0 : f32) -> f32
+{
+    return (bitcast<f32>((((bitcast<u32>((value_0))) ^ ((params_0.rounding_mask_0))))));
 }
-fn add_ds(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let sum = two_sum(a.x, b.x);
-    return two_sum(sum.x, rounded(rounded(sum.y + a.y) + b.y));
+
+fn two_sum_0( a_0 : f32,  b_0 : f32) -> vec2<f32>
+{
+    var _S1 : f32 = rounded_0(a_0 + b_0);
+    var _S2 : f32 = rounded_0(_S1 - a_0);
+    return vec2<f32>(_S1, rounded_0(rounded_0(a_0 - rounded_0(_S1 - _S2)) + rounded_0(b_0 - _S2)));
 }
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_response_exchange_combine_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if i < params.n * params.n { accumulator[i] = add_ds(accumulator[i], product[i]); }
+
+fn add_ds_0( a_1 : vec2<f32>,  b_1 : vec2<f32>) -> vec2<f32>
+{
+    var _S3 : vec2<f32> = two_sum_0(a_1.x, b_1.x);
+    return two_sum_0(_S3.x, rounded_0(rounded_0(_S3.y + a_1.y) + b_1.y));
+}
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_response_exchange_combine_main(@builtin(global_invocation_id) gid_0 : vec3<u32>)
+{
+    var _S4 : u32 = gid_0.x;
+    if(_S4 < (params_0.n_0 * params_0.n_0))
+    {
+        accumulator_0[_S4] = add_ds_0(accumulator_0[_S4], product_0[_S4]);
+    }
+    return;
 }

@@ -1,70 +1,87 @@
-// Finalize the last physical spin channel and its complete SCF Fock.
-// Each upper invocation completes one canonical pair after its own raw store.
-struct KfockParams {
-    n: u32, shell_count: u32, atom_count: u32, nspin: u32,
-    spin_scale: f32, r0: f32, r1: f32, r2: f32,
-};
-@group(0) @binding(0) var<uniform> params: KfockParams;
-@group(0) @binding(1) var<storage, read> sandwiched_density_terms: array<f32>;
-@group(0) @binding(2) var<storage, read> source_overlap: array<f32>;
-@group(0) @binding(3) var<storage, read> overlap: array<f32>;
-@group(0) @binding(4) var<storage, read> onsite_vectors: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read_write> kfock: array<f32>;
-@group(0) @binding(6) var<storage, read> base_fock: array<f32>;
-@group(0) @binding(7) var<storage, read> ao_to_shell: array<u32>;
-@group(0) @binding(8) var<storage, read> scalar_response: array<f32>;
-@group(0) @binding(9) var<storage, read_write> combined_fock: array<f32>;
+// Generated from Slang source `gxtb_kfock_finalize_complete_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-fn raw_value(row: u32, col: u32) -> f32 {
-    let i = row * params.n + col;
-    var v = sandwiched_density_terms[i] + source_overlap[i]
-        + 0.5 * onsite_vectors[row].y * overlap[i];
-    if row == col {
-        v = v + 0.25 * onsite_vectors[row].z;
+struct KfockParams_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) shell_count_0 : u32,
+    @align(8) atom_count_0 : u32,
+    @align(4) nspin_0 : u32,
+    @align(16) spin_scale_0 : f32,
+    @align(4) r0_0 : f32,
+    @align(8) r1_0 : f32,
+    @align(4) r2_0 : f32,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : KfockParams_std140_0;
+@binding(1) @group(0) var<storage, read> sandwiched_density_terms_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read> source_overlap_0 : array<f32>;
+
+@binding(4) @group(0) var<storage, read> onsite_vectors_0 : array<vec4<f32>>;
+
+@binding(3) @group(0) var<storage, read> overlap_0 : array<f32>;
+
+@binding(5) @group(0) var<storage, read_write> kfock_0 : array<f32>;
+
+@binding(7) @group(0) var<storage, read> ao_to_shell_0 : array<u32>;
+
+@binding(8) @group(0) var<storage, read> scalar_response_0 : array<f32>;
+
+@binding(6) @group(0) var<storage, read> base_fock_0 : array<f32>;
+
+@binding(9) @group(0) var<storage, read_write> combined_fock_0 : array<f32>;
+
+fn raw_value_0( row_0 : u32,  col_0 : u32) -> f32
+{
+    var _S1 : u32 = row_0 * params_0.n_0 + col_0;
+    var v_0 : f32 = sandwiched_density_terms_0[_S1] + source_overlap_0[_S1] + 0.5f * onsite_vectors_0[row_0].y * overlap_0[_S1];
+    var v_1 : f32;
+    if(row_0 == col_0)
+    {
+        v_1 = v_0 + 0.25f * onsite_vectors_0[row_0].z;
     }
-    return v;
+    else
+    {
+        v_1 = v_0;
+    }
+    return v_1;
 }
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_kfock_finalize_complete_main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
-    let index = (group.x + group.y * 65535u) * 64u + lane;
-    let square = params.n * params.n;
-    if index >= square {
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_kfock_finalize_complete_main(@builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+{
+    var _S2 : u32 = (group_0.x + group_0.y * u32(65535)) * u32(64) + lane_0;
+    if(_S2 >= (params_0.n_0 * params_0.n_0))
+    {
         return;
     }
-    let row = index / params.n;
-    let col = index - row * params.n;
-    let forward = raw_value(row, col);
-    var raw: f32;
-    if row == col {
-        raw = -0.5 * params.spin_scale * forward;
-    } else {
-        let reverse = raw_value(col, row);
-        raw = -0.25 * params.spin_scale * (forward + reverse);
+    var _S3 : u32 = _S2 / params_0.n_0;
+    var _S4 : u32 = _S2 - _S3 * params_0.n_0;
+    var _S5 : f32 = raw_value_0(_S3, _S4);
+    var raw_0 : f32;
+    if(_S3 == _S4)
+    {
+        raw_0 = -0.5f * params_0.spin_scale_0 * _S5;
     }
-    // Preserve each physical raw entry: native contraction can leave different
-    // low bits in its two orientations, and the energy consumer uses both.
-    kfock[index] = raw;
-    if row > col {
+    else
+    {
+        raw_0 = -0.25f * params_0.spin_scale_0 * (_S5 + raw_value_0(_S4, _S3));
+    }
+    kfock_0[_S2] = raw_0;
+    if(_S3 > _S4)
+    {
         return;
     }
-
-    // One upper invocation owns both complete entries and reloads its own
-    // stored raw entry. No invocation reads another invocation's raw output.
-    let canonical_row = min(row, col);
-    let canonical_col = max(row, col);
-    let canonical_index = canonical_row * params.n + canonical_col;
-    let row_shell = ao_to_shell[canonical_row];
-    let col_shell = ao_to_shell[canonical_col];
-    let lowering = 0.5 * overlap[canonical_index]
-        * (scalar_response[row_shell] + scalar_response[col_shell]);
-    // Keep the original combine expression and its f32 store/load boundary.
-    let complete = base_fock[canonical_index] + kfock[canonical_index] - lowering;
-    combined_fock[index] = complete;
-    if row != col {
-        combined_fock[col * params.n + row] = complete;
+    var _S6 : u32 = min(_S3, _S4);
+    var _S7 : u32 = max(_S3, _S4);
+    var _S8 : u32 = _S6 * params_0.n_0 + _S7;
+    var _S9 : f32 = base_fock_0[_S8] + kfock_0[_S8] - 0.5f * overlap_0[_S8] * (scalar_response_0[ao_to_shell_0[_S6]] + scalar_response_0[ao_to_shell_0[_S7]]);
+    combined_fock_0[_S2] = _S9;
+    if(_S3 != _S4)
+    {
+        combined_fock_0[_S4 * params_0.n_0 + _S3] = _S9;
     }
+    return;
 }

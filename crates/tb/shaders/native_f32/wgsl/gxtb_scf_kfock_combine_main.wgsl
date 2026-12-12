@@ -1,46 +1,45 @@
-// Canonical direct WGSL source: gxtb_scf_kfock_combine_main.wgsl
-// Combine the resident base Fock with the released raw KFOCK AO cache and
-// its shell-potential lowering. The output is the complete restricted Fock.
+// Generated from Slang source `gxtb_scf_kfock_combine_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-struct KfockParams {
-    n: u32,
-    shell_count: u32,
-    atom_count: u32,
-    nspin: u32,
-    spin_scale: f32,
-    reserved0: f32,
-    reserved1: f32,
-    reserved2: f32,
+struct KfockParams_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) shell_count_0 : u32,
+    @align(8) atom_count_0 : u32,
+    @align(4) nspin_0 : u32,
+    @align(16) spin_scale_0 : f32,
+    @align(4) reserved0_0 : f32,
+    @align(8) reserved1_0 : f32,
+    @align(4) reserved2_0 : f32,
 };
 
-@group(0) @binding(0) var<uniform> params: KfockParams;
-@group(0) @binding(1) var<storage, read> base_fock: array<f32>;
-@group(0) @binding(2) var<storage, read> raw_kfock: array<f32>;
-@group(0) @binding(3) var<storage, read> overlap: array<f32>;
-@group(0) @binding(4) var<storage, read> ao_to_shell: array<u32>;
-@group(0) @binding(5) var<storage, read> scalar_response: array<f32>;
-@group(0) @binding(6) var<storage, read_write> combined_fock: array<f32>;
+@binding(0) @group(0) var<uniform> params_0 : KfockParams_std140_0;
+@binding(4) @group(0) var<storage, read> ao_to_shell_0 : array<u32>;
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_scf_kfock_combine_main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
-    let index = (group.x + group.y * 65535u) * 64u + lane;
-    let square = params.n * params.n;
-    if index >= square {
+@binding(3) @group(0) var<storage, read> overlap_0 : array<f32>;
+
+@binding(5) @group(0) var<storage, read> scalar_response_0 : array<f32>;
+
+@binding(6) @group(0) var<storage, read_write> combined_fock_0 : array<f32>;
+
+@binding(1) @group(0) var<storage, read> base_fock_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read> raw_kfock_0 : array<f32>;
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_scf_kfock_combine_main(@builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+{
+    var _S1 : u32 = (group_0.x + group_0.y * u32(65535)) * u32(64) + lane_0;
+    if(_S1 >= (params_0.n_0 * params_0.n_0))
+    {
         return;
     }
-    let row = index / params.n;
-    let col = index - row * params.n;
-    // Match the established host upper-triangle canonicalizer before DIIS.
-    // Both output entries use the same physical input and operation order.
-    let canonical_row = min(row, col);
-    let canonical_col = max(row, col);
-    let canonical_index = canonical_row * params.n + canonical_col;
-    let row_shell = ao_to_shell[canonical_row];
-    let col_shell = ao_to_shell[canonical_col];
-    let lowering = 0.5 * overlap[canonical_index]
-        * (scalar_response[row_shell] + scalar_response[col_shell]);
-    combined_fock[index] = base_fock[canonical_index] + raw_kfock[canonical_index] - lowering;
+    var _S2 : u32 = _S1 / params_0.n_0;
+    var _S3 : u32 = _S1 - _S2 * params_0.n_0;
+    var _S4 : u32 = min(_S2, _S3);
+    var _S5 : u32 = max(_S2, _S3);
+    var _S6 : u32 = _S4 * params_0.n_0 + _S5;
+    combined_fock_0[_S1] = base_fock_0[_S6] + raw_kfock_0[_S6] - 0.5f * overlap_0[_S6] * (scalar_response_0[ao_to_shell_0[_S4]] + scalar_response_0[ao_to_shell_0[_S5]]);
+    return;
 }

@@ -1,3 +1,6 @@
+// Generated from Slang source `d4/shaders/d4_periodic_fast.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
+
 struct PeriodicParams_std140_0
 {
     @align(16) counts0_0 : vec4<u32>,
@@ -1973,4 +1976,3 @@ fn d4_periodic_cn_chain_main(@builtin(workgroup_id) gid_3 : vec3<u32>, @builtin(
     }
     return;
 }
-

@@ -14,9 +14,8 @@ upstream terms and copyright notices. File-specific and component-specific
 notices apply to the material they identify. These include:
 
   * crates/atomio/hdf5-lite/LICENSE for the MIT-licensed HDF5 component.
-  * MPL-2.0 notices in crates/tb-wgxtb and crates/tb/shaders.
-  * Apache-2.0 notices in crates/tb, including shaders and the VV10
-    implementation with attribution to the PySCF Developers.
+  * MPL-2.0 notices in crates/algebra/shaders.
+  * Apache-2.0 notices in crates/tb.
   * Source manifests for third-party benchmark and reference data.
 
 See LICENSES/MPL-2.0.txt and LICENSES/Apache-2.0.txt for those license texts.

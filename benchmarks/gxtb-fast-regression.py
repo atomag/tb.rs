@@ -10,7 +10,7 @@ import sys
 import time
 
 # Kernel tests remain mandatory after moving to independently compiled owners.
-OWNER_PACKAGES = ("tb-core", "tb-scf", "tb-gfn2", "tb-gxtb", "tb-wgxtb", "tb-shaders")
+OWNER_PACKAGES = ("tb-core", "tb-scf", "tb-gfn2", "tb-gxtb", "tb-shaders")
 
 SERIAL_FILTERS = (
     "webgpu",

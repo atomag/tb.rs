@@ -1,266 +1,1162 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
-// Shared species-compressed D4/D4S/revD4 interpolation and charge/CN derivatives.
-// bases.w: 0=legacy revD4 geometry factor; 1=D4; 2=D4S; 3=full revD4.
-// Optional bases.w flags: 0x100=atom-local D4 weights, 0x200=omit neutral,
-// 0x400=triangular C6 dispatch for an exactly symmetric packed reference table.
-// Unflagged modes preserve the legacy layouts. Full weights are live,dq[,neutral];
-// C6 planes are live[,neutral], each vec4 storing [C6,dCN_i,dCN_j,dq_i].
-// Source: disp/d4/rev_factor.rs::RevD4Factors::build (revd4 SI 165/167/175).
-// Atom ABI matches gxtb_response_geometry_pairs; descriptor.x is the D4 CN.
-// Immutable tables: reference records [CN,q,Gaussian multiplicity,0], pair wf,
-// and a global-reference-indexed C6 matrix. No geometry-derived coefficient input.
-// Dispatch weights first, then C6. WebGPU dispatch boundaries order storage hazards.
-// Reset status once before the chain.
-struct Params { counts: vec4<u32>, bases: vec4<u32>, }; // nat,nspecies,mref,nref; ref,wf,C6 float bases
-struct Atom { position: vec4<f32>, descriptor: vec4<f32>, coefficients: vec4<f32>, adjoint: vec4<f32>, };
-struct Species { ref_info: vec4<u32>, charge: vec4<f32>, }; // first reference,count,0,0; a,b,c,d
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> atoms: array<Atom>;
-@group(0) @binding(2) var<storage, read> atom_species: array<u32>;
-@group(0) @binding(3) var<storage, read> species: array<Species>;
-@group(0) @binding(4) var<storage, read> tables: array<f32>;
-@group(0) @binding(5) var<storage, read_write> weights: array<vec2<f32>>; // W,dW/dCN; (atom,species,ref)
-@group(0) @binding(6) var<storage, read_write> factors: array<vec4<f32>>; // C6,dC6/dCN_i,dC6/dCN_j,0; (i,j)
-@group(0) @binding(7) var<storage, read_write> status: atomic<u32>;
-fn finite(x: f32) -> bool { return (bitcast<u32>(x) & 0x7f800000u) != 0x7f800000u; }
-fn finite4(x: vec4<f32>) -> bool {
-    return all((bitcast<vec4<u32>>(x) & vec4<u32>(0x7f800000u)) != vec4<u32>(0x7f800000u));
-}
-fn fits(a: u32, b: u32, limit: u32) -> bool { return a == 0u || b <= limit / a; }
-fn model_kind()->u32 {return params.bases.w&3u;}
-fn coupling_count()->u32 {return select(params.counts.y,1u,(params.bases.w&256u)!=0u);}
-fn coefficient_planes()->u32 {return select(2u,1u,model_kind()==0u||(params.bases.w&512u)!=0u);}
-fn weight_planes()->u32 {return select(1u+coefficient_planes(),1u,model_kind()==0u);}
-fn compact_mode()->bool {return (params.bases.w&2048u)!=0u;}
-fn layout_ok() -> bool {
-    let n=params.counts.x; let u=params.counts.y; let m=params.counts.z; let nr=params.counts.w;
-    let size=arrayLength(&tables);
-    if n==0u || u==0u || m==0u || nr==0u || n>arrayLength(&atoms) || n>arrayLength(&atom_species)
-        || u>arrayLength(&species) || any(params.bases.xyz>vec3<u32>(size)) { return false; }
-    if !fits(nr,4u,size-params.bases.x) || !fits(u,u,size-params.bases.y)
-        || !fits(nr,nr,size-params.bases.z)
-        || (!compact_mode()&&!fits(n,n,arrayLength(&factors)))
-        || (compact_mode()&&!fits(n,2u*m+1u,arrayLength(&factors)))
-        || !fits(coupling_count(),m,arrayLength(&weights)) { return false; }
-    if (params.bases.w&~3843u)!=0u || (model_kind()==0u&&params.bases.w!=0u)
-        || ((params.bases.w&256u)!=0u&&model_kind()!=1u) {return false;}
-    return fits(n,coupling_count()*m,arrayLength(&weights)/weight_planes())
-        && (compact_mode() || fits(n,n,arrayLength(&factors)/coefficient_planes()));
-}
-fn valid_species(s: Species) -> bool {
-    return s.ref_info.x<=params.counts.w && s.ref_info.y>0u && s.ref_info.y<=params.counts.z
-        && s.ref_info.y<=params.counts.w-s.ref_info.x && finite4(s.charge);
-}
-fn reference(global_ref: u32) -> vec4<f32> {
-    let base=params.bases.x+4u*global_ref;
-    return vec4<f32>(tables[base],tables[base+1u],tables[base+2u],tables[base+3u]);
-}
-// Exponential law: model/d4.rs::charge_scaling/zeta/dzeta.
-// Tanh law: model/rev.rs::zeta_tanh/dzeta_tanh (SI 167/175).
-fn reference_charge_scale(p:vec4<f32>, qr:f32, q:f32)->vec2<f32> {
-    if !finite(q) {atomicOr(&status,4u);return vec2<f32>(0.0);}
-    if model_kind()==3u {
-        let denominator=p.x+p.y*tanh(p.z*qr+p.w);
-        if !finite(denominator)||denominator==0.0 {atomicOr(&status,2u);return vec2<f32>(0.0);}
-        let inv_denom=1.0/denominator;
-        let arg=p.z*q+p.w;
-        let th=tanh(arg);
-        var sech2=1.0-th*th;
-        if abs(arg)>2.0 {
-            let e=exp(-2.0*abs(arg));
-            let inv1e=1.0/(1.0+e);
-            sech2=4.0*e*inv1e*inv1e;
-        }
-        return vec2<f32>(p.x+p.y*th,p.y*p.z*sech2)*inv_denom;
-    }
-    let qm=q+p.z; let qref=qr+p.z;
-    if qm<0.0 {return vec2<f32>(exp(p.x),0.0);}
-    if qm==0.0 {atomicOr(&status,2u);return vec2<f32>(0.0);}
-    let inv_qm=1.0/qm;
-    let qref_inv_qm=qref*inv_qm;
-    let exponent=p.y*(1.0-qref_inv_qm);
-    if exponent>80.0 {return vec2<f32>(0.0);}
-    let e=exp(exponent);let scale=exp(p.x*(1.0-e));
-    if scale==0.0 {return vec2<f32>(0.0);}
-    return vec2<f32>(scale,-p.x*p.y*e*scale*qref_inv_qm*inv_qm);
-}
-@compute @workgroup_size(64,1,1)
-fn gxtb_response_d4_weights_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
-    if !layout_ok() { atomicOr(&status,1u); return; }
-    let index=gid.x+gid.y*grid.x*64u;
-    let n=params.counts.x; let u=params.counts.y; let m=params.counts.z;
-    let couplings=coupling_count();
-    if index>=n*couplings { return; }
-    let atom=index/couplings; let partner=index%couplings; let z=atom_species[atom];
-    let weight_plane=n*couplings*m;
-    for(var r=0u;r<m;r+=1u) {
-        weights[index*m+r]=vec2<f32>(0.0);
-        if model_kind()!=0u {
-            weights[weight_plane+index*m+r]=vec2<f32>(0.0);
-            if coefficient_planes()==2u {weights[2u*weight_plane+index*m+r]=vec2<f32>(0.0);}
-        }
-    }
-    if z>=u {atomicOr(&status,1u);return;}
-    let s=species[z];
-    if !valid_species(s) {atomicOr(&status,1u);return;}
-    let cn=atoms[atom].descriptor.x; let wf=tables[params.bases.y+z*u+partner];
-    if !finite(cn) || !finite(wf) || wf<=0.0 {atomicOr(&status,4u);return;}
-    var maximum_log=-3.402823e38; var maximum_cn=0.0;
-    for(var r=0u;r<s.ref_info.y;r+=1u) {
-        let ref_value=reference(s.ref_info.x+r);
-        if !finite4(ref_value) || ref_value.z<1.0 || ref_value.z>64.0 || floor(ref_value.z)!=ref_value.z {
-            atomicOr(&status,4u);return;
-        }
-        maximum_cn=max(maximum_cn,ref_value.x);
-        let delta=cn-ref_value.x;
-        maximum_log=max(maximum_log,-wf*delta*delta);
-    }
-    // Log-shifted evaluation prevents premature f32 underflow. The historical
-    // all-Gaussians-underflow branch is retained at the f64 exponential limit.
-    let underflow=maximum_log < -745.0;
-    var norm=0.0; var dnorm=0.0; var inv_norm=0.0;
-    if !underflow && s.ref_info.y>1u {
-        let two_wf=2.0*wf;
-        for(var r=0u;r<s.ref_info.y;r+=1u) {
-            let ref_value=reference(s.ref_info.x+r); let delta=ref_value.x-cn;
-            let d2=wf*delta*delta;
-            let ngw=u32(ref_value.z);
-            var val=exp(-d2-maximum_log);
-            var sum_w=val; var sum_kw=val;
-            if ngw>1u {
-                let q_step=exp(-d2);
-                for(var k=2u;k<=ngw;k+=1u) {
-                    val*=q_step;
-                    sum_w+=val;
-                    sum_kw+=f32(k)*val;
-                }
-            }
-            let raw_dw=two_wf*delta*sum_kw;
-            norm+=sum_w; dnorm+=raw_dw;
-            // This invocation exclusively owns the row; reuse it as normalization scratch.
-            weights[index*m+r]=vec2<f32>(sum_w,raw_dw);
-        }
-        inv_norm=1.0/norm;
-    }
-    for(var r=0u;r<s.ref_info.y;r+=1u) {
-        let ref_value=reference(s.ref_info.x+r);
-        var w=1.0; var dw=0.0;
-        if s.ref_info.y>1u {
-            if underflow {w=select(0.0,1.0,abs(maximum_cn-ref_value.x)<1.0e-12);}
-            else {
-                let raw=weights[index*m+r];
-                w=raw.x*inv_norm; dw=(raw.y-w*dnorm)*inv_norm;
-            }
-        }
-        if model_kind()==0u {
-            let denominator=s.charge.x+s.charge.y*tanh(s.charge.z*ref_value.y+s.charge.w);
-            if !finite(denominator) || denominator==0.0 {atomicOr(&status,2u);return;}
-            let value=vec2<f32>(w,dw)*(1.0/denominator);
-            if !finite(value.x) || !finite(value.y) {atomicOr(&status,8u);return;}
-            weights[index*m+r]=value;
-        } else {
-            let live=reference_charge_scale(s.charge,ref_value.y,atoms[atom].descriptor.y);
-            let value=vec4<f32>(w*live.x,dw*live.x,w*live.y,0.0);
-            if !finite4(value) {atomicOr(&status,8u);return;}
-            weights[index*m+r]=value.xy;
-            weights[weight_plane+index*m+r]=value.zw;
-            if coefficient_planes()==2u {
-                let neutral=reference_charge_scale(s.charge,ref_value.y,0.0);
-                let zero=vec2<f32>(w,dw)*neutral.x;
-                if !finite(zero.x)||!finite(zero.y) {atomicOr(&status,8u);return;}
-                weights[2u*weight_plane+index*m+r]=zero;
-            }
-        }
-    }
-}
-@compute @workgroup_size(64,1,1)
-fn gxtb_response_d4_c6_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
-    if !layout_ok() {atomicOr(&status,1u);return;}
-    let ordinal=gid.x+gid.y*grid.x*64u; let n=params.counts.x; let u=params.counts.y; let m=params.counts.z;
-    let symmetric=(params.bases.w&1024u)!=0u;
-    let count=select(n*n,n*(n+1u)/2u,symmetric);
-    if ordinal>=count {return;}
-    var i=ordinal/n;var j=ordinal%n;
-    if symmetric {
-        i=u32((sqrt(f32(8u*ordinal+1u))-1.0)*0.5);
-        if i*(i+1u)/2u>ordinal {i-=1u;}
-        if (i+1u)*(i+2u)/2u<=ordinal {i+=1u;}
-        j=ordinal-i*(i+1u)/2u;
-    }
-    let index=i*n+j;
-    factors[index]=vec4<f32>(0.0);
-    if symmetric&&i!=j {factors[j*n+i]=vec4<f32>(0.0);}
-    if atomicLoad(&status)!=0u {return;}
-    let zi=atom_species[i]; let zj=atom_species[j];
-    if zi>=u || zj>=u {atomicOr(&status,1u);return;}
-    let si=species[zi]; let sj=species[zj];
-    if !valid_species(si) || !valid_species(sj) {atomicOr(&status,1u);return;}
-    let full=model_kind()!=0u;let couplings=coupling_count();let weight_plane=n*couplings*m;
-    let partner_i=select(zj,0u,couplings==1u);let partner_j=select(zi,0u,couplings==1u);
-    let offset_i=(i*couplings+partner_i)*m;let offset_j=(j*couplings+partner_j)*m;
-    let planes=coefficient_planes();
-    for(var plane=0u;plane<planes;plane+=1u) {
-        let base=2u*plane*weight_plane;
-        var sum:D4Sum4;var reverse_charge:D4Sum4;
-        // ref_info.z is packed as zero and forms a rounding boundary.
-        let mask=si.ref_info.z;
-        let do_rev=symmetric&&full&&plane==0u&&i!=j;
-        let row_stride=params.counts.w;
-        let c6_col=params.bases.z+sj.ref_info.x;
-        for(var r=0u;r<si.ref_info.y;r+=1u) {
-            let wi=weights[base+offset_i+r];var dqi=0.0;
-            if full&&plane==0u {dqi=weights[weight_plane+offset_i+r].x;}
-            let c6_row=c6_col+(si.ref_info.x+r)*row_stride;
-            var sw=0.0; var sd=0.0; var sq=0.0;
-            for(var t=0u;t<sj.ref_info.y;t+=1u) {
-                let wj=weights[base+offset_j+t];
-                let c6=tables[c6_row+t];
-                sw+=c6*wj.x;
-                sd+=c6*wj.y;
-                if do_rev {sq+=c6*weights[weight_plane+offset_j+t].x;}
-            }
-            sum=d4_accumulate4(sum,vec4<f32>(wi.x*sw,wi.y*sw,wi.x*sd,dqi*sw),mask);
-            if do_rev {
-                reverse_charge=d4_accumulate4(reverse_charge,vec4<f32>(wi.x*sq,0.0,0.0,0.0),mask);
-            }
-        }
-        let value=d4_round4(sum.hi+sum.lo,mask);
-        let reverse=d4_round4(reverse_charge.hi+reverse_charge.lo,mask).x;
-        if !finite4(value)||!finite(reverse) {atomicOr(&status,8u);return;}
-        factors[plane*n*n+index]=value;
-        if symmetric&&i!=j {factors[plane*n*n+j*n+i]=vec4<f32>(value.x,value.z,value.y,reverse);}
-    }
+// Generated from Slang source `d4/shaders/gxtb_response_d4_factors.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
+
+struct Params_std140_0
+{
+    @align(16) counts_0 : vec4<u32>,
+    @align(16) bases_0 : vec4<u32>,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : Params_std140_0;
+@binding(4) @group(0) var<storage, read> tables_0 : array<f32>;
+
+struct Atom_std430_0
+{
+    @align(16) position_0 : vec4<f32>,
+    @align(16) descriptor_0 : vec4<f32>,
+    @align(16) coefficients_0 : vec4<f32>,
+    @align(16) adjoint_0 : vec4<f32>,
+};
+
+@binding(1) @group(0) var<storage, read> atoms_0 : array<Atom_std430_0>;
+
+@binding(2) @group(0) var<storage, read> atom_species_0 : array<u32>;
+
+struct Species_std430_0
+{
+    @align(16) ref_info_0 : vec4<u32>,
+    @align(16) charge_0 : vec4<f32>,
+};
+
+@binding(3) @group(0) var<storage, read> species_0 : array<Species_std430_0>;
+
+@binding(6) @group(0) var<storage, read_write> factors_0 : array<vec4<f32>>;
+
+@binding(5) @group(0) var<storage, read_write> weights_0 : array<vec2<f32>>;
+
+@binding(7) @group(0) var<storage, read_write> status_0 : array<atomic<u32>>;
+
+fn tables_length_0() -> u32
+{
+    var _S1 : vec2<u32> = vec2<u32>(arrayLength(&tables_0), 4);
+    return _S1.x;
 }
 
-// Internal molecular D4 feature representation. One header and two vec4s
-// per active reference replace a full N*N plane. Reference-model C6 remains
-// in the existing immutable tables allocation. No host pair-list transfer.
-// This is selected only by the independent EEQ GPU compact path; the normal
-// C6 matrix ABI and all legacy integration entry points remain unchanged.
-@compute @workgroup_size(64,1,1)
-fn gxtb_response_d4_compact_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>) {
-    if !layout_ok() || !compact_mode() || model_kind()!=1u || coupling_count()!=1u {
-        atomicOr(&status,1u);
+fn atoms_length_0() -> u32
+{
+    var _S2 : vec2<u32> = vec2<u32>(arrayLength(&atoms_0), 64);
+    return _S2.x;
+}
+
+fn atom_species_length_0() -> u32
+{
+    var _S3 : vec2<u32> = vec2<u32>(arrayLength(&atom_species_0), 4);
+    return _S3.x;
+}
+
+fn species_length_0() -> u32
+{
+    var _S4 : vec2<u32> = vec2<u32>(arrayLength(&species_0), 32);
+    return _S4.x;
+}
+
+fn fits_0( a_0 : u32,  b_0 : u32,  limit_0 : u32) -> bool
+{
+    var _S5 : bool;
+    if(a_0 == u32(0))
+    {
+        _S5 = true;
+    }
+    else
+    {
+        var _S6 : u32 = limit_0 / a_0;
+        _S5 = b_0 <= _S6;
+    }
+    return _S5;
+}
+
+fn compact_mode_0() -> bool
+{
+    return (((params_0.bases_0.w) & (u32(2048)))) != u32(0);
+}
+
+fn factors_length_0() -> u32
+{
+    var _S7 : vec2<u32> = vec2<u32>(arrayLength(&factors_0), 16);
+    return _S7.x;
+}
+
+fn coupling_count_0() -> u32
+{
+    return select(params_0.counts_0.y, u32(1), (((params_0.bases_0.w) & (u32(256)))) != u32(0));
+}
+
+fn weights_length_0() -> u32
+{
+    var _S8 : vec2<u32> = vec2<u32>(arrayLength(&weights_0), 8);
+    return _S8.x;
+}
+
+fn model_kind_0() -> u32
+{
+    return ((params_0.bases_0.w) & (u32(3)));
+}
+
+fn coefficient_planes_0() -> u32
+{
+    var _S9 : bool;
+    if((model_kind_0()) == u32(0))
+    {
+        _S9 = true;
+    }
+    else
+    {
+        _S9 = (((params_0.bases_0.w) & (u32(512)))) != u32(0);
+    }
+    return select(u32(2), u32(1), _S9);
+}
+
+fn weight_planes_0() -> u32
+{
+    return select(u32(1) + coefficient_planes_0(), u32(1), (model_kind_0()) == u32(0));
+}
+
+fn layout_ok_0() -> bool
+{
+    var _S10 : u32 = params_0.counts_0.x;
+    var _S11 : u32 = params_0.counts_0.y;
+    var _S12 : u32 = params_0.counts_0.z;
+    var _S13 : u32 = params_0.counts_0.w;
+    var _S14 : u32 = tables_length_0();
+    var _S15 : bool;
+    if(_S10 == u32(0))
+    {
+        _S15 = true;
+    }
+    else
+    {
+        _S15 = _S11 == u32(0);
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        _S15 = _S12 == u32(0);
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        _S15 = _S13 == u32(0);
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        _S15 = _S10 > (atoms_length_0());
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        _S15 = _S10 > (atom_species_length_0());
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        _S15 = _S11 > (species_length_0());
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        _S15 = (any(((params_0.bases_0.xyz) > vec3<u32>(_S14))));
+    }
+    if(_S15)
+    {
+        return false;
+    }
+    var _S16 : bool = fits_0(_S13, u32(4), _S14 - params_0.bases_0.x);
+    if(!_S16)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        var _S17 : bool = fits_0(_S11, _S11, _S14 - params_0.bases_0.y);
+        _S15 = !_S17;
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        var _S18 : bool = fits_0(_S13, _S13, _S14 - params_0.bases_0.z);
+        _S15 = !_S18;
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        if(!compact_mode_0())
+        {
+            var _S19 : u32 = factors_length_0();
+            var _S20 : bool = fits_0(_S10, _S10, _S19);
+            _S15 = !_S20;
+        }
+        else
+        {
+            _S15 = false;
+        }
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        if(compact_mode_0())
+        {
+            var _S21 : u32 = u32(2) * _S12 + u32(1);
+            var _S22 : u32 = factors_length_0();
+            var _S23 : bool = fits_0(_S10, _S21, _S22);
+            _S15 = !_S23;
+        }
+        else
+        {
+            _S15 = false;
+        }
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        var _S24 : u32 = coupling_count_0();
+        var _S25 : u32 = weights_length_0();
+        var _S26 : bool = fits_0(_S24, _S12, _S25);
+        _S15 = !_S26;
+    }
+    if(_S15)
+    {
+        return false;
+    }
+    if((((params_0.bases_0.w) & (u32(4294963452)))) != u32(0))
+    {
+        _S15 = true;
+    }
+    else
+    {
+        if((model_kind_0()) == u32(0))
+        {
+            _S15 = (params_0.bases_0.w) != u32(0);
+        }
+        else
+        {
+            _S15 = false;
+        }
+    }
+    if(_S15)
+    {
+        _S15 = true;
+    }
+    else
+    {
+        if((((params_0.bases_0.w) & (u32(256)))) != u32(0))
+        {
+            _S15 = (model_kind_0()) != u32(1);
+        }
+        else
+        {
+            _S15 = false;
+        }
+    }
+    if(_S15)
+    {
+        return false;
+    }
+    var _S27 : u32 = coupling_count_0() * _S12;
+    var _S28 : u32 = weights_length_0();
+    var _S29 : u32 = _S28 / weight_planes_0();
+    var _S30 : bool = fits_0(_S10, _S27, _S29);
+    if(_S30)
+    {
+        if(compact_mode_0())
+        {
+            _S15 = true;
+        }
+        else
+        {
+            var _S31 : u32 = factors_length_0();
+            var _S32 : u32 = _S31 / coefficient_planes_0();
+            var _S33 : bool = fits_0(_S10, _S10, _S32);
+            _S15 = _S33;
+        }
+    }
+    else
+    {
+        _S15 = false;
+    }
+    return _S15;
+}
+
+fn finite4_0( x_0 : vec4<f32>) -> bool
+{
+    var _S34 : vec4<u32> = vec4<u32>(u32(2139095040));
+    return (all(((((bitcast<vec4<u32>>((x_0))) & (_S34))) != _S34)));
+}
+
+fn valid_species_0( s_0 : ptr<function, Species_std430_0>) -> bool
+{
+    var _S35 : vec4<u32> = (*s_0).ref_info_0;
+    var _S36 : u32 = (*s_0).ref_info_0.x;
+    var _S37 : bool;
+    if(_S36 <= (params_0.counts_0.w))
+    {
+        _S37 = (_S35.y) > u32(0);
+    }
+    else
+    {
+        _S37 = false;
+    }
+    if(_S37)
+    {
+        _S37 = (_S35.y) <= (params_0.counts_0.z);
+    }
+    else
+    {
+        _S37 = false;
+    }
+    if(_S37)
+    {
+        _S37 = (_S35.y) <= (params_0.counts_0.w - _S36);
+    }
+    else
+    {
+        _S37 = false;
+    }
+    if(_S37)
+    {
+        _S37 = finite4_0((*s_0).charge_0);
+    }
+    else
+    {
+        _S37 = false;
+    }
+    return _S37;
+}
+
+fn finite_0( x_1 : f32) -> bool
+{
+    return (((bitcast<u32>((x_1))) & (u32(2139095040)))) != u32(2139095040);
+}
+
+fn reference_0( global_ref_0 : u32) -> vec4<f32>
+{
+    var _S38 : u32 = params_0.bases_0.x + u32(4) * global_ref_0;
+    return vec4<f32>(tables_0[_S38], tables_0[_S38 + u32(1)], tables_0[_S38 + u32(2)], tables_0[_S38 + u32(3)]);
+}
+
+fn reference_charge_scale_0( p_0 : vec4<f32>,  qr_0 : f32,  q_0 : f32) -> vec2<f32>
+{
+    if(!finite_0(q_0))
+    {
+        var _S39 : u32 = atomicOr(&(status_0[i32(0)]), u32(4));
+        return vec2<f32>(0.0f);
+    }
+    if((model_kind_0()) == u32(3))
+    {
+        var _S40 : f32 = p_0.x;
+        var _S41 : f32 = p_0.y;
+        var _S42 : f32 = p_0.z;
+        var _S43 : f32 = p_0.w;
+        var _S44 : f32 = _S40 + _S41 * tanh(_S42 * qr_0 + _S43);
+        var _S45 : bool;
+        if(!finite_0(_S44))
+        {
+            _S45 = true;
+        }
+        else
+        {
+            _S45 = _S44 == 0.0f;
+        }
+        if(_S45)
+        {
+            var _S46 : u32 = atomicOr(&(status_0[i32(0)]), u32(2));
+            return vec2<f32>(0.0f);
+        }
+        var _S47 : f32 = 1.0f / _S44;
+        var _S48 : f32 = _S42 * q_0 + _S43;
+        var _S49 : f32 = tanh(_S48);
+        var _S50 : f32 = 1.0f - _S49 * _S49;
+        var _S51 : f32 = abs(_S48);
+        var sech2_0 : f32;
+        if(_S51 > 2.0f)
+        {
+            var _S52 : f32 = exp(-2.0f * _S51);
+            var _S53 : f32 = 1.0f / (1.0f + _S52);
+            sech2_0 = 4.0f * _S52 * _S53 * _S53;
+        }
+        else
+        {
+            sech2_0 = _S50;
+        }
+        return vec2<f32>(_S40 + _S41 * _S49, _S41 * _S42 * sech2_0) * vec2<f32>(_S47);
+    }
+    var _S54 : f32 = p_0.z;
+    var _S55 : f32 = q_0 + _S54;
+    var _S56 : f32 = qr_0 + _S54;
+    if(_S55 < 0.0f)
+    {
+        return vec2<f32>(exp(p_0.x), 0.0f);
+    }
+    if(_S55 == 0.0f)
+    {
+        var _S57 : u32 = atomicOr(&(status_0[i32(0)]), u32(2));
+        return vec2<f32>(0.0f);
+    }
+    var _S58 : f32 = 1.0f / _S55;
+    var _S59 : f32 = _S56 * _S58;
+    var _S60 : f32 = p_0.y;
+    var _S61 : f32 = _S60 * (1.0f - _S59);
+    if(_S61 > 80.0f)
+    {
+        return vec2<f32>(0.0f);
+    }
+    var _S62 : f32 = exp(_S61);
+    var _S63 : f32 = p_0.x;
+    var _S64 : f32 = exp(_S63 * (1.0f - _S62));
+    if(_S64 == 0.0f)
+    {
+        return vec2<f32>(0.0f);
+    }
+    return vec2<f32>(_S64, - _S63 * _S60 * _S62 * _S64 * _S59 * _S58);
+}
+
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_response_d4_weights_main( _S65 : computeInput_0, @builtin(global_invocation_id) gid_0 : vec3<u32>)
+{
+    var _S66 : vec4<u32>;
+    var _S67 : u32;
+    var _S68 : bool;
+    var _S69 : bool = layout_ok_0();
+    if(!_S69)
+    {
+        var _S70 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
         return;
     }
-    let n=params.counts.x;let i=gid.x+gid.y*grid.x*64u;
-    if i>=n {return;}
-    let m=params.counts.z;
-    let sid=atom_species[i];
-    if sid>=params.counts.y {atomicOr(&status,1u);return;}
-    let s=species[sid];
-    if !valid_species(s) {atomicOr(&status,1u);return;}
-    let weight_plane=n*m;
-    let base=i*(2u*m+1u);
-    factors[base]=bitcast<vec4<f32>>(vec4<u32>(s.ref_info.x,s.ref_info.y,params.bases.z,params.counts.w));
-    for(var r=0u;r<m;r+=1u) {
-        let w=weights[i*m+r];
-        let dq=weights[weight_plane+i*m+r].x;
-        var neutral_w=w;
-        if coefficient_planes()==2u {
-            neutral_w=weights[2u*weight_plane+i*m+r];
-        }
-        factors[base+1u+2u*r]=vec4<f32>(w.x,w.y,dq,neutral_w.x);
-        factors[base+2u+2u*r]=vec4<f32>(neutral_w.y,0.0,0.0,0.0);
+    var _S71 : u32 = gid_0.x + gid_0.y * _S65.grid_0.x * u32(64);
+    var _S72 : u32 = params_0.counts_0.y;
+    var _S73 : u32 = params_0.counts_0.z;
+    var _S74 : u32 = coupling_count_0();
+    var _S75 : u32 = params_0.counts_0.x * _S74;
+    if(_S71 >= _S75)
+    {
+        return;
     }
+    var _S76 : u32 = _S71 / _S74;
+    var _S77 : u32 = _S71 % _S74;
+    var _S78 : u32 = atom_species_0[_S76];
+    var _S79 : u32 = _S75 * _S73;
+    var r_0 : u32 = u32(0);
+    for(;;)
+    {
+        if(r_0 < _S73)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S80 : u32 = _S71 * _S73;
+        var _S81 : vec2<f32> = vec2<f32>(0.0f);
+        weights_0[_S80 + r_0] = _S81;
+        if((model_kind_0()) != u32(0))
+        {
+            weights_0[_S79 + _S80 + r_0] = _S81;
+            if((coefficient_planes_0()) == u32(2))
+            {
+                weights_0[u32(2) * _S79 + _S80 + r_0] = _S81;
+            }
+        }
+        r_0 = r_0 + u32(1);
+    }
+    if(_S78 >= _S72)
+    {
+        var _S82 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S83 : Species_std430_0 = species_0[_S78];
+    var _S84 : bool = valid_species_0(&(_S83));
+    if(!_S84)
+    {
+        var _S85 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S86 : f32 = atoms_0[_S76].descriptor_0.x;
+    var _S87 : f32 = tables_0[params_0.bases_0.y + _S78 * _S72 + _S77];
+    var _S88 : bool;
+    if(!finite_0(_S86))
+    {
+        _S88 = true;
+    }
+    else
+    {
+        _S88 = !finite_0(_S87);
+    }
+    if(_S88)
+    {
+        _S88 = true;
+    }
+    else
+    {
+        _S88 = _S87 <= 0.0f;
+    }
+    if(_S88)
+    {
+        var _S89 : u32 = atomicOr(&(status_0[i32(0)]), u32(4));
+        return;
+    }
+    var maximum_cn_0 : f32 = 0.0f;
+    var maximum_log_0 : f32 = -3.40282306073709653e+38f;
+    r_0 = u32(0);
+    for(;;)
+    {
+        var _S90 : vec4<u32> = _S83.ref_info_0;
+        _S66 = _S83.ref_info_0;
+        var _S91 : u32 = _S83.ref_info_0.y;
+        _S67 = _S91;
+        if(r_0 < _S91)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S92 : vec4<f32> = reference_0(_S90.x + r_0);
+        if(!finite4_0(_S92))
+        {
+            _S88 = true;
+        }
+        else
+        {
+            _S88 = (_S92.z) < 1.0f;
+        }
+        if(_S88)
+        {
+            _S68 = true;
+        }
+        else
+        {
+            _S68 = (_S92.z) > 64.0f;
+        }
+        var _S93 : bool;
+        if(_S68)
+        {
+            _S93 = true;
+        }
+        else
+        {
+            var _S94 : f32 = _S92.z;
+            _S93 = (floor(_S94)) != _S94;
+        }
+        if(_S93)
+        {
+            var _S95 : u32 = atomicOr(&(status_0[i32(0)]), u32(4));
+            return;
+        }
+        var _S96 : f32 = _S92.x;
+        var _S97 : f32 = max(maximum_cn_0, _S96);
+        var _S98 : f32 = _S86 - _S96;
+        var _S99 : f32 = max(maximum_log_0, - _S87 * _S98 * _S98);
+        var r_1 : u32 = r_0 + u32(1);
+        maximum_cn_0 = _S97;
+        maximum_log_0 = _S99;
+        r_0 = r_1;
+    }
+    var _S100 : bool = maximum_log_0 < -745.0f;
+    if(!_S100)
+    {
+        _S88 = _S67 > u32(1);
+    }
+    else
+    {
+        _S88 = false;
+    }
+    var inv_norm_0 : f32;
+    var dnorm_0 : f32;
+    var w_0 : f32;
+    var dw_0 : f32;
+    if(_S88)
+    {
+        var _S101 : f32 = 2.0f * _S87;
+        r_0 = u32(0);
+        inv_norm_0 = 0.0f;
+        dnorm_0 = 0.0f;
+        for(;;)
+        {
+            if(r_0 < _S67)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S102 : vec4<f32> = reference_0(_S66.x + r_0);
+            var _S103 : f32 = _S102.x - _S86;
+            var _S104 : u32 = u32(_S102.z);
+            var _S105 : f32 = - (_S87 * _S103 * _S103);
+            var val_0 : f32 = exp(_S105 - maximum_log_0);
+            var sum_kw_0 : f32;
+            if(_S104 > u32(1))
+            {
+                var _S106 : f32 = exp(_S105);
+                var k_0 : u32 = u32(2);
+                w_0 = val_0;
+                dw_0 = val_0;
+                sum_kw_0 = val_0;
+                for(;;)
+                {
+                    if(k_0 <= _S104)
+                    {
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    var val_1 : f32 = w_0 * _S106;
+                    var sum_w_0 : f32 = dw_0 + val_1;
+                    var sum_kw_1 : f32 = sum_kw_0 + f32(k_0) * val_1;
+                    k_0 = k_0 + u32(1);
+                    w_0 = val_1;
+                    dw_0 = sum_w_0;
+                    sum_kw_0 = sum_kw_1;
+                }
+            }
+            else
+            {
+                sum_kw_0 = val_0;
+                dw_0 = val_0;
+            }
+            var _S107 : f32 = _S101 * _S103 * sum_kw_0;
+            var norm_0 : f32 = inv_norm_0 + dw_0;
+            var dnorm_1 : f32 = dnorm_0 + _S107;
+            weights_0[_S71 * _S73 + r_0] = vec2<f32>(dw_0, _S107);
+            r_0 = r_0 + u32(1);
+            inv_norm_0 = norm_0;
+            dnorm_0 = dnorm_1;
+        }
+        inv_norm_0 = 1.0f / inv_norm_0;
+    }
+    else
+    {
+        inv_norm_0 = 0.0f;
+        dnorm_0 = 0.0f;
+    }
+    r_0 = u32(0);
+    for(;;)
+    {
+        if(r_0 < _S67)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S108 : vec4<f32> = reference_0(_S66.x + r_0);
+        if(_S67 > u32(1))
+        {
+            if(_S100)
+            {
+                w_0 = select(0.0f, 1.0f, (abs(maximum_cn_0 - _S108.x)) < 9.999999960041972e-13f);
+                dw_0 = 0.0f;
+            }
+            else
+            {
+                var w_1 : f32 = weights_0[_S71 * _S73 + r_0].x * inv_norm_0;
+                var _S109 : f32 = (weights_0[_S71 * _S73 + r_0].y - w_1 * dnorm_0) * inv_norm_0;
+                w_0 = w_1;
+                dw_0 = _S109;
+            }
+        }
+        else
+        {
+            w_0 = 1.0f;
+            dw_0 = 0.0f;
+        }
+        if((model_kind_0()) == u32(0))
+        {
+            var _S110 : f32 = _S83.charge_0.x + _S83.charge_0.y * tanh(_S83.charge_0.z * _S108.y + _S83.charge_0.w);
+            if(!finite_0(_S110))
+            {
+                _S88 = true;
+            }
+            else
+            {
+                _S88 = _S110 == 0.0f;
+            }
+            if(_S88)
+            {
+                var _S111 : u32 = atomicOr(&(status_0[i32(0)]), u32(2));
+                return;
+            }
+            var _S112 : vec2<f32> = vec2<f32>(w_0, dw_0) * vec2<f32>((1.0f / _S110));
+            if(!finite_0(_S112.x))
+            {
+                _S68 = true;
+            }
+            else
+            {
+                _S68 = !finite_0(_S112.y);
+            }
+            if(_S68)
+            {
+                var _S113 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
+                return;
+            }
+            weights_0[_S71 * _S73 + r_0] = _S112;
+        }
+        else
+        {
+            var _S114 : vec4<f32> = _S83.charge_0;
+            var _S115 : f32 = _S108.y;
+            var _S116 : vec2<f32> = reference_charge_scale_0(_S83.charge_0, _S115, atoms_0[_S76].descriptor_0.y);
+            var _S117 : f32 = _S116.x;
+            var _S118 : f32 = w_0 * _S117;
+            var _S119 : f32 = dw_0 * _S117;
+            var _S120 : f32 = w_0 * _S116.y;
+            if(!finite4_0(vec4<f32>(_S118, _S119, _S120, 0.0f)))
+            {
+                var _S121 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
+                return;
+            }
+            var _S122 : u32 = _S71 * _S73;
+            weights_0[_S122 + r_0] = vec2<f32>(_S118, _S119);
+            weights_0[_S79 + _S122 + r_0] = vec2<f32>(_S120, 0.0f);
+            if((coefficient_planes_0()) == u32(2))
+            {
+                var _S123 : vec2<f32> = reference_charge_scale_0(_S114, _S115, 0.0f);
+                var _S124 : vec2<f32> = vec2<f32>(w_0, dw_0) * vec2<f32>(_S123.x);
+                if(!finite_0(_S124.x))
+                {
+                    _S88 = true;
+                }
+                else
+                {
+                    _S88 = !finite_0(_S124.y);
+                }
+                if(_S88)
+                {
+                    var _S125 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
+                    return;
+                }
+                weights_0[u32(2) * _S79 + _S122 + r_0] = _S124;
+            }
+        }
+        r_0 = r_0 + u32(1);
+    }
+    return;
+}
+
+fn d4_round4_0( value_0 : vec4<f32>,  zero_0 : u32) -> vec4<f32>
+{
+    return (bitcast<vec4<f32>>((((bitcast<vec4<u32>>((value_0))) ^ (vec4<u32>(zero_0))))));
+}
+
+struct D4Sum4_0
+{
+     hi_0 : vec4<f32>,
+     lo_0 : vec4<f32>,
+};
+
+fn D4Sum4_x24init_0( hi_1 : vec4<f32>,  lo_1 : vec4<f32>) -> D4Sum4_0
+{
+    var _S126 : D4Sum4_0;
+    _S126.hi_0 = hi_1;
+    _S126.lo_0 = lo_1;
+    return _S126;
+}
+
+fn d4_accumulate4_0( a_1 : D4Sum4_0,  value_1 : vec4<f32>,  zero_1 : u32) -> D4Sum4_0
+{
+    var _S127 : vec4<f32> = d4_round4_0(value_1, zero_1);
+    var _S128 : vec4<f32> = d4_round4_0(a_1.hi_0 + _S127, zero_1);
+    var _S129 : vec4<bool> = (abs(a_1.hi_0)) >= (abs(_S127));
+    return D4Sum4_x24init_0(_S128, d4_round4_0(a_1.lo_0 + d4_round4_0(d4_round4_0(select(_S127, a_1.hi_0, _S129) - _S128, zero_1) + select(a_1.hi_0, _S127, _S129), zero_1), zero_1));
+}
+
+struct computeInput_1
+{
+    @builtin(num_workgroups) grid_1 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_response_d4_c6_main( _S130 : computeInput_1, @builtin(global_invocation_id) gid_1 : vec3<u32>)
+{
+    var _S131 : bool;
+    var _S132 : bool = layout_ok_0();
+    if(!_S132)
+    {
+        var _S133 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S134 : u32 = gid_1.x + gid_1.y * _S130.grid_1.x * u32(64);
+    var _S135 : u32 = params_0.counts_0.x;
+    var _S136 : u32 = params_0.counts_0.y;
+    var _S137 : u32 = params_0.counts_0.z;
+    var _S138 : bool = (((params_0.bases_0.w) & (u32(1024)))) != u32(0);
+    if(_S134 >= select(_S135 * _S135, _S135 * (_S135 + u32(1)) / u32(2), _S138))
+    {
+        return;
+    }
+    var _S139 : u32 = _S134 / _S135;
+    var _S140 : u32 = _S134 % _S135;
+    var j_0 : u32;
+    var i_0 : u32;
+    if(_S138)
+    {
+        var i_1 : u32 = u32((sqrt(f32(u32(8) * _S134 + u32(1))) - 1.0f) * 0.5f);
+        if((i_1 * (i_1 + u32(1)) / u32(2)) > _S134)
+        {
+            j_0 = i_1 - u32(1);
+        }
+        else
+        {
+            j_0 = i_1;
+        }
+        var _S141 : u32 = j_0 + u32(1);
+        if((_S141 * (j_0 + u32(2)) / u32(2)) <= _S134)
+        {
+            j_0 = _S141;
+        }
+        var _S142 : u32 = j_0;
+        j_0 = _S134 - j_0 * (j_0 + u32(1)) / u32(2);
+        i_0 = _S142;
+    }
+    else
+    {
+        j_0 = _S140;
+        i_0 = _S139;
+    }
+    var _S143 : u32 = i_0 * _S135 + j_0;
+    var _S144 : vec4<f32> = vec4<f32>(0.0f);
+    factors_0[_S143] = _S144;
+    var _S145 : bool;
+    if(_S138)
+    {
+        _S145 = i_0 != j_0;
+    }
+    else
+    {
+        _S145 = false;
+    }
+    if(_S145)
+    {
+        factors_0[j_0 * _S135 + i_0] = _S144;
+    }
+    var _S146 : u32 = atomicLoad(&(status_0[i32(0)]));
+    if(_S146 != u32(0))
+    {
+        return;
+    }
+    var _S147 : u32 = atom_species_0[i_0];
+    var _S148 : u32 = atom_species_0[j_0];
+    if(_S147 >= _S136)
+    {
+        _S145 = true;
+    }
+    else
+    {
+        _S145 = _S148 >= _S136;
+    }
+    if(_S145)
+    {
+        var _S149 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S150 : Species_std430_0 = species_0[_S147];
+    var _S151 : Species_std430_0 = species_0[_S148];
+    var _S152 : bool = valid_species_0(&(_S150));
+    if(!_S152)
+    {
+        _S145 = true;
+    }
+    else
+    {
+        var _S153 : bool = valid_species_0(&(_S151));
+        _S145 = !_S153;
+    }
+    if(_S145)
+    {
+        var _S154 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S155 : bool = (model_kind_0()) != u32(0);
+    var _S156 : u32 = coupling_count_0();
+    var _S157 : u32 = _S135 * _S156 * _S137;
+    var _S158 : bool = _S156 == u32(1);
+    var _S159 : u32 = (i_0 * _S156 + select(_S148, u32(0), _S158)) * _S137;
+    var _S160 : u32 = (j_0 * _S156 + select(_S147, u32(0), _S158)) * _S137;
+    var _S161 : u32 = coefficient_planes_0();
+    var plane_0 : u32 = u32(0);
+    for(;;)
+    {
+        if(plane_0 < _S161)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S162 : u32 = u32(2) * plane_0 * _S157;
+        var _S163 : vec4<u32> = _S150.ref_info_0;
+        var _S164 : u32 = _S150.ref_info_0.z;
+        if(_S138)
+        {
+            _S145 = _S155;
+        }
+        else
+        {
+            _S145 = false;
+        }
+        var _S165 : bool;
+        if(_S145)
+        {
+            _S165 = plane_0 == u32(0);
+        }
+        else
+        {
+            _S165 = false;
+        }
+        var _S166 : bool;
+        if(_S165)
+        {
+            _S166 = i_0 != j_0;
+        }
+        else
+        {
+            _S166 = false;
+        }
+        var _S167 : u32 = params_0.counts_0.w;
+        var _S168 : vec4<u32> = _S151.ref_info_0;
+        var _S169 : u32 = params_0.bases_0.z + _S151.ref_info_0.x;
+        var sum_0 : D4Sum4_0;
+        sum_0.hi_0 = _S144;
+        sum_0.lo_0 = _S144;
+        var reverse_charge_0 : D4Sum4_0;
+        reverse_charge_0.hi_0 = _S144;
+        reverse_charge_0.lo_0 = _S144;
+        var r_2 : u32 = u32(0);
+        for(;;)
+        {
+            if(r_2 < (_S163.y))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S170 : vec2<f32> = weights_0[_S162 + _S159 + r_2];
+            if(_S155)
+            {
+                _S131 = plane_0 == u32(0);
+            }
+            else
+            {
+                _S131 = false;
+            }
+            var dqi_0 : f32;
+            if(_S131)
+            {
+                dqi_0 = weights_0[_S157 + _S159 + r_2].x;
+            }
+            else
+            {
+                dqi_0 = 0.0f;
+            }
+            var _S171 : u32 = _S169 + (_S163.x + r_2) * _S167;
+            var t_0 : u32 = u32(0);
+            var sw_0 : f32 = 0.0f;
+            var sd_0 : f32 = 0.0f;
+            var sq_0 : f32 = 0.0f;
+            for(;;)
+            {
+                if(t_0 < (_S168.y))
+                {
+                }
+                else
+                {
+                    break;
+                }
+                var _S172 : f32 = tables_0[_S171 + t_0];
+                var sw_1 : f32 = sw_0 + _S172 * weights_0[_S162 + _S160 + t_0].x;
+                var sd_1 : f32 = sd_0 + _S172 * weights_0[_S162 + _S160 + t_0].y;
+                if(_S166)
+                {
+                    sq_0 = sq_0 + _S172 * weights_0[_S157 + _S160 + t_0].x;
+                }
+                t_0 = t_0 + u32(1);
+                sw_0 = sw_1;
+                sd_0 = sd_1;
+            }
+            var _S173 : f32 = _S170.x;
+            var _S174 : D4Sum4_0 = d4_accumulate4_0(sum_0, vec4<f32>(_S173 * sw_0, _S170.y * sw_0, _S173 * sd_0, dqi_0 * sw_0), _S164);
+            if(_S166)
+            {
+                reverse_charge_0 = d4_accumulate4_0(reverse_charge_0, vec4<f32>(_S173 * sq_0, 0.0f, 0.0f, 0.0f), _S164);
+            }
+            var r_3 : u32 = r_2 + u32(1);
+            sum_0 = _S174;
+            r_2 = r_3;
+        }
+        var _S175 : vec4<f32> = d4_round4_0(sum_0.hi_0 + sum_0.lo_0, _S164);
+        var _S176 : f32 = d4_round4_0(reverse_charge_0.hi_0 + reverse_charge_0.lo_0, _S164).x;
+        if(!finite4_0(_S175))
+        {
+            _S131 = true;
+        }
+        else
+        {
+            _S131 = !finite_0(_S176);
+        }
+        if(_S131)
+        {
+            var _S177 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
+            return;
+        }
+        var _S178 : u32 = plane_0 * _S135 * _S135;
+        factors_0[_S178 + _S143] = _S175;
+        var _S179 : bool;
+        if(_S138)
+        {
+            _S179 = i_0 != j_0;
+        }
+        else
+        {
+            _S179 = false;
+        }
+        if(_S179)
+        {
+            factors_0[_S178 + j_0 * _S135 + i_0] = vec4<f32>(_S175.x, _S175.z, _S175.y, _S176);
+        }
+        plane_0 = plane_0 + u32(1);
+    }
+    return;
+}
+
+struct computeInput_2
+{
+    @builtin(num_workgroups) grid_2 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_response_d4_compact_main( _S180 : computeInput_2, @builtin(global_invocation_id) gid_2 : vec3<u32>)
+{
+    var _S181 : bool = layout_ok_0();
+    var _S182 : bool;
+    if(!_S181)
+    {
+        _S182 = true;
+    }
+    else
+    {
+        _S182 = !compact_mode_0();
+    }
+    if(_S182)
+    {
+        _S182 = true;
+    }
+    else
+    {
+        _S182 = (model_kind_0()) != u32(1);
+    }
+    if(_S182)
+    {
+        _S182 = true;
+    }
+    else
+    {
+        _S182 = (coupling_count_0()) != u32(1);
+    }
+    if(_S182)
+    {
+        var _S183 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S184 : u32 = params_0.counts_0.x;
+    var _S185 : u32 = gid_2.x + gid_2.y * _S180.grid_2.x * u32(64);
+    if(_S185 >= _S184)
+    {
+        return;
+    }
+    var _S186 : u32 = params_0.counts_0.z;
+    var _S187 : u32 = atom_species_0[_S185];
+    if(_S187 >= (params_0.counts_0.y))
+    {
+        var _S188 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S189 : Species_std430_0 = species_0[_S187];
+    var _S190 : bool = valid_species_0(&(_S189));
+    if(!_S190)
+    {
+        var _S191 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        return;
+    }
+    var _S192 : u32 = _S184 * _S186;
+    var _S193 : u32 = _S185 * (u32(2) * _S186 + u32(1));
+    factors_0[_S193] = (bitcast<vec4<f32>>((vec4<u32>(_S189.ref_info_0.x, _S189.ref_info_0.y, params_0.bases_0.z, params_0.counts_0.w))));
+    var r_4 : u32 = u32(0);
+    for(;;)
+    {
+        if(r_4 < _S186)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S194 : u32 = _S185 * _S186;
+        var _S195 : vec2<f32> = weights_0[_S194 + r_4];
+        var _S196 : f32 = weights_0[_S192 + _S194 + r_4].x;
+        var neutral_w_0 : vec2<f32>;
+        if((coefficient_planes_0()) == u32(2))
+        {
+            neutral_w_0 = weights_0[u32(2) * _S192 + _S194 + r_4];
+        }
+        else
+        {
+            neutral_w_0 = _S195;
+        }
+        var _S197 : u32 = u32(2) * r_4;
+        factors_0[_S193 + u32(1) + _S197] = vec4<f32>(_S195.x, _S195.y, _S196, neutral_w_0.x);
+        factors_0[_S193 + u32(2) + _S197] = vec4<f32>(neutral_w_0.y, 0.0f, 0.0f, 0.0f);
+        r_4 = r_4 + u32(1);
+    }
+    return;
 }

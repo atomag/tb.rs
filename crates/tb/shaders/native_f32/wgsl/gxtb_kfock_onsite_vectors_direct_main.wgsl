@@ -1,65 +1,139 @@
-// Three one-center AO vectors from the prepared live Lambda matrix.
-struct KfockParams {
-    n: u32,
-    shell_count: u32,
-    atom_count: u32,
-    nspin: u32,
-    spin_scale: f32,
-    r0: f32,
-    r1: f32,
-    r2: f32,
-};
-@group(0) @binding(0) var<uniform> params: KfockParams;
-@group(0) @binding(1) var<storage, read> onsite_lambda: array<f32>;
-@group(0) @binding(2) var<storage, read> source_vectors: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read_write> onsite_vectors: array<vec4<f32>>;
-struct ShellMeta {
-    owner_local: vec2<u32>, ao_range: vec2<u32>, angular_pad: vec2<u32>, reserved: vec2<u32>,
-};
-@group(0) @binding(4) var<storage, read> shells: array<ShellMeta>;
-@group(0) @binding(5) var<storage, read> shell_scales: array<vec2<f32>>;
-@group(0) @binding(6) var<storage, read> source_shells: array<u32>;
-@group(0) @binding(7) var<storage, read> density: array<f32>;
-@group(0) @binding(8) var<storage, read> ps: array<f32>;
-@group(0) @binding(9) var<storage, read> ps_transpose_s: array<f32>;
+// Generated from Slang source `gxtb_kfock_onsite_vectors_direct_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-// All target AOs in a shell have the same one-center coefficient.
-@compute @workgroup_size(64)
-fn gxtb_kfock_onsite_shell_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let shell = gid.x;
-    if shell >= params.shell_count { return; }
-    var value = vec3<f32>(0.0);
-    for (var k = source_shells[shell]; k < source_shells[shell + 1u]; k++) {
-        let source = source_shells[k];
-        let lambda = shell_scales[shell * params.shell_count + source].y;
-        if lambda == 0.0 { continue; }
-        let range = shells[source].ao_range;
-        for (var ao = range.x; ao < range.x + range.y; ao++) {
-            let ii = ao * (params.n + 1u);
-            // The diagonal of (PS)^T S contains the overlap-weighted column sums.
-            let terms = vec3<f32>(density[ii], ps[ii], ps_transpose_s[ii]);
-            value = fma(vec3<f32>(lambda), terms, value);
-        }
-    }
-    let range = shells[shell].ao_range;
-    for (var ao = range.x; ao < range.x + range.y; ao++) {
-        onsite_vectors[ao] = vec4<f32>(value, 0.0);
-    }
-}
+struct KfockParams_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) shell_count_0 : u32,
+    @align(8) atom_count_0 : u32,
+    @align(4) nspin_0 : u32,
+    @align(16) spin_scale_0 : f32,
+    @align(4) r0_0 : f32,
+    @align(8) r1_0 : f32,
+    @align(4) r2_0 : f32,
+};
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_kfock_onsite_vectors_direct_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let target_ao = gid.x;
-    if (target_ao >= params.n) {
+@binding(0) @group(0) var<uniform> params_0 : KfockParams_std140_0;
+@binding(6) @group(0) var<storage, read> source_shells_0 : array<u32>;
+
+@binding(5) @group(0) var<storage, read> shell_scales_0 : array<vec2<f32>>;
+
+struct ShellMeta_std430_0
+{
+    @align(8) owner_local_0 : vec2<u32>,
+    @align(8) ao_range_0 : vec2<u32>,
+    @align(8) angular_pad_0 : vec2<u32>,
+    @align(8) reserved_0 : vec2<u32>,
+};
+
+@binding(4) @group(0) var<storage, read> shells_0 : array<ShellMeta_std430_0>;
+
+@binding(7) @group(0) var<storage, read> density_0 : array<f32>;
+
+@binding(8) @group(0) var<storage, read> ps_0 : array<f32>;
+
+@binding(9) @group(0) var<storage, read> ps_transpose_s_0 : array<f32>;
+
+@binding(3) @group(0) var<storage, read_write> onsite_vectors_0 : array<vec4<f32>>;
+
+@binding(1) @group(0) var<storage, read> onsite_lambda_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read> source_vectors_0 : array<vec4<f32>>;
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_kfock_onsite_shell_main(@builtin(global_invocation_id) gid_0 : vec3<u32>)
+{
+    var ao_0 : u32;
+    var _S1 : u32 = gid_0.x;
+    if(_S1 >= (params_0.shell_count_0))
+    {
         return;
     }
-    var value = vec3<f32>(0.0);
-    for (var source = 0u; source < params.n; source = source + 1u) {
-        value = fma(
-            vec3<f32>(onsite_lambda[target_ao * params.n + source]),
-            source_vectors[source].xyz,
-            value,
-        );
+    var _S2 : u32 = source_shells_0[_S1];
+    var value_0 : vec3<f32> = vec3<f32>(0.0f);
+    var k_0 : u32 = _S2;
+    for(;;)
+    {
+        if(k_0 < source_shells_0[_S1 + u32(1)])
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S3 : u32 = source_shells_0[k_0];
+        var _S4 : f32 = shell_scales_0[_S1 * params_0.shell_count_0 + _S3].y;
+        if(_S4 == 0.0f)
+        {
+            k_0 = k_0 + u32(1);
+            continue;
+        }
+        var _S5 : ShellMeta_std430_0 = shells_0[_S3];
+        var _S6 : u32 = _S5.ao_range_0.x;
+        var value_1 : vec3<f32> = value_0;
+        ao_0 = _S6;
+        for(;;)
+        {
+            if(ao_0 < (_S6 + _S5.ao_range_0.y))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S7 : u32 = ao_0 * (params_0.n_0 + u32(1));
+            var _S8 : vec3<f32> = fma(vec3<f32>(_S4), vec3<f32>(density_0[_S7], ps_0[_S7], ps_transpose_s_0[_S7]), value_1);
+            var _S9 : u32 = ao_0 + u32(1);
+            value_1 = _S8;
+            ao_0 = _S9;
+        }
+        value_0 = value_1;
+        k_0 = k_0 + u32(1);
     }
-    onsite_vectors[target_ao] = vec4<f32>(value, 0.0);
+    var _S10 : ShellMeta_std430_0 = shells_0[_S1];
+    var _S11 : u32 = _S10.ao_range_0.x;
+    ao_0 = _S11;
+    for(;;)
+    {
+        if(ao_0 < (_S11 + _S10.ao_range_0.y))
+        {
+        }
+        else
+        {
+            break;
+        }
+        onsite_vectors_0[ao_0] = vec4<f32>(value_0, 0.0f);
+        ao_0 = ao_0 + u32(1);
+    }
+    return;
+}
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_kfock_onsite_vectors_direct_main(@builtin(global_invocation_id) gid_1 : vec3<u32>)
+{
+    var _S12 : u32 = gid_1.x;
+    if(_S12 >= (params_0.n_0))
+    {
+        return;
+    }
+    var _S13 : vec3<f32> = vec3<f32>(0.0f);
+    var source_0 : u32 = u32(0);
+    var value_2 : vec3<f32> = _S13;
+    for(;;)
+    {
+        if(source_0 < (params_0.n_0))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S14 : vec3<f32> = fma(vec3<f32>(onsite_lambda_0[_S12 * params_0.n_0 + source_0]), source_vectors_0[source_0].xyz, value_2);
+        source_0 = source_0 + u32(1);
+        value_2 = _S14;
+    }
+    onsite_vectors_0[_S12] = vec4<f32>(value_2, 0.0f);
+    return;
 }

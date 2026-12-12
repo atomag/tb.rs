@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Resident 3D-periodic EEQ2019 charge solve and adjoint response in Slang.
-// Compiled to WGSL via `slangc eeq_bulk.slang -target wgsl -o eeq_bulk.wgsl`.
+// Run `cargo xtask shaders generate` to update the WGSL module.
 // Source model: ref/multicharge/src/multicharge/model/eeq.f90 get_amat_3d.
 //
 // Operator: A = D + C^T W C + S^T W S, with

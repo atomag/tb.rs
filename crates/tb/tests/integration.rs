@@ -51,15 +51,3 @@ mod session_regressions;
 mod shell_localization_u;
 #[path = "test_dispersion.rs"]
 mod test_dispersion;
-#[cfg(feature = "wgxtb")]
-#[path = "wgxtb_geometry_matching.rs"]
-mod wgxtb_geometry_matching;
-#[cfg(feature = "wgxtb")]
-#[path = "wgxtb_response.rs"]
-mod wgxtb_response;
-#[cfg(feature = "wgxtb")]
-#[path = "wgxtb_wb97mv.rs"]
-mod wgxtb_wb97mv;
-#[cfg(all(feature = "wgxtb", feature = "webgpu"))]
-#[path = "wgxtb_webgpu.rs"]
-mod wgxtb_webgpu;

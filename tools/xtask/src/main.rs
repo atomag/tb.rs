@@ -2,7 +2,7 @@
 
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 use naga::AddressSpace;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -12,15 +12,37 @@ use std::process::Command;
 const MANIFEST_PATH: &str = "crates/tb/shaders/native_f32/manifest.txt";
 const SLANG_SOURCE_DIR: &str = "crates/tb/shaders/native_f32/slang";
 const GENERATED_WGSL_DIR: &str = "crates/tb/shaders/native_f32/generated/wgsl";
+const GXTB_DIR: &str = "crates/tb/shaders/native_f32/wgsl";
+const GXTB_MANIFEST: &str = "crates/tb/shaders/native_f32/gxtb.txt";
+const DISPERSION_DIR: &str = "crates/dispersion/src";
+const DISPERSION_MANIFEST: &str = "crates/dispersion/shaders.txt";
 const PINNED_SLANG_VERSION_PREFIX: &str = "2026.13";
 const PORTABLE_STORAGE_BUFFER_LIMIT: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Catalog {
+    SingleEntry,
+    Gxtb,
+    Dispersion,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct KernelSpec {
+struct ModuleSpec {
     canonical_source: String,
-    entry_point: String,
     generated_wgsl: String,
-    workgroup_size: [u32; 3],
+    entries: BTreeMap<String, [u32; 3]>,
+    catalog: Catalog,
+}
+
+impl ModuleSpec {
+    fn output(&self, root: &Path) -> PathBuf {
+        root.join(match self.catalog {
+            Catalog::SingleEntry => GENERATED_WGSL_DIR,
+            Catalog::Gxtb => GXTB_DIR,
+            Catalog::Dispersion => DISPERSION_DIR,
+        })
+        .join(&self.generated_wgsl)
+    }
 }
 
 fn main() {
@@ -52,27 +74,36 @@ fn workspace_root() -> Result<PathBuf, String> {
         .ok_or_else(|| "xtask must live under workspace/tools".into())
 }
 
-fn read_manifest(root: &Path) -> Result<Vec<KernelSpec>, String> {
-    let path = root.join(MANIFEST_PATH);
+fn read_manifest(root: &Path) -> Result<Vec<ModuleSpec>, String> {
+    let mut modules = read_modules(&root.join(MANIFEST_PATH), Catalog::SingleEntry, 32)?;
+    modules.extend(read_modules(&root.join(GXTB_MANIFEST), Catalog::Gxtb, 113)?);
+    modules.extend(read_modules(
+        &root.join(DISPERSION_MANIFEST),
+        Catalog::Dispersion,
+        55,
+    )?);
+    Ok(modules)
+}
+
+fn read_modules(path: &Path, catalog: Catalog, expected: usize) -> Result<Vec<ModuleSpec>, String> {
     let text =
-        fs::read_to_string(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
-    let mut entries = Vec::new();
+        fs::read_to_string(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    let mut modules = BTreeMap::<String, ModuleSpec>::new();
     let mut source_entry_ids = BTreeSet::new();
-    let mut outputs = BTreeSet::new();
     for (index, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }
         let fields = line.split_whitespace().collect::<Vec<_>>();
-        if fields.len() != 6 {
+        let [source, entry, output, x, y, z] = fields[..] else {
             return Err(format!(
                 "{}:{} requires six fields, found {}",
                 path.display(),
                 index + 1,
                 fields.len()
             ));
-        }
+        };
         let parse_size = |field: &str, axis: &str| -> Result<u32, String> {
             let value = field.parse::<u32>().map_err(|error| {
                 format!(
@@ -90,57 +121,50 @@ fn read_manifest(root: &Path) -> Result<Vec<KernelSpec>, String> {
             }
             Ok(value)
         };
-        let spec = KernelSpec {
-            canonical_source: fields[0].to_owned(),
-            entry_point: fields[1].to_owned(),
-            generated_wgsl: fields[2].to_owned(),
-            workgroup_size: [
-                parse_size(fields[3], "x")?,
-                parse_size(fields[4], "y")?,
-                parse_size(fields[5], "z")?,
-            ],
-        };
-        if Path::new(&spec.canonical_source)
-            .extension()
-            .and_then(|value| value.to_str())
-            != Some("slang")
+        let dims = [
+            parse_size(x, "x")?,
+            parse_size(y, "y")?,
+            parse_size(z, "z")?,
+        ];
+        if !source.ends_with(".slang")
+            || !output.ends_with(".wgsl")
+            || (catalog != Catalog::SingleEntry
+                && Path::new(source).with_extension("wgsl") != Path::new(output))
         {
             return Err(format!(
-                "canonical shader is not Slang: {}",
-                spec.canonical_source
+                "{}:{} invalid shader paths",
+                path.display(),
+                index + 1
             ));
         }
-        if Path::new(&spec.generated_wgsl)
-            .extension()
-            .and_then(|value| value.to_str())
-            != Some("wgsl")
+        if !source_entry_ids.insert((source, entry)) {
+            return Err(format!(
+                "duplicate canonical shader entry: {source}::{entry}"
+            ));
+        }
+        let spec = modules
+            .entry(output.to_owned())
+            .or_insert_with(|| ModuleSpec {
+                canonical_source: source.to_owned(),
+                generated_wgsl: output.to_owned(),
+                entries: BTreeMap::new(),
+                catalog,
+            });
+        if spec.canonical_source != source
+            || (catalog == Catalog::SingleEntry && !spec.entries.is_empty())
         {
-            return Err(format!(
-                "generated shader is not WGSL: {}",
-                spec.generated_wgsl
-            ));
+            return Err(format!("conflicting generated WGSL path: {output}"));
         }
-        if !source_entry_ids.insert((spec.canonical_source.clone(), spec.entry_point.clone())) {
-            return Err(format!(
-                "duplicate canonical shader entry: {}::{}",
-                spec.canonical_source, spec.entry_point
-            ));
-        }
-        if !outputs.insert(spec.generated_wgsl.clone()) {
-            return Err(format!(
-                "duplicate generated WGSL path: {}",
-                spec.generated_wgsl
-            ));
-        }
-        entries.push(spec);
+        spec.entries.insert(entry.to_owned(), dims);
     }
-    if entries.len() != 32 {
+    if source_entry_ids.len() != expected {
         return Err(format!(
-            "expected 32 native-f32 kernels, found {}",
-            entries.len()
+            "{}: expected {expected} entries, found {}",
+            path.display(),
+            source_entry_ids.len()
         ));
     }
-    Ok(entries)
+    Ok(modules.into_values().collect())
 }
 
 fn slang_compiler() -> OsString {
@@ -192,83 +216,70 @@ fn generate_or_check(check_only: bool) -> Result<(), String> {
     let generated = generated?;
     cleanup?;
 
-    let output_dir = root.join(GENERATED_WGSL_DIR);
-    if check_only {
-        let mut stale = Vec::new();
-        for (spec, source) in specs.iter().zip(&generated) {
-            let path = output_dir.join(&spec.generated_wgsl);
-            match fs::read_to_string(&path) {
-                Ok(existing) if existing == *source => {}
-                Ok(_) => stale.push(format!("{} differs", path.display())),
-                Err(error) => stale.push(format!("{}: {error}", path.display())),
-            }
+    let expected: BTreeSet<_> = specs.iter().map(|spec| spec.output(&root)).collect();
+    let mut stale = Vec::new();
+    for dir in expected
+        .iter()
+        .filter_map(|path| path.parent())
+        .collect::<BTreeSet<_>>()
+    {
+        if !dir.exists() {
+            continue;
         }
-        let expected = specs
-            .iter()
-            .map(|spec| spec.generated_wgsl.as_str())
-            .collect::<BTreeSet<_>>();
-        if output_dir.exists() {
-            for entry in fs::read_dir(&output_dir)
-                .map_err(|error| format!("read {}: {error}", output_dir.display()))?
-            {
-                let path = entry
-                    .map_err(|error| format!("read generated WGSL entry: {error}"))?
-                    .path();
-                if path.extension().and_then(|value| value.to_str()) == Some("wgsl") {
-                    let name = path
-                        .file_name()
-                        .and_then(|value| value.to_str())
-                        .unwrap_or("");
-                    if !expected.contains(name) {
-                        stale.push(format!("{} is unlisted", path.display()));
-                    }
-                }
-            }
-        }
-        if !stale.is_empty() {
-            return Err(format!(
-                "generated WGSL is stale; run `cargo xtask shaders generate`:\n{}",
-                stale.join("\n")
-            ));
-        }
-        println!(
-            "Slang {version}: all {} generated WGSL files are current",
-            specs.len()
-        );
-    } else {
-        fs::create_dir_all(&output_dir)
-            .map_err(|error| format!("create {}: {error}", output_dir.display()))?;
-        let expected = specs
-            .iter()
-            .map(|spec| spec.generated_wgsl.as_str())
-            .collect::<BTreeSet<_>>();
-        for entry in fs::read_dir(&output_dir)
-            .map_err(|error| format!("read {}: {error}", output_dir.display()))?
+        for entry in
+            fs::read_dir(dir).map_err(|error| format!("read {}: {error}", dir.display()))?
         {
             let path = entry
                 .map_err(|error| format!("read generated WGSL entry: {error}"))?
                 .path();
-            if path.extension().and_then(|value| value.to_str()) == Some("wgsl") {
-                let name = path
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("");
-                if !expected.contains(name) {
+            if path.extension().is_some_and(|ext| ext == "wgsl") && !expected.contains(&path) {
+                // The g-xTB directory also contains hand-written infrastructure shaders.
+                if dir == root.join(GXTB_DIR)
+                    && !fs::read_to_string(&path)
+                        .map_err(|error| format!("read {}: {error}", path.display()))?
+                        .starts_with("// Generated from Slang source")
+                {
+                    continue;
+                }
+                // Only the dedicated TB output directory permits automatic removal.
+                if !check_only && dir == root.join(GENERATED_WGSL_DIR) {
                     fs::remove_file(&path)
                         .map_err(|error| format!("remove stale {}: {error}", path.display()))?;
+                } else {
+                    stale.push(format!("{} is unlisted", path.display()));
                 }
             }
         }
-        let mut changed = 0usize;
-        for (spec, source) in specs.iter().zip(&generated) {
-            let path = output_dir.join(&spec.generated_wgsl);
-            let unchanged = fs::read_to_string(&path).is_ok_and(|existing| existing == *source);
-            if !unchanged {
+    }
+    let mut changed = 0;
+    for (spec, source) in specs.iter().zip(&generated) {
+        let path = spec.output(&root);
+        match fs::read_to_string(&path) {
+            Ok(existing) if existing == *source => continue,
+            Ok(_) if check_only => stale.push(format!("{} differs", path.display())),
+            Err(error) if check_only => stale.push(format!("{}: {error}", path.display())),
+            _ => {
+                let dir = path.parent().unwrap();
+                fs::create_dir_all(dir)
+                    .map_err(|error| format!("create {}: {error}", dir.display()))?;
                 fs::write(&path, source)
                     .map_err(|error| format!("write {}: {error}", path.display()))?;
                 changed += 1;
             }
         }
+    }
+    if !stale.is_empty() {
+        return Err(format!(
+            "check the shader manifests and run `cargo xtask shaders generate`:\n{}",
+            stale.join("\n")
+        ));
+    }
+    if check_only {
+        println!(
+            "Slang {version}: all {} generated WGSL files are current",
+            specs.len()
+        );
+    } else {
         println!(
             "Slang {version}: generated {} WGSL files ({changed} changed)",
             specs.len()
@@ -281,32 +292,30 @@ fn compile_all(
     root: &Path,
     temp: &Path,
     compiler: &OsString,
-    specs: &[KernelSpec],
+    specs: &[ModuleSpec],
 ) -> Result<Vec<String>, String> {
-    let source_dir = root.join(SLANG_SOURCE_DIR);
     let mut generated = Vec::with_capacity(specs.len());
-    for spec in specs {
+    for (index, spec) in specs.iter().enumerate() {
+        let source_dir = match spec.catalog {
+            Catalog::SingleEntry => root.join(SLANG_SOURCE_DIR),
+            Catalog::Gxtb => root.join(SLANG_SOURCE_DIR).join("gxtb"),
+            Catalog::Dispersion => root.join(DISPERSION_DIR),
+        };
         let source_path = source_dir.join(&spec.canonical_source);
-        let output_path = temp.join(&spec.generated_wgsl);
-        if !source_path.is_file() {
-            return Err(format!(
-                "missing canonical Slang source {}",
-                source_path.display()
-            ));
+        let output_path = temp.join(format!("{index}.wgsl"));
+        let mut command = Command::new(compiler);
+        command.arg(&source_path).args(["-target", "wgsl"]);
+        let mut label = format!("Slang source `{}`", spec.canonical_source);
+        if spec.catalog == Catalog::SingleEntry {
+            let entry = spec.entries.keys().next().unwrap();
+            command.args(["-entry", entry, "-stage", "compute"]);
+            label.push_str(&format!(", entry `{entry}`"));
         }
-        let output = Command::new(compiler)
-            .arg(&source_path)
-            .args(["-target", "wgsl", "-entry"])
-            .arg(&spec.entry_point)
-            .args(["-stage", "compute", "-o"])
+        let output = command
+            .arg("-o")
             .arg(&output_path)
             .output()
-            .map_err(|error| {
-                format!(
-                    "compile {}::{}: {error}",
-                    spec.canonical_source, spec.entry_point
-                )
-            })?;
+            .map_err(|error| format!("compile {label}: {error}"))?;
         let diagnostics = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -314,20 +323,23 @@ fn compile_all(
         );
         if !output.status.success() || !diagnostics.trim().is_empty() {
             return Err(format!(
-                "Slang compilation failed or emitted diagnostics for {}::{} (status {}):\n{}",
-                spec.canonical_source,
-                spec.entry_point,
+                "Slang compilation failed or emitted diagnostics for {label} (status {}):\n{}",
                 output.status,
                 diagnostics.trim()
             ));
         }
         let body = fs::read_to_string(&output_path)
             .map_err(|error| format!("read {}: {error}", output_path.display()))?;
+        // Slang 2026.13 only exposes WorkgroupCount() for GLSL and SPIR-V.
+        // Map the NUM_WORKGROUPS input to the WGSL builtin for 2D dispatch.
+        let body = if spec.catalog != Catalog::SingleEntry {
+            body.replace("@location(0) grid_", "@builtin(num_workgroups) grid_")
+        } else {
+            body
+        };
         let normalized = format!(
-            "// Generated from Slang source `{}`, entry `{}`.\n\
+            "// Generated from {label}.\n\
              // Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.\n\n{}\n",
-            spec.canonical_source,
-            spec.entry_point,
             body.replace("\r\n", "\n").trim_end()
         );
         validate_module(spec, &normalized)?;
@@ -339,9 +351,8 @@ fn compile_all(
 fn validate_checked_in() -> Result<(), String> {
     let root = workspace_root()?;
     let specs = read_manifest(&root)?;
-    let output_dir = root.join(GENERATED_WGSL_DIR);
     for spec in &specs {
-        let path = output_dir.join(&spec.generated_wgsl);
+        let path = spec.output(&root);
         let source = fs::read_to_string(&path)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
         validate_module(spec, &source)?;
@@ -353,7 +364,7 @@ fn validate_checked_in() -> Result<(), String> {
     Ok(())
 }
 
-fn validate_module(spec: &KernelSpec, source: &str) -> Result<(), String> {
+fn validate_module(spec: &ModuleSpec, source: &str) -> Result<(), String> {
     let source_lower = source.to_ascii_lowercase();
     for forbidden in ["double", "float64", "f64", "enable f16", "spir-v"] {
         if source_lower.contains(forbidden) {
@@ -363,39 +374,56 @@ fn validate_module(spec: &KernelSpec, source: &str) -> Result<(), String> {
             ));
         }
     }
-    let module = naga::front::wgsl::parse_str(source)
-        .map_err(|error| format!("parse {}: {error}", spec.generated_wgsl))?;
-    Validator::new(ValidationFlags::all(), Capabilities::empty())
+    let module = naga::front::wgsl::parse_str(source).map_err(|error| {
+        format!(
+            "parse {}: {}",
+            spec.generated_wgsl,
+            error.emit_to_string(source)
+        )
+    })?;
+    let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
         .validate(&module)
-        .map_err(|error| format!("validate {}: {error}", spec.generated_wgsl))?;
-    if module.entry_points.len() != 1 || module.entry_points[0].name != spec.entry_point {
-        let names = module
-            .entry_points
+        .map_err(|error| {
+            format!(
+                "validate {}: {}",
+                spec.generated_wgsl,
+                error.emit_to_string(source)
+            )
+        })?;
+    if module.entry_points.len() != spec.entries.len() {
+        return Err(format!(
+            "{}: expected {} entries, found {}",
+            spec.generated_wgsl,
+            spec.entries.len(),
+            module.entry_points.len()
+        ));
+    }
+    for (index, entry) in module.entry_points.iter().enumerate() {
+        if entry.stage != naga::ShaderStage::Compute
+            || spec.entries.get(&entry.name) != Some(&entry.workgroup_size)
+        {
+            return Err(format!(
+                "{}: unexpected entry {} with workgroup {:?}",
+                spec.generated_wgsl, entry.name, entry.workgroup_size
+            ));
+        }
+        // The resident g-xTB runtime requests the adapter limits. Its Fock
+        // kernels already bind more than eight storage buffers per entry.
+        if spec.catalog == Catalog::Gxtb {
+            continue;
+        }
+        // The portable limit applies to the buffers each entry uses.
+        let usage = info.get_entry_point(index);
+        let storage_buffers = module
+            .global_variables
             .iter()
-            .map(|entry| entry.name.as_str())
-            .collect::<Vec<_>>();
-        return Err(format!(
-            "{} declares entries {names:?}, expected only {:?}",
-            spec.generated_wgsl, spec.entry_point
-        ));
-    }
-    let workgroup = module.entry_points[0].workgroup_size;
-    if workgroup != spec.workgroup_size {
-        return Err(format!(
-            "{} workgroup {workgroup:?} differs from manifest {:?}",
-            spec.generated_wgsl, spec.workgroup_size
-        ));
-    }
-    let storage_buffers = module
-        .global_variables
-        .iter()
-        .filter(|(_, variable)| matches!(variable.space, AddressSpace::Storage { .. }))
-        .count();
-    if storage_buffers > PORTABLE_STORAGE_BUFFER_LIMIT {
-        return Err(format!(
-            "{} uses {storage_buffers} storage buffers, portable limit is {PORTABLE_STORAGE_BUFFER_LIMIT}",
-            spec.generated_wgsl
-        ));
+            .filter(|(handle, variable)| {
+                matches!(variable.space, AddressSpace::Storage { .. }) && !usage[*handle].is_empty()
+            })
+            .count();
+        if storage_buffers > PORTABLE_STORAGE_BUFFER_LIMIT {
+            return Err(format!("{}::{} uses {storage_buffers} storage buffers, portable limit is {PORTABLE_STORAGE_BUFFER_LIMIT}", spec.generated_wgsl, entry.name));
+        }
     }
     Ok(())
 }

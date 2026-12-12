@@ -1,310 +1,816 @@
-// Canonical direct WGSL source: gxtb_diatomic_scaled_overlap_main.wgsl
-// g-xTB SI Sec. 1.3, Eqs. 29-38: diatomic-frame overlap transformation.
-// The d-column permutation preserves the separately named released g-xTB
-// accumulation boundary pinned by component_boundary/mno2_diat_trafo_dd.json.
+// Generated from Slang source `gxtb_diatomic_scaled_overlap_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-const MAX_DIMENSION: u32 = 16u;
-const MAX_VALUES: u32 = 256u;
-
-struct DiatomicParams {
-    block_count: u32,
-    value_count: u32,
-    reserved0: u32,
-    reserved1: u32,
+struct DiatomicParams_std140_0
+{
+    @align(16) block_count_0 : u32,
+    @align(4) value_count_0 : u32,
+    @align(8) reserved0_0 : u32,
+    @align(4) reserved1_0 : u32,
 };
 
-struct DiatomicBlock {
-    // packed offset, row dimension, column dimension, maximum dimension
-    offset_dimensions: vec4<u32>,
-    // row shell count, column shell count, reserved, reserved
-    shell_counts: vec4<u32>,
-    // sigma, pi, delta scales, reserved
-    scales_reserved: vec4<f32>,
+@binding(0) @group(0) var<uniform> params_0 : DiatomicParams_std140_0;
+struct DiatomicBlock_std430_0
+{
+    @align(16) offset_dimensions_0 : vec4<u32>,
+    @align(16) shell_counts_0 : vec4<u32>,
+    @align(16) scales_reserved_0 : vec4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> params: DiatomicParams;
-@group(0) @binding(1) var<storage, read> blocks: array<DiatomicBlock>;
-@group(0) @binding(2) var<storage, read> block_geometry: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> input_values: array<f32>;
-@group(0) @binding(4) var<storage, read_write> output_values: array<f32>;
+@binding(1) @group(0) var<storage, read> blocks_0 : array<DiatomicBlock_std430_0>;
 
-var<workgroup> transform: array<f32, 256>;
-var<workgroup> stage0: array<f32, 256>;
-var<workgroup> stage1: array<f32, 256>;
+@binding(2) @group(0) var<storage, read> block_geometry_0 : array<vec4<f32>>;
 
-fn transform_index(row: u32, col: u32) -> u32 {
-    return row * MAX_DIMENSION + col;
+@binding(3) @group(0) var<storage, read> input_values_0 : array<f32>;
+
+@binding(4) @group(0) var<storage, read_write> output_values_0 : array<f32>;
+
+var<workgroup> transform_0 : array<f32, i32(256)>;
+
+var<workgroup> stage0_0 : array<f32, i32(256)>;
+
+var<workgroup> stage1_0 : array<f32, i32(256)>;
+
+fn transform_index_0( row_0 : u32,  col_0 : u32) -> u32
+{
+    return row_0 * u32(16) + col_0;
 }
 
-fn set_transform(row: u32, col: u32, value: f32) {
-    transform[transform_index(row, col)] = value;
+fn set_transform_0( row_1 : u32,  col_1 : u32,  value_0 : f32)
+{
+    transform_0[transform_index_0(row_1, col_1)] = value_0;
+    return;
 }
 
-fn build_gxtb_ordered_transform(
-    shell_count: u32,
-    maximum_dimension: u32,
-    displacement: vec3<f32>,
-) {
-    set_transform(0u, 0u, 1.0);
-    if shell_count == 1u {
+fn build_gxtb_ordered_transform_0( shell_count_0 : u32,  maximum_dimension_0 : u32,  displacement_0 : vec3<f32>)
+{
+    set_transform_0(u32(0), u32(0), 1.0f);
+    if(shell_count_0 == u32(1))
+    {
         return;
     }
-
-    let length = sqrt(dot(displacement, displacement));
-    let normalized = displacement / length;
-    var cost = normalized.z;
-    var sint = 0.0;
-    var cosp = 1.0;
-    var sinp = 0.0;
-    // Exact axial geometry must be classified before testing the rounded
-    // normalized cosine. WGSL sqrt/division allow an ulp error, so z/sqrt(z*z)
-    // can differ from +/-1 even with x=y=0 (caffeine-8's 7 Angstrom translation).
-    // The existing tblite harmonic-transform polar gauge is cos(phi)=1.
-    if displacement.x == 0.0 && displacement.y == 0.0 {
-        cost = sign(displacement.z);
-    } else if abs(cost) == 1.0 {
-        sint = 0.0;
-        cosp = 1.0;
-        sinp = 0.0;
-    } else if abs(cost) == 0.0 {
-        sint = 1.0;
-        cosp = normalized.x;
-        sinp = normalized.y;
-    } else {
-        sint = sqrt(fma(normalized.x, normalized.x, normalized.y * normalized.y));
-        cosp = normalized.x / sint;
-        sinp = normalized.y / sint;
+    var _S1 : vec3<f32> = displacement_0 / vec3<f32>(sqrt(dot(displacement_0, displacement_0)));
+    var cost_0 : f32 = _S1.z;
+    var _S2 : bool;
+    if((displacement_0.x) == 0.0f)
+    {
+        _S2 = (displacement_0.y) == 0.0f;
     }
-
-    set_transform(3u, 2u, sint * cosp);
-    set_transform(1u, 2u, sint * sinp);
-    set_transform(2u, 2u, cost);
-    set_transform(3u, 3u, cost * cosp);
-    set_transform(1u, 3u, cost * sinp);
-    set_transform(2u, 3u, -sint);
-    set_transform(3u, 1u, -sinp);
-    set_transform(1u, 1u, cosp);
-
-    if shell_count >= 3u {
-        let cos2t = cost * cost - sint * sint;
-        let sin2t = 2.0 * sint * cost;
-        let cos2p = cosp * cosp - sinp * sinp;
-        let sin2p = 2.0 * sinp * cosp;
-        let sqrt3 = sqrt(3.0);
-        let dxy = 4u;
-        let dyz = 5u;
-        let dz2 = 6u;
-        let dxz = 7u;
-        let dx2y2 = 8u;
-
-        set_transform(dz2, dz2, 0.5 * (3.0 * cost * cost - 1.0));
-        set_transform(dxz, dz2, 0.5 * sqrt3 * sin2t * cosp);
-        set_transform(dyz, dz2, 0.5 * sqrt3 * sin2t * sinp);
-        set_transform(dx2y2, dz2, 0.5 * sqrt3 * sint * sint * cos2p);
-        set_transform(dxy, dz2, 0.5 * sqrt3 * sint * sint * sin2p);
-
-        set_transform(dz2, dxz, -0.5 * sqrt3 * sin2t);
-        set_transform(dxz, dxz, cos2t * cosp);
-        set_transform(dyz, dxz, cos2t * sinp);
-        set_transform(dx2y2, dxz, 0.5 * sin2t * cos2p);
-        set_transform(dxy, dxz, 0.5 * sin2t * sin2p);
-
-        set_transform(dxz, dyz, -cost * sinp);
-        set_transform(dyz, dyz, cost * cosp);
-        set_transform(dx2y2, dyz, -sint * sin2p);
-        set_transform(dxy, dyz, sint * cos2p);
-
-        set_transform(dz2, dx2y2, 0.5 * sqrt3 * sint * sint);
-        set_transform(dxz, dx2y2, -0.5 * sin2t * cosp);
-        set_transform(dyz, dx2y2, -0.5 * sin2t * sinp);
-        set_transform(dx2y2, dx2y2, 0.5 * (1.0 + cost * cost) * cos2p);
-        set_transform(dxy, dx2y2, 0.5 * (1.0 + cost * cost) * sin2p);
-
-        set_transform(dxz, dxy, sint * sinp);
-        set_transform(dyz, dxy, -sint * cosp);
-        set_transform(dx2y2, dxy, -cost * sin2p);
-        set_transform(dxy, dxy, cost * cos2p);
+    else
+    {
+        _S2 = false;
     }
-
-    if shell_count >= 4u {
-        var harmonic = 9u;
-        while harmonic < 16u {
-            set_transform(harmonic, harmonic, 1.0);
-            harmonic += 1u;
+    var sint_0 : f32;
+    var cosp_0 : f32;
+    var sinp_0 : f32;
+    var cost_1 : f32;
+    if(_S2)
+    {
+        var _S3 : f32 = f32((i32(sign((displacement_0.z)))));
+        sint_0 = 0.0f;
+        cosp_0 = 1.0f;
+        sinp_0 = 0.0f;
+        cost_1 = _S3;
+    }
+    else
+    {
+        var _S4 : f32 = abs(cost_0);
+        if(_S4 == 1.0f)
+        {
+            sint_0 = 0.0f;
+            cosp_0 = 1.0f;
+            sinp_0 = 0.0f;
+        }
+        else
+        {
+            if(_S4 == 0.0f)
+            {
+                var _S5 : f32 = _S1.x;
+                var _S6 : f32 = _S1.y;
+                sint_0 = 1.0f;
+                cosp_0 = _S5;
+                sinp_0 = _S6;
+            }
+            else
+            {
+                var _S7 : f32 = _S1.x;
+                var _S8 : f32 = _S1.y;
+                var sint_1 : f32 = sqrt(fma(_S7, _S7, _S8 * _S8));
+                var _S9 : f32 = _S7 / sint_1;
+                var _S10 : f32 = _S8 / sint_1;
+                sint_0 = sint_1;
+                cosp_0 = _S9;
+                sinp_0 = _S10;
+            }
+        }
+        cost_1 = cost_0;
+    }
+    set_transform_0(u32(3), u32(2), sint_0 * cosp_0);
+    var _S11 : f32 = sint_0 * sinp_0;
+    set_transform_0(u32(1), u32(2), _S11);
+    set_transform_0(u32(2), u32(2), cost_1);
+    var _S12 : f32 = cost_1 * cosp_0;
+    set_transform_0(u32(3), u32(3), _S12);
+    set_transform_0(u32(1), u32(3), cost_1 * sinp_0);
+    var _S13 : f32 = - sint_0;
+    set_transform_0(u32(2), u32(3), _S13);
+    set_transform_0(u32(3), u32(1), - sinp_0);
+    set_transform_0(u32(1), u32(1), cosp_0);
+    var _S14 : bool = shell_count_0 >= u32(3);
+    if(_S14)
+    {
+        var _S15 : f32 = cost_1 * cost_1;
+        var _S16 : f32 = _S15 - sint_0 * sint_0;
+        var _S17 : f32 = 2.0f * sint_0 * cost_1;
+        var _S18 : f32 = cosp_0 * cosp_0 - sinp_0 * sinp_0;
+        var _S19 : f32 = 2.0f * sinp_0 * cosp_0;
+        var _S20 : f32 = sqrt(3.0f);
+        set_transform_0(u32(6), u32(6), 0.5f * (3.0f * cost_1 * cost_1 - 1.0f));
+        var _S21 : f32 = 0.5f * _S20;
+        var _S22 : f32 = _S21 * _S17;
+        set_transform_0(u32(7), u32(6), _S22 * cosp_0);
+        set_transform_0(u32(5), u32(6), _S22 * sinp_0);
+        var _S23 : f32 = _S21 * sint_0 * sint_0;
+        set_transform_0(u32(8), u32(6), _S23 * _S18);
+        set_transform_0(u32(4), u32(6), _S23 * _S19);
+        set_transform_0(u32(6), u32(7), -0.5f * _S20 * _S17);
+        set_transform_0(u32(7), u32(7), _S16 * cosp_0);
+        set_transform_0(u32(5), u32(7), _S16 * sinp_0);
+        var _S24 : f32 = 0.5f * _S17;
+        set_transform_0(u32(8), u32(7), _S24 * _S18);
+        set_transform_0(u32(4), u32(7), _S24 * _S19);
+        var _S25 : f32 = - cost_1;
+        set_transform_0(u32(7), u32(5), _S25 * sinp_0);
+        set_transform_0(u32(5), u32(5), _S12);
+        set_transform_0(u32(8), u32(5), _S13 * _S19);
+        set_transform_0(u32(4), u32(5), sint_0 * _S18);
+        set_transform_0(u32(6), u32(8), _S23);
+        var _S26 : f32 = -0.5f * _S17;
+        set_transform_0(u32(7), u32(8), _S26 * cosp_0);
+        set_transform_0(u32(5), u32(8), _S26 * sinp_0);
+        var _S27 : f32 = 0.5f * (1.0f + _S15);
+        set_transform_0(u32(8), u32(8), _S27 * _S18);
+        set_transform_0(u32(4), u32(8), _S27 * _S19);
+        set_transform_0(u32(7), u32(4), _S11);
+        set_transform_0(u32(5), u32(4), _S13 * cosp_0);
+        set_transform_0(u32(8), u32(4), _S25 * _S19);
+        set_transform_0(u32(4), u32(4), cost_1 * _S18);
+    }
+    var row_2 : u32;
+    if(shell_count_0 >= u32(4))
+    {
+        row_2 = u32(9);
+        for(;;)
+        {
+            if(row_2 < u32(16))
+            {
+            }
+            else
+            {
+                break;
+            }
+            set_transform_0(row_2, row_2, 1.0f);
+            row_2 = row_2 + u32(1);
         }
     }
-
-    if shell_count >= 3u {
-        var row = 0u;
-        while row < maximum_dimension {
-            let lhs_index = transform_index(row, 4u);
-            let rhs_index = transform_index(row, 8u);
-            let temporary = transform[lhs_index];
-            transform[lhs_index] = transform[rhs_index];
-            transform[rhs_index] = temporary;
-            row += 1u;
+    if(_S14)
+    {
+        row_2 = u32(0);
+        for(;;)
+        {
+            if(row_2 < maximum_dimension_0)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S28 : f32 = transform_0[transform_index_0(row_2, u32(4))];
+            transform_0[transform_index_0(row_2, u32(4))] = transform_0[transform_index_0(row_2, u32(8))];
+            transform_0[transform_index_0(row_2, u32(8))] = _S28;
+            row_2 = row_2 + u32(1);
         }
     }
+    return;
 }
 
-fn diatomic_element_scale(
-    row: u32,
-    col: u32,
-    row_shell_count: u32,
-    col_shell_count: u32,
-    scales: vec3<f32>,
-) -> f32 {
-    let sigma = (row == 0u && col == 0u)
-        || (row_shell_count > 1u && row == 2u && col == 0u)
-        || (col_shell_count > 1u && row == 0u && col == 2u)
-        || (row_shell_count > 1u && col_shell_count > 1u && row == 2u && col == 2u)
-        || (row_shell_count > 2u && col_shell_count > 1u && row == 6u && col == 2u)
-        || (row_shell_count > 1u && col_shell_count > 2u && row == 2u && col == 6u)
-        || (row_shell_count > 2u && row == 6u && col == 0u)
-        || (col_shell_count > 2u && row == 0u && col == 6u)
-        || (row_shell_count > 2u && col_shell_count > 2u && row == 6u && col == 6u);
-    if sigma {
-        return scales.x;
+fn diatomic_element_scale_0( row_3 : u32,  col_2 : u32,  row_shell_count_0 : u32,  col_shell_count_0 : u32,  scales_0 : vec3<f32>) -> f32
+{
+    var _S29 : bool = row_3 == u32(0);
+    var _S30 : bool;
+    if(_S29)
+    {
+        _S30 = col_2 == u32(0);
     }
-
-    let pi = (row_shell_count > 1u
-        && col_shell_count > 1u
-        && ((row == 3u && col == 3u) || (row == 1u && col == 1u)))
-        || (row_shell_count > 2u
-            && col_shell_count > 1u
-            && ((row == 7u && col == 3u) || (row == 5u && col == 1u)))
-        || (row_shell_count > 1u
-            && col_shell_count > 2u
-            && ((row == 3u && col == 7u) || (row == 1u && col == 5u)))
-        || (row_shell_count > 2u
-            && col_shell_count > 2u
-            && ((row == 7u && col == 7u) || (row == 5u && col == 5u)));
-    if pi {
-        return scales.y;
+    else
+    {
+        _S30 = false;
     }
-
-    let delta = row_shell_count > 2u
-        && col_shell_count > 2u
-        && ((row == 8u && col == 8u) || (row == 4u && col == 4u));
-    if delta {
-        return scales.z;
+    if(_S30)
+    {
+        _S30 = true;
     }
-    return 1.0;
+    else
+    {
+        if(row_shell_count_0 > u32(1))
+        {
+            _S30 = row_3 == u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = col_2 == u32(0);
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(col_shell_count_0 > u32(1))
+        {
+            _S30 = _S29;
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = col_2 == u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(row_shell_count_0 > u32(1))
+        {
+            _S30 = col_shell_count_0 > u32(1);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = row_3 == u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = col_2 == u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(row_shell_count_0 > u32(2))
+        {
+            _S30 = col_shell_count_0 > u32(1);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = row_3 == u32(6);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = col_2 == u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(row_shell_count_0 > u32(1))
+        {
+            _S30 = col_shell_count_0 > u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = row_3 == u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = col_2 == u32(6);
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(row_shell_count_0 > u32(2))
+        {
+            _S30 = row_3 == u32(6);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = col_2 == u32(0);
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(col_shell_count_0 > u32(2))
+        {
+            _S30 = _S29;
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = col_2 == u32(6);
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(row_shell_count_0 > u32(2))
+        {
+            _S30 = col_shell_count_0 > u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = row_3 == u32(6);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = col_2 == u32(6);
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        return scales_0.x;
+    }
+    var _S31 : bool = row_shell_count_0 > u32(1);
+    if(_S31)
+    {
+        _S30 = col_shell_count_0 > u32(1);
+    }
+    else
+    {
+        _S30 = false;
+    }
+    if(_S30)
+    {
+        if(row_3 == u32(3))
+        {
+            _S30 = col_2 == u32(3);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = true;
+        }
+        else
+        {
+            if(row_3 == u32(1))
+            {
+                _S30 = col_2 == u32(1);
+            }
+            else
+            {
+                _S30 = false;
+            }
+        }
+    }
+    else
+    {
+        _S30 = false;
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(row_shell_count_0 > u32(2))
+        {
+            _S30 = col_shell_count_0 > u32(1);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            if(row_3 == u32(7))
+            {
+                _S30 = col_2 == u32(3);
+            }
+            else
+            {
+                _S30 = false;
+            }
+            if(_S30)
+            {
+                _S30 = true;
+            }
+            else
+            {
+                if(row_3 == u32(5))
+                {
+                    _S30 = col_2 == u32(1);
+                }
+                else
+                {
+                    _S30 = false;
+                }
+            }
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(_S31)
+        {
+            _S30 = col_shell_count_0 > u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            if(row_3 == u32(3))
+            {
+                _S30 = col_2 == u32(7);
+            }
+            else
+            {
+                _S30 = false;
+            }
+            if(_S30)
+            {
+                _S30 = true;
+            }
+            else
+            {
+                if(row_3 == u32(1))
+                {
+                    _S30 = col_2 == u32(5);
+                }
+                else
+                {
+                    _S30 = false;
+                }
+            }
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        _S30 = true;
+    }
+    else
+    {
+        if(row_shell_count_0 > u32(2))
+        {
+            _S30 = col_shell_count_0 > u32(2);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            if(row_3 == u32(7))
+            {
+                _S30 = col_2 == u32(7);
+            }
+            else
+            {
+                _S30 = false;
+            }
+            if(_S30)
+            {
+                _S30 = true;
+            }
+            else
+            {
+                if(row_3 == u32(5))
+                {
+                    _S30 = col_2 == u32(5);
+                }
+                else
+                {
+                    _S30 = false;
+                }
+            }
+        }
+        else
+        {
+            _S30 = false;
+        }
+    }
+    if(_S30)
+    {
+        return scales_0.y;
+    }
+    if(row_shell_count_0 > u32(2))
+    {
+        _S30 = col_shell_count_0 > u32(2);
+    }
+    else
+    {
+        _S30 = false;
+    }
+    if(_S30)
+    {
+        if(row_3 == u32(8))
+        {
+            _S30 = col_2 == u32(8);
+        }
+        else
+        {
+            _S30 = false;
+        }
+        if(_S30)
+        {
+            _S30 = true;
+        }
+        else
+        {
+            if(row_3 == u32(4))
+            {
+                _S30 = col_2 == u32(4);
+            }
+            else
+            {
+                _S30 = false;
+            }
+        }
+    }
+    else
+    {
+        _S30 = false;
+    }
+    if(_S30)
+    {
+        return scales_0.z;
+    }
+    return 1.0f;
 }
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_diatomic_scaled_overlap_main(
-    @builtin(workgroup_id) workgroup_id: vec3<u32>,
-    @builtin(local_invocation_index) local_index: u32,
-) {
-    let block_index = workgroup_id.x + workgroup_id.y * 65535u;
-    if block_index >= params.block_count {
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_diatomic_scaled_overlap_main(@builtin(workgroup_id) workgroup_id_0 : vec3<u32>, @builtin(local_invocation_index) local_index_0 : u32)
+{
+    var depth_0 : u32;
+    var sum_0 : f32;
+    var _S32 : u32 = workgroup_id_0.x + workgroup_id_0.y * u32(65535);
+    if(_S32 >= (params_0.block_count_0))
+    {
         return;
     }
-    let block = blocks[block_index];
-    let offset = block.offset_dimensions.x;
-    let row_dimension = block.offset_dimensions.y;
-    let col_dimension = block.offset_dimensions.z;
-    let maximum_dimension = block.offset_dimensions.w;
-    let element_count = row_dimension * col_dimension;
-
-    var initialization_index = local_index;
-    while initialization_index < MAX_VALUES {
-        transform[initialization_index] = 0.0;
-        stage0[initialization_index] = 0.0;
-        stage1[initialization_index] = 0.0;
-        initialization_index += 64u;
-    }
-    workgroupBarrier();
-
-    if local_index == 0u {
-        build_gxtb_ordered_transform(
-            max(block.shell_counts.x, block.shell_counts.y),
-            maximum_dimension,
-            block_geometry[block_index].xyz,
-        );
-    }
-    workgroupBarrier();
-
-    var element = local_index;
-    while element < element_count {
-        let row = element / col_dimension;
-        let col = element - row * col_dimension;
-        var sum = 0.0;
-        var depth = 0u;
-        while depth < row_dimension {
-            sum = fma(
-                transform[transform_index(depth, row)],
-                input_values[offset + depth * col_dimension + col],
-                sum,
-            );
-            depth += 1u;
+    var _S33 : DiatomicBlock_std430_0 = blocks_0[_S32];
+    var _S34 : u32 = _S33.offset_dimensions_0.x;
+    var _S35 : u32 = _S33.offset_dimensions_0.y;
+    var _S36 : u32 = _S33.offset_dimensions_0.z;
+    var _S37 : u32 = _S33.offset_dimensions_0.w;
+    var _S38 : u32 = _S35 * _S36;
+    var initialization_index_0 : u32 = local_index_0;
+    for(;;)
+    {
+        if(initialization_index_0 < u32(256))
+        {
         }
-        stage0[element] = sum;
-        element += 64u;
+        else
+        {
+            break;
+        }
+        transform_0[initialization_index_0] = 0.0f;
+        stage0_0[initialization_index_0] = 0.0f;
+        stage1_0[initialization_index_0] = 0.0f;
+        initialization_index_0 = initialization_index_0 + u32(64);
     }
     workgroupBarrier();
-
-    element = local_index;
-    while element < element_count {
-        let row = element / col_dimension;
-        let col = element - row * col_dimension;
-        var sum = 0.0;
-        var depth = 0u;
-        while depth < col_dimension {
-            sum = fma(
-                stage0[row * col_dimension + depth],
-                transform[transform_index(depth, col)],
-                sum,
-            );
-            depth += 1u;
-        }
-        let scales = block.scales_reserved.xyz;
-        stage1[element] = sum * diatomic_element_scale(
-            row,
-            col,
-            block.shell_counts.x,
-            block.shell_counts.y,
-            scales,
-        );
-        element += 64u;
+    if(local_index_0 == u32(0))
+    {
+        build_gxtb_ordered_transform_0(max(_S33.shell_counts_0.x, _S33.shell_counts_0.y), _S37, block_geometry_0[_S32].xyz);
     }
     workgroupBarrier();
-
-    element = local_index;
-    while element < element_count {
-        let row = element / col_dimension;
-        let col = element - row * col_dimension;
-        var sum = 0.0;
-        var depth = 0u;
-        while depth < row_dimension {
-            sum = fma(
-                transform[transform_index(row, depth)],
-                stage1[depth * col_dimension + col],
-                sum,
-            );
-            depth += 1u;
+    var element_0 : u32 = local_index_0;
+    for(;;)
+    {
+        if(element_0 < _S38)
+        {
         }
-        stage0[element] = sum;
-        element += 64u;
+        else
+        {
+            break;
+        }
+        var _S39 : u32 = element_0 / _S36;
+        var _S40 : u32 = element_0 - _S39 * _S36;
+        sum_0 = 0.0f;
+        depth_0 = u32(0);
+        for(;;)
+        {
+            if(depth_0 < _S35)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var depth_1 : u32 = depth_0 + u32(1);
+            sum_0 = fma(transform_0[transform_index_0(depth_0, _S39)], input_values_0[_S34 + depth_0 * _S36 + _S40], sum_0);
+            depth_0 = depth_1;
+        }
+        stage0_0[element_0] = sum_0;
+        element_0 = element_0 + u32(64);
     }
     workgroupBarrier();
-
-    element = local_index;
-    while element < element_count {
-        let row = element / col_dimension;
-        let col = element - row * col_dimension;
-        var sum = 0.0;
-        var depth = 0u;
-        while depth < col_dimension {
-            sum = fma(
-                stage0[row * col_dimension + depth],
-                transform[transform_index(col, depth)],
-                sum,
-            );
-            depth += 1u;
+    element_0 = local_index_0;
+    for(;;)
+    {
+        if(element_0 < _S38)
+        {
         }
-        output_values[offset + element] = sum;
-        element += 64u;
+        else
+        {
+            break;
+        }
+        var _S41 : u32 = element_0 / _S36;
+        var _S42 : u32 = _S41 * _S36;
+        var _S43 : u32 = element_0 - _S42;
+        sum_0 = 0.0f;
+        depth_0 = u32(0);
+        for(;;)
+        {
+            if(depth_0 < _S36)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var depth_2 : u32 = depth_0 + u32(1);
+            sum_0 = fma(stage0_0[_S42 + depth_0], transform_0[transform_index_0(depth_0, _S43)], sum_0);
+            depth_0 = depth_2;
+        }
+        stage1_0[element_0] = sum_0 * diatomic_element_scale_0(_S41, _S43, _S33.shell_counts_0.x, _S33.shell_counts_0.y, _S33.scales_reserved_0.xyz);
+        element_0 = element_0 + u32(64);
     }
+    workgroupBarrier();
+    element_0 = local_index_0;
+    for(;;)
+    {
+        if(element_0 < _S38)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S44 : u32 = element_0 / _S36;
+        var _S45 : u32 = element_0 - _S44 * _S36;
+        sum_0 = 0.0f;
+        depth_0 = u32(0);
+        for(;;)
+        {
+            if(depth_0 < _S35)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var depth_3 : u32 = depth_0 + u32(1);
+            sum_0 = fma(transform_0[transform_index_0(_S44, depth_0)], stage1_0[depth_0 * _S36 + _S45], sum_0);
+            depth_0 = depth_3;
+        }
+        stage0_0[element_0] = sum_0;
+        element_0 = element_0 + u32(64);
+    }
+    workgroupBarrier();
+    element_0 = local_index_0;
+    for(;;)
+    {
+        if(element_0 < _S38)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S46 : u32 = element_0 / _S36;
+        var _S47 : u32 = _S46 * _S36;
+        var _S48 : u32 = element_0 - _S47;
+        sum_0 = 0.0f;
+        depth_0 = u32(0);
+        for(;;)
+        {
+            if(depth_0 < _S36)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var depth_4 : u32 = depth_0 + u32(1);
+            sum_0 = fma(stage0_0[_S47 + depth_0], transform_0[transform_index_0(_S48, depth_0)], sum_0);
+            depth_0 = depth_4;
+        }
+        output_values_0[_S34 + element_0] = sum_0;
+        element_0 = element_0 + u32(64);
+    }
+    return;
 }

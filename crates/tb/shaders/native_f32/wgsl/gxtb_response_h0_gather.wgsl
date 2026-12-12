@@ -1,110 +1,545 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
-// Direct H0 endpoint gather from the pair table itself. No retained scalar
-// incidence-index expansion is required.
-struct Params { counts:vec4<u32>, bases0:vec4<u32>, bases1:vec4<u32>, }; // pairs,shells,atoms,opaque0; grad,sigma,cn,qnormal; qh0,anis,0,0
-struct Shell { indices:vec4<u32>, parameters:vec4<f32>, polynomial:vec4<f32>, };
-struct Pair { info:vec4<u32>, image_scale:vec4<i32>, };
-struct Record { gi:vec4<f32>,gj:vec4<f32>,gk:vec4<f32>,sigma0:vec4<f32>,sigma1:vec4<f32>,sigma2:vec4<f32>,cn:vec4<f32>,q:vec4<f32>,anis_i:vec4<f32>,anis_j:vec4<f32>, };
-struct Ds { hi:vec4<f32>, lo:vec4<f32>, };
-@group(0) @binding(0) var<uniform> params:Params;
-@group(0) @binding(1) var<storage,read> shells:array<Shell>;
-@group(0) @binding(2) var<storage,read> pairs:array<Pair>;
-@group(0) @binding(3) var<storage,read> records:array<Record>;
-@group(0) @binding(4) var<storage,read_write> output:array<vec2<f32>>;
-@group(0) @binding(5) var<storage,read_write> status:atomic<u32>;
-var<workgroup> p0:array<Ds,64>;
-var<workgroup> p1:array<Ds,64>;
-var<workgroup> p2:array<Ds,64>;
-var<workgroup> invalid:array<u32,64>;
+// Generated from Slang source `gxtb_response_h0_gather.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-fn rounded(v:vec4<f32>)->vec4<f32> { return bitcast<vec4<f32>>(bitcast<vec4<u32>>(v)^vec4<u32>(params.counts.w)); }
-fn finite4(v:vec4<f32>)->bool { return all((bitcast<vec4<u32>>(v)&vec4<u32>(0x7f800000u))!=vec4<u32>(0x7f800000u)); }
-fn two_sum(a:vec4<f32>,b:vec4<f32>)->Ds { let s=rounded(a+b);let t=rounded(s-a);return Ds(s,rounded(rounded(a-rounded(s-t))+rounded(b-t))); }
-fn add_ds(a:Ds,b:Ds)->Ds { let s=two_sum(a.hi,b.hi);return two_sum(s.hi,rounded(rounded(s.lo+a.lo)+b.lo)); }
-fn add_value(sum:ptr<function,Ds>,v:vec4<f32>) { *sum=add_ds(*sum,Ds(v,vec4<f32>(0.0))); }
+struct Params_std140_0
+{
+    @align(16) counts_0 : vec4<u32>,
+    @align(16) bases0_0 : vec4<u32>,
+    @align(16) bases1_0 : vec4<u32>,
+};
 
-@compute @workgroup_size(64,1,1)
-fn gxtb_response_h0_gather_main(
-    @builtin(workgroup_id) group:vec3<u32>,
-    @builtin(num_workgroups) grid:vec3<u32>,
-    @builtin(local_invocation_index) lane:u32
-) {
-    let destination=group.x+group.y*grid.x;
-    let nat=params.counts.z;
-    if destination>=nat+3u{return;}
-    let count=params.counts.x;
-    if count>arrayLength(&pairs)||count>arrayLength(&records)||params.counts.y>arrayLength(&shells) {
-        if lane==0u { atomicOr(&status,1u); } return;
+@binding(0) @group(0) var<uniform> params_0 : Params_std140_0;
+struct Pair_std430_0
+{
+    @align(16) info_0 : vec4<u32>,
+    @align(16) image_scale_0 : vec4<i32>,
+};
+
+@binding(2) @group(0) var<storage, read> pairs_0 : array<Pair_std430_0>;
+
+struct Record_std430_0
+{
+    @align(16) gi_0 : vec4<f32>,
+    @align(16) gj_0 : vec4<f32>,
+    @align(16) gk_0 : vec4<f32>,
+    @align(16) sigma0_0 : vec4<f32>,
+    @align(16) sigma1_0 : vec4<f32>,
+    @align(16) sigma2_0 : vec4<f32>,
+    @align(16) cn_0 : vec4<f32>,
+    @align(16) q_0 : vec4<f32>,
+    @align(16) anis_i_0 : vec4<f32>,
+    @align(16) anis_j_0 : vec4<f32>,
+};
+
+@binding(3) @group(0) var<storage, read> records_0 : array<Record_std430_0>;
+
+struct Shell_std430_0
+{
+    @align(16) indices_0 : vec4<u32>,
+    @align(16) parameters_0 : vec4<f32>,
+    @align(16) polynomial_0 : vec4<f32>,
+};
+
+@binding(1) @group(0) var<storage, read> shells_0 : array<Shell_std430_0>;
+
+@binding(5) @group(0) var<storage, read_write> status_0 : array<atomic<u32>>;
+
+@binding(4) @group(0) var<storage, read_write> output_0 : array<vec2<f32>>;
+
+fn pairs_length_0() -> u32
+{
+    var _S1 : vec2<u32> = vec2<u32>(arrayLength(&pairs_0), 32);
+    return _S1.x;
+}
+
+fn records_length_0() -> u32
+{
+    var _S2 : vec2<u32> = vec2<u32>(arrayLength(&records_0), 160);
+    return _S2.x;
+}
+
+fn shells_length_0() -> u32
+{
+    var _S3 : vec2<u32> = vec2<u32>(arrayLength(&shells_0), 48);
+    return _S3.x;
+}
+
+fn finite4_0( v_0 : vec4<f32>) -> bool
+{
+    var _S4 : vec4<u32> = vec4<u32>(u32(2139095040));
+    return (all(((((bitcast<vec4<u32>>((v_0))) & (_S4))) != _S4)));
+}
+
+struct Ds_0
+{
+     hi_0 : vec4<f32>,
+     lo_0 : vec4<f32>,
+};
+
+fn Ds_x24init_0( hi_1 : vec4<f32>,  lo_1 : vec4<f32>) -> Ds_0
+{
+    var _S5 : Ds_0;
+    _S5.hi_0 = hi_1;
+    _S5.lo_0 = lo_1;
+    return _S5;
+}
+
+fn rounded_0( v_1 : vec4<f32>) -> vec4<f32>
+{
+    return (bitcast<vec4<f32>>((((bitcast<vec4<u32>>((v_1))) ^ (vec4<u32>(params_0.counts_0.w))))));
+}
+
+fn two_sum_0( a_0 : vec4<f32>,  b_0 : vec4<f32>) -> Ds_0
+{
+    var _S6 : vec4<f32> = rounded_0(a_0 + b_0);
+    var _S7 : vec4<f32> = rounded_0(_S6 - a_0);
+    return Ds_x24init_0(_S6, rounded_0(rounded_0(a_0 - rounded_0(_S6 - _S7)) + rounded_0(b_0 - _S7)));
+}
+
+fn add_ds_0( a_1 : Ds_0,  b_1 : Ds_0) -> Ds_0
+{
+    var _S8 : Ds_0 = two_sum_0(a_1.hi_0, b_1.hi_0);
+    return two_sum_0(_S8.hi_0, rounded_0(rounded_0(_S8.lo_0 + a_1.lo_0) + b_1.lo_0));
+}
+
+fn add_value_0( sum_0 : ptr<function, Ds_0>,  v_2 : vec4<f32>)
+{
+    (*sum_0) = add_ds_0((*sum_0), Ds_x24init_0(v_2, vec4<f32>(0.0f)));
+    return;
+}
+
+var<workgroup> p0_0 : array<Ds_0, i32(64)>;
+
+var<workgroup> p1_0 : array<Ds_0, i32(64)>;
+
+var<workgroup> p2_0 : array<Ds_0, i32(64)>;
+
+var<workgroup> invalid_0 : array<u32, i32(64)>;
+
+fn output_length_0() -> u32
+{
+    var _S9 : vec2<u32> = vec2<u32>(arrayLength(&output_0), 8);
+    return _S9.x;
+}
+
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_response_h0_gather_main( _S10 : computeInput_0, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+{
+    var bad_0 : u32;
+    var stride_0 : u32;
+    var flags_0 : u32;
+    var _S11 : u32 = group_0.x + group_0.y * _S10.grid_0.x;
+    var _S12 : u32 = params_0.counts_0.z;
+    if(_S11 >= (_S12 + u32(3)))
+    {
+        return;
     }
-    var a:Ds;var b:Ds;var c:Ds;var bad=0u;
-    for(var index=lane;index<count;) {
-        let pair=pairs[index];
-        if pair.info.x>=params.counts.y||pair.info.y>=params.counts.y { bad|=1u; }
-        else {
-            let r=records[index];
-            if destination<nat {
-                let i=shells[pair.info.y].indices.x;
-                let j=shells[pair.info.x].indices.x;
-                if i>=nat||j>=nat { bad|=1u; }
-                if i==destination {
-                    let v0=vec4<f32>(r.gi.xyz,r.cn.x);
-                    let v1=vec4<f32>(r.anis_i.xyz,r.q.x);
-                    let v2=vec4<f32>(r.q.z,0.0,0.0,0.0);
-                    if !finite4(v0)||!finite4(v1)||!finite4(v2){bad|=4u;}else{add_value(&a,v0);add_value(&b,v1);add_value(&c,v2);}
+    var _S13 : u32 = params_0.counts_0.x;
+    var _S14 : bool;
+    if(_S13 > (pairs_length_0()))
+    {
+        _S14 = true;
+    }
+    else
+    {
+        _S14 = _S13 > (records_length_0());
+    }
+    if(_S14)
+    {
+        _S14 = true;
+    }
+    else
+    {
+        _S14 = (params_0.counts_0.y) > (shells_length_0());
+    }
+    if(_S14)
+    {
+        if(lane_0 == u32(0))
+        {
+            var _S15 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        }
+        return;
+    }
+    var _S16 : vec4<f32> = vec4<f32>(0.0f);
+    var a_2 : Ds_0;
+    a_2.hi_0 = _S16;
+    a_2.lo_0 = _S16;
+    var b_2 : Ds_0;
+    b_2.hi_0 = _S16;
+    b_2.lo_0 = _S16;
+    var c_0 : Ds_0;
+    c_0.hi_0 = _S16;
+    c_0.lo_0 = _S16;
+    var index_0 : u32 = lane_0;
+    var bad_1 : u32 = u32(0);
+    for(;;)
+    {
+        if(index_0 < _S13)
+        {
+        }
+        else
+        {
+            bad_0 = bad_1;
+            break;
+        }
+        var _S17 : Pair_std430_0 = pairs_0[index_0];
+        var _S18 : u32 = _S17.info_0.x;
+        if(_S18 >= (params_0.counts_0.y))
+        {
+            _S14 = true;
+        }
+        else
+        {
+            _S14 = (_S17.info_0.y) >= (params_0.counts_0.y);
+        }
+        if(_S14)
+        {
+            bad_0 = (bad_1 | (u32(1)));
+        }
+        else
+        {
+            if(_S11 < _S12)
+            {
+                var _S19 : u32 = shells_0[_S17.info_0.y].indices_0.x;
+                var _S20 : u32 = shells_0[_S18].indices_0.x;
+                var _S21 : bool;
+                if(_S19 >= _S12)
+                {
+                    _S21 = true;
                 }
-                if j==destination {
-                    let v0=vec4<f32>(r.gj.xyz,r.cn.y);
-                    let v1=vec4<f32>(r.anis_j.xyz,r.q.y);
-                    let v2=vec4<f32>(r.q.w,0.0,0.0,0.0);
-                    if !finite4(v0)||!finite4(v1)||!finite4(v2){bad|=4u;}else{add_value(&a,v0);add_value(&b,v1);add_value(&c,v2);}
+                else
+                {
+                    _S21 = _S20 >= _S12;
                 }
-            } else {
-                let row=destination-nat;
-                let v=select(select(r.sigma0,r.sigma1,row==1u),r.sigma2,row==2u);
-                if !finite4(v){bad|=4u;}else{add_value(&a,v);}
+                if(_S21)
+                {
+                    bad_0 = (bad_1 | (u32(1)));
+                }
+                else
+                {
+                    bad_0 = bad_1;
+                }
+                var _S22 : bool;
+                var _S23 : bool;
+                if(_S19 == _S11)
+                {
+                    var _S24 : vec4<f32> = vec4<f32>(records_0[index_0].gi_0.xyz, records_0[index_0].cn_0.x);
+                    var _S25 : vec4<f32> = vec4<f32>(records_0[index_0].anis_i_0.xyz, records_0[index_0].q_0.x);
+                    var _S26 : vec4<f32> = vec4<f32>(records_0[index_0].q_0.z, 0.0f, 0.0f, 0.0f);
+                    if(!finite4_0(_S24))
+                    {
+                        _S22 = true;
+                    }
+                    else
+                    {
+                        _S22 = !finite4_0(_S25);
+                    }
+                    if(_S22)
+                    {
+                        _S23 = true;
+                    }
+                    else
+                    {
+                        _S23 = !finite4_0(_S26);
+                    }
+                    if(_S23)
+                    {
+                        stride_0 = (bad_0 | (u32(4)));
+                    }
+                    else
+                    {
+                        add_value_0(&(a_2), _S24);
+                        add_value_0(&(b_2), _S25);
+                        add_value_0(&(c_0), _S26);
+                        stride_0 = bad_0;
+                    }
+                }
+                else
+                {
+                    stride_0 = bad_0;
+                }
+                if(_S20 == _S11)
+                {
+                    var _S27 : vec4<f32> = vec4<f32>(records_0[index_0].gj_0.xyz, records_0[index_0].cn_0.y);
+                    var _S28 : vec4<f32> = vec4<f32>(records_0[index_0].anis_j_0.xyz, records_0[index_0].q_0.y);
+                    var _S29 : vec4<f32> = vec4<f32>(records_0[index_0].q_0.w, 0.0f, 0.0f, 0.0f);
+                    if(!finite4_0(_S27))
+                    {
+                        _S22 = true;
+                    }
+                    else
+                    {
+                        _S22 = !finite4_0(_S28);
+                    }
+                    if(_S22)
+                    {
+                        _S23 = true;
+                    }
+                    else
+                    {
+                        _S23 = !finite4_0(_S29);
+                    }
+                    if(_S23)
+                    {
+                        flags_0 = (stride_0 | (u32(4)));
+                    }
+                    else
+                    {
+                        add_value_0(&(a_2), _S27);
+                        add_value_0(&(b_2), _S28);
+                        add_value_0(&(c_0), _S29);
+                        flags_0 = stride_0;
+                    }
+                }
+                else
+                {
+                    flags_0 = stride_0;
+                }
+                bad_0 = flags_0;
+            }
+            else
+            {
+                var _S30 : u32 = _S11 - _S12;
+                var _S31 : vec4<f32> = select(select(records_0[index_0].sigma0_0, records_0[index_0].sigma1_0, _S30 == u32(1)), records_0[index_0].sigma2_0, _S30 == u32(2));
+                if(!finite4_0(_S31))
+                {
+                    bad_0 = (bad_1 | (u32(4)));
+                }
+                else
+                {
+                    add_value_0(&(a_2), _S31);
+                    bad_0 = bad_1;
+                }
             }
         }
-        if count-index<=64u {break;} index+=64u;
+        if((_S13 - index_0) <= u32(64))
+        {
+            break;
+        }
+        var index_1 : u32 = index_0 + u32(64);
+        index_0 = index_1;
+        bad_1 = bad_0;
     }
-    p0[lane]=a;p1[lane]=b;p2[lane]=c;invalid[lane]=bad;workgroupBarrier();
-    for(var stride=32u;stride>0u;stride/=2u){
-        if lane<stride {
-            p0[lane]=add_ds(p0[lane],p0[lane+stride]);
-            p1[lane]=add_ds(p1[lane],p1[lane+stride]);
-            p2[lane]=add_ds(p2[lane],p2[lane+stride]);
-            invalid[lane]|=invalid[lane+stride];
+    p0_0[lane_0] = a_2;
+    p1_0[lane_0] = b_2;
+    p2_0[lane_0] = c_0;
+    invalid_0[lane_0] = bad_0;
+    workgroupBarrier();
+    stride_0 = u32(32);
+    for(;;)
+    {
+        if(stride_0 > u32(0))
+        {
+        }
+        else
+        {
+            break;
+        }
+        if(lane_0 < stride_0)
+        {
+            p0_0[lane_0] = add_ds_0(p0_0[lane_0], p0_0[lane_0 + stride_0]);
+            p1_0[lane_0] = add_ds_0(p1_0[lane_0], p1_0[lane_0 + stride_0]);
+            p2_0[lane_0] = add_ds_0(p2_0[lane_0], p2_0[lane_0 + stride_0]);
+            invalid_0[lane_0] = ((invalid_0[lane_0]) | ((invalid_0[lane_0 + stride_0])));
         }
         workgroupBarrier();
+        stride_0 = stride_0 / u32(2);
     }
-    if lane==0u {
-        var flags=invalid[0];
-        if destination<nat {
-            let g=params.bases0.x+3u*destination;
-            let s=params.bases0.y;
-            let cn=params.bases0.z+destination;
-            let qn=params.bases0.w+destination;
-            let qh=params.bases1.x+destination;
-            let anis=params.bases1.y+3u*destination;
-            let n=arrayLength(&output);
-            if g>n||3u>n-g||cn>=n||qn>=n||qh>=n||anis>n||3u>n-anis||s>n {atomicOr(&status,1u);return;}
-            let og0=output[g];let og1=output[g+1u];let og2=output[g+2u];let ocn=output[cn];
-            let oa0=output[anis];let oa1=output[anis+1u];let oa2=output[anis+2u];let oqn=output[qn];let oqh=output[qh];
-            var v0=add_ds(Ds(vec4<f32>(og0.x,og1.x,og2.x,ocn.x),vec4<f32>(og0.y,og1.y,og2.y,ocn.y)),p0[0]);
-            var v1=add_ds(Ds(vec4<f32>(oa0.x,oa1.x,oa2.x,oqn.x),vec4<f32>(oa0.y,oa1.y,oa2.y,oqn.y)),p1[0]);
-            var v2=add_ds(Ds(vec4<f32>(oqh.x,0.0,0.0,0.0),vec4<f32>(oqh.y,0.0,0.0,0.0)),p2[0]);
-            if !finite4(v0.hi)||!finite4(v0.lo)||!finite4(v1.hi)||!finite4(v1.lo)||!finite4(v2.hi)||!finite4(v2.lo){flags|=8u;}
-            if flags!=0u {atomicOr(&status,flags);return;}
-            output[g]=vec2<f32>(v0.hi.x,v0.lo.x);output[g+1u]=vec2<f32>(v0.hi.y,v0.lo.y);output[g+2u]=vec2<f32>(v0.hi.z,v0.lo.z);output[cn]=vec2<f32>(v0.hi.w,v0.lo.w);
-            output[anis]=vec2<f32>(v1.hi.x,v1.lo.x);output[anis+1u]=vec2<f32>(v1.hi.y,v1.lo.y);output[anis+2u]=vec2<f32>(v1.hi.z,v1.lo.z);output[qn]=vec2<f32>(v1.hi.w,v1.lo.w);
-            output[qh]=vec2<f32>(v2.hi.x,v2.lo.x);
-        } else {
-            let row=destination-nat;let base=params.bases0.y+3u*row;let n=arrayLength(&output);
-            if base>n||3u>n-base {atomicOr(&status,1u);return;}
-            let o0=output[base];let o1=output[base+1u];let o2=output[base+2u];
-            var v=add_ds(Ds(vec4<f32>(o0.x,o1.x,o2.x,0.0),vec4<f32>(o0.y,o1.y,o2.y,0.0)),p0[0]);
-            if !finite4(v.hi)||!finite4(v.lo){flags|=8u;}
-            if flags!=0u {atomicOr(&status,flags);return;}
-            output[base]=vec2<f32>(v.hi.x,v.lo.x);output[base+1u]=vec2<f32>(v.hi.y,v.lo.y);output[base+2u]=vec2<f32>(v.hi.z,v.lo.z);
+    if(lane_0 == u32(0))
+    {
+        var flags_1 : u32 = invalid_0[i32(0)];
+        if(_S11 < _S12)
+        {
+            var _S32 : u32 = u32(3) * _S11;
+            var _S33 : u32 = params_0.bases0_0.x + _S32;
+            var _S34 : u32 = params_0.bases0_0.y;
+            var _S35 : u32 = params_0.bases0_0.z + _S11;
+            var _S36 : u32 = params_0.bases0_0.w + _S11;
+            var _S37 : u32 = params_0.bases1_0.x + _S11;
+            var _S38 : u32 = params_0.bases1_0.y + _S32;
+            var _S39 : u32 = output_length_0();
+            if(_S33 > _S39)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = u32(3) > (_S39 - _S33);
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = _S35 >= _S39;
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = _S36 >= _S39;
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = _S37 >= _S39;
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = _S38 > _S39;
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = u32(3) > (_S39 - _S38);
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = _S34 > _S39;
+            }
+            if(_S14)
+            {
+                var _S40 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+                return;
+            }
+            var _S41 : u32 = _S33 + u32(1);
+            var _S42 : u32 = _S33 + u32(2);
+            var _S43 : u32 = _S38 + u32(1);
+            var _S44 : u32 = _S38 + u32(2);
+            var v0_0 : Ds_0 = add_ds_0(Ds_x24init_0(vec4<f32>(output_0[_S33].x, output_0[_S41].x, output_0[_S42].x, output_0[_S35].x), vec4<f32>(output_0[_S33].y, output_0[_S41].y, output_0[_S42].y, output_0[_S35].y)), p0_0[i32(0)]);
+            var v1_0 : Ds_0 = add_ds_0(Ds_x24init_0(vec4<f32>(output_0[_S38].x, output_0[_S43].x, output_0[_S44].x, output_0[_S36].x), vec4<f32>(output_0[_S38].y, output_0[_S43].y, output_0[_S44].y, output_0[_S36].y)), p1_0[i32(0)]);
+            var v2_0 : Ds_0 = add_ds_0(Ds_x24init_0(vec4<f32>(output_0[_S37].x, 0.0f, 0.0f, 0.0f), vec4<f32>(output_0[_S37].y, 0.0f, 0.0f, 0.0f)), p2_0[i32(0)]);
+            if(!finite4_0(v0_0.hi_0))
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = !finite4_0(v0_0.lo_0);
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = !finite4_0(v1_0.hi_0);
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = !finite4_0(v1_0.lo_0);
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = !finite4_0(v2_0.hi_0);
+            }
+            if(_S14)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = !finite4_0(v2_0.lo_0);
+            }
+            if(_S14)
+            {
+                flags_0 = (flags_1 | (u32(8)));
+            }
+            else
+            {
+                flags_0 = flags_1;
+            }
+            if(flags_0 != u32(0))
+            {
+                var _S45 : u32 = atomicOr(&(status_0[i32(0)]), flags_0);
+                return;
+            }
+            output_0[_S33] = vec2<f32>(v0_0.hi_0.x, v0_0.lo_0.x);
+            output_0[_S41] = vec2<f32>(v0_0.hi_0.y, v0_0.lo_0.y);
+            output_0[_S42] = vec2<f32>(v0_0.hi_0.z, v0_0.lo_0.z);
+            output_0[_S35] = vec2<f32>(v0_0.hi_0.w, v0_0.lo_0.w);
+            output_0[_S38] = vec2<f32>(v1_0.hi_0.x, v1_0.lo_0.x);
+            output_0[_S43] = vec2<f32>(v1_0.hi_0.y, v1_0.lo_0.y);
+            output_0[_S44] = vec2<f32>(v1_0.hi_0.z, v1_0.lo_0.z);
+            output_0[_S36] = vec2<f32>(v1_0.hi_0.w, v1_0.lo_0.w);
+            output_0[_S37] = vec2<f32>(v2_0.hi_0.x, v2_0.lo_0.x);
+        }
+        else
+        {
+            var _S46 : u32 = params_0.bases0_0.y + u32(3) * (_S11 - _S12);
+            var _S47 : u32 = output_length_0();
+            if(_S46 > _S47)
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = u32(3) > (_S47 - _S46);
+            }
+            if(_S14)
+            {
+                var _S48 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+                return;
+            }
+            var _S49 : u32 = _S46 + u32(1);
+            var _S50 : u32 = _S46 + u32(2);
+            var v_3 : Ds_0 = add_ds_0(Ds_x24init_0(vec4<f32>(output_0[_S46].x, output_0[_S49].x, output_0[_S50].x, 0.0f), vec4<f32>(output_0[_S46].y, output_0[_S49].y, output_0[_S50].y, 0.0f)), p0_0[i32(0)]);
+            if(!finite4_0(v_3.hi_0))
+            {
+                _S14 = true;
+            }
+            else
+            {
+                _S14 = !finite4_0(v_3.lo_0);
+            }
+            if(_S14)
+            {
+                flags_0 = (flags_1 | (u32(8)));
+            }
+            else
+            {
+                flags_0 = flags_1;
+            }
+            if(flags_0 != u32(0))
+            {
+                var _S51 : u32 = atomicOr(&(status_0[i32(0)]), flags_0);
+                return;
+            }
+            output_0[_S46] = vec2<f32>(v_3.hi_0.x, v_3.lo_0.x);
+            output_0[_S49] = vec2<f32>(v_3.hi_0.y, v_3.lo_0.y);
+            output_0[_S50] = vec2<f32>(v_3.hi_0.z, v_3.lo_0.z);
         }
     }
+    return;
 }

@@ -1,120 +1,163 @@
-// Canonical direct WGSL source: gxtb_resident_repulsion_main.wgsl
-// Charge-dependent g-xTB semi-classical repulsion from a geometry/CN-static
-// atom-pair kernel matrix. Each invocation accumulates a strided atom subset;
-// one workgroup reduces the complete finite-system energy.
+// Generated from Slang source `gxtb_resident_repulsion_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-struct RepulsionParams {
-    atom_count: u32,
-    energy_slot: u32,
-    reserved0: u32,
-    reserved1: u32,
+struct RepulsionParams_std140_0
+{
+    @align(16) atom_count_0 : u32,
+    @align(4) energy_slot_0 : u32,
+    @align(8) reserved0_0 : u32,
+    @align(4) reserved1_0 : u32,
 };
 
-struct AtomMullikenState {
-    charge_magnet: vec4<f32>,
-    dipole_charge: vec4<f32>,
-    dipole_magnet: vec4<f32>,
-    quadrupole_charge0: vec4<f32>,
-    quadrupole_charge1: vec4<f32>,
-    quadrupole_magnet0: vec4<f32>,
-    quadrupole_magnet1: vec4<f32>,
+@binding(0) @group(0) var<uniform> params_0 : RepulsionParams_std140_0;
+struct AtomMullikenState_std430_0
+{
+    @align(16) charge_magnet_0 : vec4<f32>,
+    @align(16) dipole_charge_0 : vec4<f32>,
+    @align(16) dipole_magnet_0 : vec4<f32>,
+    @align(16) quadrupole_charge0_0 : vec4<f32>,
+    @align(16) quadrupole_charge1_0 : vec4<f32>,
+    @align(16) quadrupole_magnet0_0 : vec4<f32>,
+    @align(16) quadrupole_magnet1_0 : vec4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> params: RepulsionParams;
-@group(0) @binding(1) var<storage, read> atom_state: array<AtomMullikenState>;
-@group(0) @binding(2) var<storage, read> kernel_matrix: array<f32>;
-// zeff0, linear charge scale, quadratic charge scale, reserved
-@group(0) @binding(3) var<storage, read> charge_parameters: array<vec4<f32>>;
-// per-atom energy partial and dE/dq atom potential
-@group(0) @binding(4) var<storage, read_write> atom_output: array<vec2<f32>>;
-// compensated energy slots shared by the resident total-energy reduction
-@group(0) @binding(5) var<storage, read_write> extra_energy: array<vec2<f32>>;
+@binding(1) @group(0) var<storage, read> atom_state_0 : array<AtomMullikenState_std430_0>;
 
-var<workgroup> partial_hi: array<f32, 256>;
-var<workgroup> partial_lo: array<f32, 256>;
-// Compute each charge polynomial once; 8 KiB covers the validated atom limit.
-var<workgroup> effective_charge: array<vec2<f32>, 1024>;
+@binding(3) @group(0) var<storage, read> charge_parameters_0 : array<vec4<f32>>;
 
-fn scaled_zeff(atom: u32) -> vec2<f32> {
-    let q = atom_state[atom].charge_magnet.x;
-    let p = charge_parameters[atom];
-    let quadratic = mul_scalar(vec2<f32>(p.z, 0.0), q);
-    let linear = add_ds(quadratic, vec2<f32>(-p.y, 0.0));
-    return mul_scalar(add_ds(vec2<f32>(1.0, 0.0), mul_scalar(linear, q)), p.x);
+@binding(2) @group(0) var<storage, read> kernel_matrix_0 : array<f32>;
+
+@binding(4) @group(0) var<storage, read_write> atom_output_0 : array<vec2<f32>>;
+
+@binding(5) @group(0) var<storage, read_write> extra_energy_0 : array<vec2<f32>>;
+
+var<workgroup> effective_charge_0 : array<vec2<f32>, i32(1024)>;
+
+fn rounded_0( value_0 : f32) -> f32
+{
+    return (bitcast<f32>((((bitcast<u32>((value_0))) ^ ((params_0.reserved0_0))))));
 }
 
-fn scaled_zeff_derivative(atom: u32) -> f32 {
-    let q = atom_state[atom].charge_magnet.x;
-    let p = charge_parameters[atom];
-    return p.x * (-p.y + 2.0 * p.z * q);
+fn two_sum_0( a_0 : f32,  b_0 : f32) -> vec2<f32>
+{
+    var _S1 : f32 = rounded_0(a_0 + b_0);
+    var _S2 : f32 = rounded_0(_S1 - a_0);
+    return vec2<f32>(_S1, rounded_0(rounded_0(a_0 - rounded_0(_S1 - _S2)) + rounded_0(b_0 - _S2)));
 }
 
-// Match the protected TwoSum used by the resident total-energy kernel.
-// reserved0 is an opaque zero mask; retain low parts throughout the tree.
-fn rounded(value: f32) -> f32 {
-    return bitcast<f32>(bitcast<u32>(value) ^ params.reserved0);
+fn mul_scalar_0( a_1 : vec2<f32>,  b_1 : f32) -> vec2<f32>
+{
+    var _S3 : f32 = a_1.x;
+    var _S4 : f32 = rounded_0(_S3 * b_1);
+    return two_sum_0(_S4, rounded_0(fma(_S3, b_1, - _S4) + a_1.y * b_1));
 }
 
-fn two_sum(a: f32, b: f32) -> vec2<f32> {
-    let sum = rounded(a + b);
-    let part = rounded(sum - a);
-    return vec2<f32>(sum, rounded(rounded(a - rounded(sum - part)) + rounded(b - part)));
+fn add_ds_0( a_2 : vec2<f32>,  b_2 : vec2<f32>) -> vec2<f32>
+{
+    var _S5 : vec2<f32> = two_sum_0(a_2.x, b_2.x);
+    return two_sum_0(_S5.x, rounded_0(rounded_0(_S5.y + a_2.y) + b_2.y));
 }
 
-fn add_ds(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let sum = two_sum(a.x, b.x);
-    return two_sum(sum.x, rounded(rounded(sum.y + a.y) + b.y));
+fn scaled_zeff_0( atom_0 : u32) -> vec2<f32>
+{
+    var _S6 : f32 = atom_state_0[atom_0].charge_magnet_0.x;
+    var _S7 : vec4<f32> = charge_parameters_0[atom_0];
+    return mul_scalar_0(add_ds_0(vec2<f32>(1.0f, 0.0f), mul_scalar_0(add_ds_0(mul_scalar_0(vec2<f32>(_S7.z, 0.0f), _S6), vec2<f32>(- _S7.y, 0.0f)), _S6)), _S7.x);
 }
 
-fn mul_scalar(a: vec2<f32>, b: f32) -> vec2<f32> {
-    let product = rounded(a.x * b);
-    return two_sum(product, rounded(fma(a.x, b, -product) + a.y * b));
+fn mul_ds_0( a_3 : vec2<f32>,  b_3 : vec2<f32>) -> vec2<f32>
+{
+    return add_ds_0(mul_scalar_0(a_3, b_3.x), mul_scalar_0(a_3, b_3.y));
 }
 
-fn mul_ds(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    return add_ds(mul_scalar(a, b.x), mul_scalar(a, b.y));
+fn scaled_zeff_derivative_0( atom_1 : u32) -> f32
+{
+    var _S8 : vec4<f32> = charge_parameters_0[atom_1];
+    return _S8.x * (- _S8.y + 2.0f * _S8.z * atom_state_0[atom_1].charge_magnet_0.x);
 }
 
-@compute @workgroup_size(256, 1, 1)
-fn gxtb_resident_repulsion_main(@builtin(local_invocation_id) local: vec3<u32>) {
-    let lane = local.x;
-    for (var atom = lane; atom < params.atom_count; atom += 256u) {
-        effective_charge[atom] = scaled_zeff(atom);
-    }
-    workgroupBarrier();
-    var lane_energy = vec2<f32>(0.0);
-    for (var atom = lane; atom < params.atom_count; atom += 256u) {
-        var matvec = vec2<f32>(0.0);
-        for (var source = 0u; source < params.atom_count; source = source + 1u) {
-            matvec = add_ds(matvec, mul_scalar(effective_charge[source],
-                kernel_matrix[atom * params.atom_count + source]));
+var<workgroup> partial_hi_0 : array<f32, i32(256)>;
+
+var<workgroup> partial_lo_0 : array<f32, i32(256)>;
+
+@compute
+@workgroup_size(256, 1, 1)
+fn gxtb_resident_repulsion_main(@builtin(local_invocation_id) local_0 : vec3<u32>)
+{
+    var source_0 : u32;
+    var _S9 : u32 = local_0.x;
+    var atom_2 : u32 = _S9;
+    for(;;)
+    {
+        if(atom_2 < (params_0.atom_count_0))
+        {
         }
-        let energy = 0.5 * mul_ds(effective_charge[atom], matvec);
-        let potential = mul_scalar(matvec, scaled_zeff_derivative(atom));
-        atom_output[atom] = vec2<f32>(energy.x + energy.y, potential.x + potential.y);
-        lane_energy = add_ds(lane_energy, energy);
-    }
-
-    partial_hi[lane] = lane_energy.x;
-    partial_lo[lane] = lane_energy.y;
-    workgroupBarrier();
-
-    var stride = 128u;
-    loop {
-        if stride == 0u {
+        else
+        {
             break;
         }
-        if lane < stride {
-            let pair = add_ds(vec2<f32>(partial_hi[lane], partial_lo[lane]),
-                vec2<f32>(partial_hi[lane + stride], partial_lo[lane + stride]));
-            partial_hi[lane] = pair.x;
-            partial_lo[lane] = pair.y;
+        effective_charge_0[atom_2] = scaled_zeff_0(atom_2);
+        atom_2 = atom_2 + u32(256);
+    }
+    workgroupBarrier();
+    var _S10 : vec2<f32> = vec2<f32>(0.0f);
+    var lane_energy_0 : vec2<f32> = _S10;
+    atom_2 = _S9;
+    for(;;)
+    {
+        if(atom_2 < (params_0.atom_count_0))
+        {
+        }
+        else
+        {
+            break;
+        }
+        source_0 = u32(0);
+        var matvec_0 : vec2<f32> = _S10;
+        for(;;)
+        {
+            if(source_0 < (params_0.atom_count_0))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S11 : vec2<f32> = add_ds_0(matvec_0, mul_scalar_0(effective_charge_0[source_0], kernel_matrix_0[atom_2 * params_0.atom_count_0 + source_0]));
+            source_0 = source_0 + u32(1);
+            matvec_0 = _S11;
+        }
+        var _S12 : vec2<f32> = vec2<f32>(0.5f) * mul_ds_0(effective_charge_0[atom_2], matvec_0);
+        var _S13 : vec2<f32> = mul_scalar_0(matvec_0, scaled_zeff_derivative_0(atom_2));
+        atom_output_0[atom_2] = vec2<f32>(_S12.x + _S12.y, _S13.x + _S13.y);
+        var _S14 : vec2<f32> = add_ds_0(lane_energy_0, _S12);
+        var atom_3 : u32 = atom_2 + u32(256);
+        lane_energy_0 = _S14;
+        atom_2 = atom_3;
+    }
+    partial_hi_0[_S9] = lane_energy_0.x;
+    partial_lo_0[_S9] = lane_energy_0.y;
+    workgroupBarrier();
+    source_0 = u32(128);
+    for(;;)
+    {
+        if(source_0 == u32(0))
+        {
+            break;
+        }
+        if(_S9 < source_0)
+        {
+            var _S15 : u32 = _S9 + source_0;
+            var _S16 : vec2<f32> = add_ds_0(vec2<f32>(partial_hi_0[_S9], partial_lo_0[_S9]), vec2<f32>(partial_hi_0[_S15], partial_lo_0[_S15]));
+            partial_hi_0[_S9] = _S16.x;
+            partial_lo_0[_S9] = _S16.y;
         }
         workgroupBarrier();
-        stride = stride / 2u;
+        source_0 = source_0 / u32(2);
     }
-
-    if lane == 0u {
-        extra_energy[params.energy_slot] = vec2<f32>(partial_hi[0], partial_lo[0]);
+    if(_S9 == u32(0))
+    {
+        extra_energy_0[params_0.energy_slot_0] = vec2<f32>(partial_hi_0[i32(0)], partial_lo_0[i32(0)]);
     }
+    return;
 }

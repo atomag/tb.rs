@@ -183,7 +183,7 @@ pub(crate) trait PreparedXtbSystem: Deref<Target = XtbCommon> + Sized {
             }
             PropertyRequest::MolecularPolarizability => Err(Error::UnsupportedProperty("this method has no molecular polarizability operator".into())),
             PropertyRequest::DipoleDerivatives => Err(Error::UnsupportedProperty(
-                "analytical dipole derivatives are only supported for molecular g-xTB and wgxtb"
+                "analytical dipole derivatives are only supported for molecular g-xTB"
                     .into(),
             )),
             PropertyRequest::Excitations(request) => Err(Error::UnsupportedProperty(format!(

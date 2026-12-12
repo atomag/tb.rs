@@ -1,3 +1,6 @@
+// Generated from Slang source `d4/shaders/eeq_bulk.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
+
 struct BulkParams_std140_0
 {
     @align(16) counts_0 : vec4<u32>,
@@ -1782,4 +1785,3 @@ fn bulk_response(@builtin(workgroup_id) gid_6 : vec3<u32>, @builtin(local_invoca
     }
     return;
 }
-

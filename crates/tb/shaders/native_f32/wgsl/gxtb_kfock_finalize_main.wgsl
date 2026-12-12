@@ -1,23 +1,63 @@
-// Canonical direct WGSL source: gxtb_kfock_finalize_main.wgsl
-struct KfockParams { n: u32, shell_count: u32, atom_count: u32, nspin: u32, spin_scale: f32, r0: f32, r1: f32, r2: f32 };
-@group(0) @binding(0) var<uniform> params: KfockParams;
-@group(0) @binding(1) var<storage, read> sandwiched_density_terms: array<f32>;
-@group(0) @binding(2) var<storage, read> source_overlap: array<f32>;
-@group(0) @binding(3) var<storage, read> overlap: array<f32>;
-@group(0) @binding(4) var<storage, read> onsite_vectors: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read_write> kfock: array<f32>;
-fn raw_value(row:u32,col:u32)->f32 {
- let i=row*params.n+col; var v=sandwiched_density_terms[i]+source_overlap[i]+0.5*onsite_vectors[row].y*overlap[i];
- if row==col { v=v+0.25*onsite_vectors[row].z; }
- return v;
+// Generated from Slang source `gxtb_kfock_finalize_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
+
+struct KfockParams_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) shell_count_0 : u32,
+    @align(8) atom_count_0 : u32,
+    @align(4) nspin_0 : u32,
+    @align(16) spin_scale_0 : f32,
+    @align(4) r0_0 : f32,
+    @align(8) r1_0 : f32,
+    @align(4) r2_0 : f32,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : KfockParams_std140_0;
+@binding(5) @group(0) var<storage, read_write> kfock_0 : array<f32>;
+
+@binding(1) @group(0) var<storage, read> sandwiched_density_terms_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read> source_overlap_0 : array<f32>;
+
+@binding(4) @group(0) var<storage, read> onsite_vectors_0 : array<vec4<f32>>;
+
+@binding(3) @group(0) var<storage, read> overlap_0 : array<f32>;
+
+fn raw_value_0( row_0 : u32,  col_0 : u32) -> f32
+{
+    var _S1 : u32 = row_0 * params_0.n_0 + col_0;
+    var v_0 : f32 = sandwiched_density_terms_0[_S1] + source_overlap_0[_S1] + 0.5f * onsite_vectors_0[row_0].y * overlap_0[_S1];
+    var v_1 : f32;
+    if(row_0 == col_0)
+    {
+        v_1 = v_0 + 0.25f * onsite_vectors_0[row_0].z;
+    }
+    else
+    {
+        v_1 = v_0;
+    }
+    return v_1;
 }
-@compute @workgroup_size(64,1,1)
-fn gxtb_kfock_finalize_main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
- let index=(group.x+group.y*65535u)*64u+lane; let square=params.n*params.n; if index>=square{return;}
- let row=index/params.n; let col=index-row*params.n;
- if row==col { kfock[index]=-0.5*params.spin_scale*raw_value(row,col); }
- else { kfock[index]=-0.25*params.spin_scale*(raw_value(row,col)+raw_value(col,row)); }
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_kfock_finalize_main(@builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+{
+    var _S2 : u32 = (group_0.x + group_0.y * u32(65535)) * u32(64) + lane_0;
+    if(_S2 >= (params_0.n_0 * params_0.n_0))
+    {
+        return;
+    }
+    var _S3 : u32 = _S2 / params_0.n_0;
+    var _S4 : u32 = _S2 - _S3 * params_0.n_0;
+    if(_S3 == _S4)
+    {
+        kfock_0[_S2] = -0.5f * params_0.spin_scale_0 * raw_value_0(_S3, _S4);
+    }
+    else
+    {
+        kfock_0[_S2] = -0.25f * params_0.spin_scale_0 * (raw_value_0(_S3, _S4) + raw_value_0(_S4, _S3));
+    }
+    return;
 }

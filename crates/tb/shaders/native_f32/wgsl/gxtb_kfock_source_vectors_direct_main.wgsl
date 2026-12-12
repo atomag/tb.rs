@@ -1,35 +1,52 @@
-// Per-AO source vectors from P, S, and P*S for finite g-xTB KFOCK.
-struct KfockParams {
-    n: u32,
-    shell_count: u32,
-    atom_count: u32,
-    nspin: u32,
-    spin_scale: f32,
-    r0: f32,
-    r1: f32,
-    r2: f32,
-};
-@group(0) @binding(0) var<uniform> params: KfockParams;
-@group(0) @binding(1) var<storage, read> density: array<f32>;
-@group(0) @binding(2) var<storage, read> overlap: array<f32>;
-@group(0) @binding(3) var<storage, read> density_overlap: array<f32>;
-@group(0) @binding(4) var<storage, read_write> source_vectors: array<vec4<f32>>;
+// Generated from Slang source `gxtb_kfock_source_vectors_direct_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_kfock_source_vectors_direct_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let col = gid.x;
-    if (col >= params.n) {
+struct KfockParams_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) shell_count_0 : u32,
+    @align(8) atom_count_0 : u32,
+    @align(4) nspin_0 : u32,
+    @align(16) spin_scale_0 : f32,
+    @align(4) r0_0 : f32,
+    @align(8) r1_0 : f32,
+    @align(4) r2_0 : f32,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : KfockParams_std140_0;
+@binding(3) @group(0) var<storage, read> density_overlap_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read> overlap_0 : array<f32>;
+
+@binding(4) @group(0) var<storage, read_write> source_vectors_0 : array<vec4<f32>>;
+
+@binding(1) @group(0) var<storage, read> density_0 : array<f32>;
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_kfock_source_vectors_direct_main(@builtin(global_invocation_id) gid_0 : vec3<u32>)
+{
+    var _S1 : u32 = gid_0.x;
+    if(_S1 >= (params_0.n_0))
+    {
         return;
     }
-    var product_row_sum = 0.0;
-    for (var row = 0u; row < params.n; row = row + 1u) {
-        let index = row * params.n + col;
-        product_row_sum = fma(density_overlap[index], overlap[index], product_row_sum);
+    var row_0 : u32 = u32(0);
+    var product_row_sum_0 : f32 = 0.0f;
+    for(;;)
+    {
+        if(row_0 < (params_0.n_0))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S2 : u32 = row_0 * params_0.n_0 + _S1;
+        var _S3 : f32 = fma(density_overlap_0[_S2], overlap_0[_S2], product_row_sum_0);
+        row_0 = row_0 + u32(1);
+        product_row_sum_0 = _S3;
     }
-    source_vectors[col] = vec4<f32>(
-        density[col * params.n + col],
-        density_overlap[col * params.n + col],
-        product_row_sum,
-        0.0,
-    );
+    source_vectors_0[_S1] = vec4<f32>(density_0[_S1 * params_0.n_0 + _S1], density_overlap_0[_S1 * params_0.n_0 + _S1], product_row_sum_0, 0.0f);
+    return;
 }

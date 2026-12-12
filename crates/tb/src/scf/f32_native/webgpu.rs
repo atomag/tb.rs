@@ -94,11 +94,6 @@ impl<'a> ResidentDispatchCursor<'a> {
 
 mod telemetry;
 mod completion;
-#[cfg(feature = "wgxtb")]
-mod wgxtb;
-#[cfg(feature = "wgxtb")]
-pub(crate) use wgxtb::{WgxtbGpu, ResidentPhysicalInput, CcFragment, ResidentCcInput, ResidentCcOutput,
-    ResidentMatched, ResidentMatchedInput, ResidentMatchedResult};
 use telemetry::WebGpuTelemetry;
 pub(crate) use telemetry::WebGpuTelemetrySnapshot;
 
@@ -1016,7 +1011,7 @@ impl WebGpuContext {
 
     /// Request a native calculation context backed by the process-shared device.
     #[cfg(not(target_arch = "wasm32"))]
-    #[cfg(any(test, feature = "wgxtb"))]
+    #[cfg(test)]
     pub(crate) fn request_blocking() -> Result<Self> {
         Self::request_blocking_with_selector(&gxtb::scf::AdapterSelector::Default)
     }
@@ -1051,14 +1046,9 @@ impl WebGpuContext {
         Self::from_shared(Arc::clone(&self.shared), 0)
     }
 
-    #[cfg(any(test, feature = "wgxtb"))]
+    #[cfg(test)]
     pub(crate) fn adapter_info(&self) -> &wgpu::AdapterInfo {
         &self.adapter_info
-    }
-
-    #[cfg(feature = "wgxtb")]
-    pub(crate) fn limits(&self) -> wgpu::Limits {
-        self.adapter.limits()
     }
 
     /// Compile every registered WGSL entry through the selected WebGPU backend.

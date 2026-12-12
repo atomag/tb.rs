@@ -1,7 +1,7 @@
 //! Independently compiled shader catalog, with no device or theory dependencies.
 //!
-//! Canonical source files keep their established paths under `tb/shaders` and
-//! `dftd4/src/shaders`. This crate exclusively owns their validation and registry.
+//! This catalog validates and registers the shaders from `tb/shaders` and
+//! the D4 modules from `dispersion/src/d4/shaders`.
 
 /// One compute entry and its canonical source identity.
 #[derive(Debug, Clone, Copy)]
@@ -123,3 +123,27 @@ pub fn wgsl_kernels() -> impl Iterator<Item = WgslKernelSource> {
     KERNELS.iter().copied()
 }
 
+#[test]
+fn gxtb_slang_manifest_matches_runtime_catalog() {
+    // A Slang module can provide several pipelines with different workgroup sizes.
+    let manifest = include_str!("../../tb/shaders/native_f32/gxtb.txt");
+    for line in manifest
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+    {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [source, entry, output, x, y, z] = fields[..] else {
+            panic!("invalid g-xTB manifest row: {line}");
+        };
+        let kernel = wgsl_kernels()
+            .find(|kernel| kernel.entry_point == entry)
+            .unwrap_or_else(|| panic!("missing g-xTB entry: {entry}"));
+        assert_eq!(kernel.canonical_source_name, source, "{entry}");
+        assert_eq!(kernel.source_name, output, "{entry}");
+        assert_eq!(
+            kernel.workgroup_size,
+            [x, y, z].map(|n| n.parse::<u32>().unwrap()),
+            "{entry}"
+        );
+    }
+}

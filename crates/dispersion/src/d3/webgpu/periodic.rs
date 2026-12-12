@@ -2,7 +2,7 @@
 //! Periodic image sums with explicit image virials and GPU neighbor construction.
 use super::*;
 
-/// Directly authored periodic shader extension, appended to [`WGSL`].
+/// Slang generates the complete periodic shader from `periodic.slang`.
 pub const PERIODIC_WGSL: &str = include_str!("periodic.wgsl");
 const PERIODIC_ENTRIES: [&str; 9] = [
     "periodic_cell",
@@ -70,12 +70,10 @@ impl PeriodicPipelines {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        #[cfg(not(feature = "precompiled-shaders"))]
-        let source = format!("{WGSL}\n{PERIODIC_WGSL}");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("periodic D3 f32 WGSL"),
             #[cfg(not(feature = "precompiled-shaders"))]
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: wgpu::ShaderSource::Wgsl(PERIODIC_WGSL.into()),
             #[cfg(feature = "precompiled-shaders")]
             source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(
                 crate::webgpu::precompiled_spv("d3_periodic"),

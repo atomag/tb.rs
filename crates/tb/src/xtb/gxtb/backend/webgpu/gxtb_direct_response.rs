@@ -1,4 +1,4 @@
-//! Production composition of direct WGSL response owners.
+//! WebGPU response kernels for g-xTB energies and derivatives.
 //! Host work is limited to immutable tables, image membership and integer routing.
 #[path = "gxtb_direct_anisotropy_response.rs"]
 mod anisotropy_response;

@@ -26,57 +26,27 @@ fn main() {
             packed.push((name.to_owned(), bytes));
         };
 
-        // D3 shaders
-        println!("cargo:rerun-if-changed=src/d3/webgpu/d3.wgsl");
-        println!("cargo:rerun-if-changed=src/d3/webgpu/periodic.wgsl");
-        let molecular = fs::read_to_string("src/d3/webgpu/d3.wgsl").expect("read D3 shader");
-        let extension =
-            fs::read_to_string("src/d3/webgpu/periodic.wgsl").expect("read periodic D3 shader");
-        let periodic = format!("{molecular}\n{extension}");
-        compile("d3_molecular", &molecular);
-        compile("d3_periodic", &periodic);
-
-        // D4 + EEQ shaders
-        for path in [
-            "src/d4/shaders/precision.wgsl",
-            "src/d4/shaders/standalone.wgsl",
-            "src/d4/shaders/gxtb_response_d4_factors.wgsl",
-            "src/d4/shaders/gxtb_response_d4_geometry.wgsl",
-            "src/d4/shaders/d4_periodic_fast.wgsl",
-            "src/d4/shaders/eeq2019.wgsl",
-            "src/d4/shaders/eeq_bulk.wgsl",
+        // Slang resolves shared declarations before it emits each WGSL module.
+        for (name, path) in [
+            ("d3_molecular", "src/d3/webgpu/d3.wgsl"),
+            ("d3_periodic", "src/d3/webgpu/periodic.wgsl"),
+            ("d4_standalone", "src/d4/shaders/standalone.wgsl"),
+            (
+                "d4_reference",
+                "src/d4/shaders/gxtb_response_d4_factors.wgsl",
+            ),
+            (
+                "d4_geometry",
+                "src/d4/shaders/gxtb_response_d4_geometry.wgsl",
+            ),
+            ("d4_periodic_fast", "src/d4/shaders/d4_periodic_fast.wgsl"),
+            ("d4_eeq2019", "src/d4/shaders/eeq2019.wgsl"),
+            ("d4_eeq_bulk", "src/d4/shaders/eeq_bulk.wgsl"),
         ] {
             println!("cargo:rerun-if-changed={path}");
+            let source = fs::read_to_string(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+            compile(name, &source);
         }
-        let prec =
-            fs::read_to_string("src/d4/shaders/precision.wgsl").expect("read D4 precision.wgsl");
-        let d4_standalone = format!(
-            "{prec}\n{}",
-            fs::read_to_string("src/d4/shaders/standalone.wgsl").expect("read D4 standalone.wgsl")
-        );
-        let d4_reference = format!(
-            "{prec}\n{}",
-            fs::read_to_string("src/d4/shaders/gxtb_response_d4_factors.wgsl")
-                .expect("read D4 factors.wgsl")
-        );
-        let d4_geometry = format!(
-            "{prec}\n{}",
-            fs::read_to_string("src/d4/shaders/gxtb_response_d4_geometry.wgsl")
-                .expect("read D4 geometry.wgsl")
-        );
-        let d4_periodic_fast = fs::read_to_string("src/d4/shaders/d4_periodic_fast.wgsl")
-            .expect("read d4_periodic_fast.wgsl");
-        let d4_eeq2019 =
-            fs::read_to_string("src/d4/shaders/eeq2019.wgsl").expect("read eeq2019.wgsl");
-        let d4_eeq_bulk =
-            fs::read_to_string("src/d4/shaders/eeq_bulk.wgsl").expect("read eeq_bulk.wgsl");
-
-        compile("d4_standalone", &d4_standalone);
-        compile("d4_reference", &d4_reference);
-        compile("d4_geometry", &d4_geometry);
-        compile("d4_periodic_fast", &d4_periodic_fast);
-        compile("d4_eeq2019", &d4_eeq2019);
-        compile("d4_eeq_bulk", &d4_eeq_bulk);
 
         let mut header = format!("DSPVPK01\ncount={}\n", packed.len());
         let mut rel = 0usize;

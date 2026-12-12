@@ -1,70 +1,288 @@
-// Periodic AES: geometry-static Ewald SD/DD/SQ and real-space DQ/QQ matrices.
-// Mirrors electrostatics.rs::accumulate_periodic_ewald_potential_into.
-// Self, reciprocal and surface terms belong to the supplied operator.
-struct Params { atom_count:u32, r0:u32, r1:u32, r2:u32 };
-struct AtomState {
-    charge_magnet:vec4<f32>, dipole_charge:vec4<f32>, dipole_magnet:vec4<f32>,
-    quadrupole_charge0:vec4<f32>, quadrupole_charge1:vec4<f32>,
-    quadrupole_magnet0:vec4<f32>, quadrupole_magnet1:vec4<f32>,
-};
-struct AtomPotential {
-    dipole_charge:vec4<f32>, dipole_magnet:vec4<f32>,
-    quadrupole_charge0:vec4<f32>, quadrupole_charge1:vec4<f32>,
-    quadrupole_magnet0:vec4<f32>, quadrupole_magnet1:vec4<f32>,
-};
-const QMAP:array<u32,6> = array<u32,6>(0u,1u,3u,2u,4u,5u);
-@group(0) @binding(0) var<uniform> params:Params;
-@group(0) @binding(2) var<storage,read> atoms:array<AtomState>;
-@group(0) @binding(4) var<storage,read> kernel:array<f32>;
-@group(0) @binding(5) var<storage,read> cpu_atom:array<AtomPotential>;
-@group(0) @binding(6) var<storage,read_write> scalar:array<f32>;
-@group(0) @binding(7) var<storage,read_write> potential:array<AtomPotential>;
+// Generated from Slang source `gxtb_scf_periodic_atom_potential_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-@compute @workgroup_size(64)
-fn gxtb_scf_periodic_atom_potential_main(@builtin(global_invocation_id) gid:vec3<u32>) {
-    let target_atom = gid.x;
-    let n = params.atom_count;
-    if target_atom >= n { return; }
-    var sums:array<f32,10>;
-    var corrections:array<f32,10>;
-    for (var source=0u; source<n; source+=1u) {
-        let pair=(target_atom*n+source)*72u;
-        let transpose=(source*n+target_atom)*72u;
-        let state=atoms[source];
-        var terms:array<f32,10>;
-        for (var axis=0u; axis<3u; axis+=1u) {
-            terms[0]+=kernel[transpose+axis]*state.dipole_charge[axis];
-            terms[1u+axis]=kernel[pair+axis]*state.charge_magnet.x;
-            for (var b=0u; b<3u; b+=1u) {
-                terms[1u+axis]+=kernel[pair+3u+axis*3u+b]*state.dipole_charge[b];
-            }
-        }
-        for (var c=0u; c<6u; c+=1u) {
-            var q=0.0;
-            if c<4u { q=state.quadrupole_charge0[c]; }
-            else { q=state.quadrupole_charge1[c-4u]; }
-            terms[0]+=kernel[transpose+12u+c]*q;
-            terms[4u+QMAP[c]]=kernel[pair+12u+c]*state.charge_magnet.x;
-        }
-        for(var c=0u;c<6u;c+=1u){
-            var quad=0.0;if c<4u {quad=state.quadrupole_charge0[c];}else{quad=state.quadrupole_charge1[c-4u];}
-            for(var axis=0u;axis<3u;axis+=1u){
-                terms[1u+axis]+=kernel[pair+18u+axis*6u+c]*quad;
-                terms[4u+QMAP[c]]+=kernel[transpose+18u+axis*6u+c]*state.dipole_charge[axis];
-            }
-            for(var b=0u;b<6u;b+=1u){terms[4u+QMAP[b]]+=kernel[pair+36u+b*6u+c]*quad;}
-        }
-        for (var c=0u; c<10u; c+=1u) {
-            let adjusted=terms[c]-corrections[c];
-            let updated=sums[c]+adjusted;
-            corrections[c]=(updated-sums[c])-adjusted;
-            sums[c]=updated;
-        }
+struct Params_std140_0
+{
+    @align(16) atom_count_0 : u32,
+    @align(4) r0_0 : u32,
+    @align(8) r1_0 : u32,
+    @align(4) r2_0 : u32,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : Params_std140_0;
+struct AtomState_std430_0
+{
+    @align(16) charge_magnet_0 : vec4<f32>,
+    @align(16) dipole_charge_0 : vec4<f32>,
+    @align(16) dipole_magnet_0 : vec4<f32>,
+    @align(16) quadrupole_charge0_0 : vec4<f32>,
+    @align(16) quadrupole_charge1_0 : vec4<f32>,
+    @align(16) quadrupole_magnet0_0 : vec4<f32>,
+    @align(16) quadrupole_magnet1_0 : vec4<f32>,
+};
+
+@binding(2) @group(0) var<storage, read> atoms_0 : array<AtomState_std430_0>;
+
+@binding(4) @group(0) var<storage, read> kernel_0 : array<f32>;
+
+struct AtomPotential_std430_0
+{
+    @align(16) dipole_charge_1 : vec4<f32>,
+    @align(16) dipole_magnet_1 : vec4<f32>,
+    @align(16) quadrupole_charge0_1 : vec4<f32>,
+    @align(16) quadrupole_charge1_1 : vec4<f32>,
+    @align(16) quadrupole_magnet0_1 : vec4<f32>,
+    @align(16) quadrupole_magnet1_1 : vec4<f32>,
+};
+
+@binding(5) @group(0) var<storage, read> cpu_atom_0 : array<AtomPotential_std430_0>;
+
+@binding(6) @group(0) var<storage, read_write> scalar_0 : array<f32>;
+
+@binding(7) @group(0) var<storage, read_write> potential_0 : array<AtomPotential_std430_0>;
+
+var<private> QMAP_0 : array<u32, i32(6)> = array<u32, i32(6)>( u32(0), u32(1), u32(3), u32(2), u32(4), u32(5) );
+struct AtomPotential_0
+{
+     dipole_charge_1 : vec4<f32>,
+     dipole_magnet_1 : vec4<f32>,
+     quadrupole_charge0_1 : vec4<f32>,
+     quadrupole_charge1_1 : vec4<f32>,
+     quadrupole_magnet0_1 : vec4<f32>,
+     quadrupole_magnet1_1 : vec4<f32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_scf_periodic_atom_potential_main(@builtin(global_invocation_id) gid_0 : vec3<u32>)
+{
+    var axis_0 : u32;
+    var b_0 : u32;
+    var q_0 : f32;
+    var axis_1 : u32;
+    var _S1 : u32 = gid_0.x;
+    var _S2 : u32 = params_0.atom_count_0;
+    if(_S1 >= (params_0.atom_count_0))
+    {
+        return;
     }
-    var out=cpu_atom[target_atom];
-    for (var c=0u; c<3u; c+=1u) { out.dipole_charge[c]+=sums[1u+c]-corrections[1u+c]; }
-    for (var c=0u; c<4u; c+=1u) { out.quadrupole_charge0[c]+=sums[4u+c]-corrections[4u+c]; }
-    for (var c=0u; c<2u; c+=1u) { out.quadrupole_charge1[c]+=sums[8u+c]-corrections[8u+c]; }
-    scalar[target_atom]=sums[0]-corrections[0];
-    potential[target_atom]=out;
+    var sums_0 : array<f32, i32(10)>;
+    sums_0[i32(0)] = 0.0f;
+    sums_0[i32(1)] = 0.0f;
+    sums_0[i32(2)] = 0.0f;
+    sums_0[i32(3)] = 0.0f;
+    sums_0[i32(4)] = 0.0f;
+    sums_0[i32(5)] = 0.0f;
+    sums_0[i32(6)] = 0.0f;
+    sums_0[i32(7)] = 0.0f;
+    sums_0[i32(8)] = 0.0f;
+    sums_0[i32(9)] = 0.0f;
+    var corrections_0 : array<f32, i32(10)>;
+    corrections_0[i32(0)] = 0.0f;
+    corrections_0[i32(1)] = 0.0f;
+    corrections_0[i32(2)] = 0.0f;
+    corrections_0[i32(3)] = 0.0f;
+    corrections_0[i32(4)] = 0.0f;
+    corrections_0[i32(5)] = 0.0f;
+    corrections_0[i32(6)] = 0.0f;
+    corrections_0[i32(7)] = 0.0f;
+    corrections_0[i32(8)] = 0.0f;
+    corrections_0[i32(9)] = 0.0f;
+    var source_0 : u32 = u32(0);
+    for(;;)
+    {
+        if(source_0 < _S2)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S3 : u32 = (_S1 * _S2 + source_0) * u32(72);
+        var _S4 : u32 = (source_0 * _S2 + _S1) * u32(72);
+        var _S5 : AtomState_std430_0 = atoms_0[source_0];
+        var terms_0 : array<f32, i32(10)>;
+        terms_0[i32(0)] = 0.0f;
+        terms_0[i32(1)] = 0.0f;
+        terms_0[i32(2)] = 0.0f;
+        terms_0[i32(3)] = 0.0f;
+        terms_0[i32(4)] = 0.0f;
+        terms_0[i32(5)] = 0.0f;
+        terms_0[i32(6)] = 0.0f;
+        terms_0[i32(7)] = 0.0f;
+        terms_0[i32(8)] = 0.0f;
+        terms_0[i32(9)] = 0.0f;
+        axis_0 = u32(0);
+        for(;;)
+        {
+            if(axis_0 < u32(3))
+            {
+            }
+            else
+            {
+                break;
+            }
+            terms_0[i32(0)] = terms_0[i32(0)] + kernel_0[_S4 + axis_0] * _S5.dipole_charge_0[axis_0];
+            terms_0[u32(1) + axis_0] = kernel_0[_S3 + axis_0] * _S5.charge_magnet_0.x;
+            b_0 = u32(0);
+            for(;;)
+            {
+                if(b_0 < u32(3))
+                {
+                }
+                else
+                {
+                    break;
+                }
+                terms_0[u32(1) + axis_0] = terms_0[u32(1) + axis_0] + kernel_0[_S3 + u32(3) + axis_0 * u32(3) + b_0] * _S5.dipole_charge_0[b_0];
+                b_0 = b_0 + u32(1);
+            }
+            axis_0 = axis_0 + u32(1);
+        }
+        var c_0 : u32 = u32(0);
+        for(;;)
+        {
+            if(c_0 < u32(6))
+            {
+            }
+            else
+            {
+                break;
+            }
+            if(c_0 < u32(4))
+            {
+                q_0 = _S5.quadrupole_charge0_0[c_0];
+            }
+            else
+            {
+                q_0 = _S5.quadrupole_charge1_0[c_0 - u32(4)];
+            }
+            terms_0[i32(0)] = terms_0[i32(0)] + kernel_0[_S4 + u32(12) + c_0] * q_0;
+            terms_0[u32(4) + QMAP_0[c_0]] = kernel_0[_S3 + u32(12) + c_0] * _S5.charge_magnet_0.x;
+            c_0 = c_0 + u32(1);
+        }
+        var c_1 : u32 = u32(0);
+        for(;;)
+        {
+            if(c_1 < u32(6))
+            {
+            }
+            else
+            {
+                break;
+            }
+            if(c_1 < u32(4))
+            {
+                q_0 = _S5.quadrupole_charge0_0[c_1];
+            }
+            else
+            {
+                q_0 = _S5.quadrupole_charge1_0[c_1 - u32(4)];
+            }
+            axis_1 = u32(0);
+            for(;;)
+            {
+                if(axis_1 < u32(3))
+                {
+                }
+                else
+                {
+                    break;
+                }
+                var _S6 : u32 = axis_1 * u32(6);
+                terms_0[u32(1) + axis_1] = terms_0[u32(1) + axis_1] + kernel_0[_S3 + u32(18) + _S6 + c_1] * q_0;
+                terms_0[u32(4) + QMAP_0[c_1]] = terms_0[u32(4) + QMAP_0[c_1]] + kernel_0[_S4 + u32(18) + _S6 + c_1] * _S5.dipole_charge_0[axis_1];
+                axis_1 = axis_1 + u32(1);
+            }
+            b_0 = u32(0);
+            for(;;)
+            {
+                if(b_0 < u32(6))
+                {
+                }
+                else
+                {
+                    break;
+                }
+                terms_0[u32(4) + QMAP_0[b_0]] = terms_0[u32(4) + QMAP_0[b_0]] + kernel_0[_S3 + u32(36) + b_0 * u32(6) + c_1] * q_0;
+                b_0 = b_0 + u32(1);
+            }
+            c_1 = c_1 + u32(1);
+        }
+        axis_1 = u32(0);
+        for(;;)
+        {
+            if(axis_1 < u32(10))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S7 : f32 = terms_0[axis_1] - corrections_0[axis_1];
+            var _S8 : f32 = sums_0[axis_1] + _S7;
+            corrections_0[axis_1] = _S8 - sums_0[axis_1] - _S7;
+            sums_0[axis_1] = _S8;
+            axis_1 = axis_1 + u32(1);
+        }
+        source_0 = source_0 + u32(1);
+    }
+    var _S9 : AtomPotential_std430_0 = cpu_atom_0[_S1];
+    var out_value_0 : AtomPotential_0;
+    out_value_0.dipole_charge_1 = _S9.dipole_charge_1;
+    out_value_0.dipole_magnet_1 = _S9.dipole_magnet_1;
+    out_value_0.quadrupole_charge0_1 = _S9.quadrupole_charge0_1;
+    out_value_0.quadrupole_charge1_1 = _S9.quadrupole_charge1_1;
+    out_value_0.quadrupole_magnet0_1 = _S9.quadrupole_magnet0_1;
+    out_value_0.quadrupole_magnet1_1 = _S9.quadrupole_magnet1_1;
+    axis_0 = u32(0);
+    for(;;)
+    {
+        if(axis_0 < u32(3))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S10 : u32 = u32(1) + axis_0;
+        out_value_0.dipole_charge_1[axis_0] = out_value_0.dipole_charge_1[axis_0] + (sums_0[_S10] - corrections_0[_S10]);
+        axis_0 = axis_0 + u32(1);
+    }
+    axis_0 = u32(0);
+    for(;;)
+    {
+        if(axis_0 < u32(4))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S11 : u32 = u32(4) + axis_0;
+        out_value_0.quadrupole_charge0_1[axis_0] = out_value_0.quadrupole_charge0_1[axis_0] + (sums_0[_S11] - corrections_0[_S11]);
+        axis_0 = axis_0 + u32(1);
+    }
+    axis_0 = u32(0);
+    for(;;)
+    {
+        if(axis_0 < u32(2))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S12 : u32 = u32(8) + axis_0;
+        out_value_0.quadrupole_charge1_1[axis_0] = out_value_0.quadrupole_charge1_1[axis_0] + (sums_0[_S12] - corrections_0[_S12]);
+        axis_0 = axis_0 + u32(1);
+    }
+    scalar_0[_S1] = sums_0[i32(0)] - corrections_0[i32(0)];
+    potential_0[_S1].dipole_charge_1 = out_value_0.dipole_charge_1;
+    potential_0[_S1].dipole_magnet_1 = out_value_0.dipole_magnet_1;
+    potential_0[_S1].quadrupole_charge0_1 = out_value_0.quadrupole_charge0_1;
+    potential_0[_S1].quadrupole_charge1_1 = out_value_0.quadrupole_charge1_1;
+    potential_0[_S1].quadrupole_magnet0_1 = out_value_0.quadrupole_magnet0_1;
+    potential_0[_S1].quadrupole_magnet1_1 = out_value_0.quadrupole_magnet1_1;
+    return;
 }

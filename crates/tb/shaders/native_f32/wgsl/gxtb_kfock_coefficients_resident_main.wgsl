@@ -1,51 +1,58 @@
-// Regenerate the charge-dependent released get_gons/KFOCK coefficient fields
-// directly from the resident Mulliken shell charges.
+// Generated from Slang source `gxtb_kfock_coefficients_resident_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-struct Params {
-    n: u32,
-    shell_count: u32,
-    reserved0: u32,
-    reserved1: u32,
+struct Params_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) shell_count_0 : u32,
+    @align(8) reserved0_0 : u32,
+    @align(4) reserved1_0 : u32,
 };
 
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> shell_state: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> pair_base_sp: array<vec2<f32>>;
-@group(0) @binding(3) var<storage, read> pair_prefactor: array<f32>;
-@group(0) @binding(4) var<storage, read> coefficients: array<vec2<f32>>;
-@group(0) @binding(5) var<storage, read_write> invariant_scale: array<f32>;
-@group(0) @binding(6) var<storage, read_write> shell_scales: array<vec2<f32>>;
+@binding(0) @group(0) var<uniform> params_0 : Params_std140_0;
+@binding(4) @group(0) var<storage, read> coefficients_0 : array<vec2<f32>>;
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_kfock_coefficients_resident_main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
-    let index = (group.x + group.y * 65535u) * 64u + lane;
-    let square = params.shell_count * params.shell_count;
-    if index >= square {
+@binding(1) @group(0) var<storage, read> shell_state_0 : array<vec4<f32>>;
+
+@binding(2) @group(0) var<storage, read> pair_base_sp_0 : array<vec2<f32>>;
+
+@binding(3) @group(0) var<storage, read> pair_prefactor_0 : array<f32>;
+
+@binding(5) @group(0) var<storage, read_write> invariant_scale_0 : array<f32>;
+
+@binding(6) @group(0) var<storage, read_write> shell_scales_0 : array<vec2<f32>>;
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_kfock_coefficients_resident_main(@builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+{
+    var _S1 : u32 = (group_0.x + group_0.y * u32(65535)) * u32(64) + lane_0;
+    if(_S1 >= (params_0.shell_count_0 * params_0.shell_count_0))
+    {
         return;
     }
-    let row_shell = index / params.shell_count;
-    let col_shell = index % params.shell_count;
-    let row = coefficients[row_shell];
-    let col = coefficients[col_shell];
-    let row_charge = shell_state[row_shell].x;
-    let col_charge = shell_state[col_shell].x;
-    let fixed = pair_base_sp[index];
-    let lambda = pair_prefactor[index] * (
-        1.0 - 0.5 * (
-            row.x * row_charge
-            + col.x * col_charge
-        )
-    );
-    var invariant = fixed.x + 0.5 * lambda;
-    var sp_scale = fixed.y;
-    if row_shell == col_shell {
-        let rotational = lambda * row.y;
-        invariant = invariant - 2.0 * rotational;
-        sp_scale = sp_scale - 2.0 * rotational;
+    var _S2 : u32 = _S1 / params_0.shell_count_0;
+    var _S3 : u32 = _S1 % params_0.shell_count_0;
+    var _S4 : vec2<f32> = coefficients_0[_S2];
+    var _S5 : vec2<f32> = pair_base_sp_0[_S1];
+    var _S6 : f32 = pair_prefactor_0[_S1] * (1.0f - 0.5f * (_S4.x * shell_state_0[_S2].x + coefficients_0[_S3].x * shell_state_0[_S3].x));
+    var invariant_0 : f32 = _S5.x + 0.5f * _S6;
+    var sp_scale_0 : f32 = _S5.y;
+    var invariant_1 : f32;
+    var sp_scale_1 : f32;
+    if(_S2 == _S3)
+    {
+        var _S7 : f32 = 2.0f * (_S6 * _S4.y);
+        var _S8 : f32 = sp_scale_0 - _S7;
+        invariant_1 = invariant_0 - _S7;
+        sp_scale_1 = _S8;
     }
-    invariant_scale[index] = invariant;
-    shell_scales[index] = vec2<f32>(sp_scale, lambda);
+    else
+    {
+        invariant_1 = invariant_0;
+        sp_scale_1 = sp_scale_0;
+    }
+    invariant_scale_0[_S1] = invariant_1;
+    shell_scales_0[_S1] = vec2<f32>(sp_scale_1, _S6);
+    return;
 }

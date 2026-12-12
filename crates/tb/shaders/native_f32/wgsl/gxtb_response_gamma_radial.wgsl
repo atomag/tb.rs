@@ -2,7 +2,7 @@
 // Canonical direct WGSL source: gxtb_response_gamma_radial.wgsl
 // Formula owners: exchange/periodic/truncated.rs::Radial and ::mfx.
 // SI149 kernel and fixed-radius C2 Hermite continuation; all derivatives on GPU.
-// @include ../wgxtb/precision.wgslinc
+// @include ../../../../algebra/shaders/float_float_rounded.wgslinc
 struct Law { poly0:vec2<f32>,poly1:vec2<f32>,poly2:vec2<f32>,beta:vec2<f32>,hardness:vec2<f32>, }
 @group(0) @binding(0) var<uniform> p:vec4<u32>;
 @group(0) @binding(1) var<storage,read> geometry:array<vec2<f32>>;

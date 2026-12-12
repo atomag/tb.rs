@@ -1837,7 +1837,6 @@ dependencies = [
  "tb-gxtb-scalar",
  "tb-scf",
  "tb-shaders",
- "tb-wgxtb",
  "toml",
  "wgpu",
 ]
@@ -1909,17 +1908,6 @@ name = "tb-shaders"
 version = "0.1.0"
 dependencies = [
  "naga",
-]
-
-[[package]]
-name = "tb-wgxtb"
-version = "0.1.0"
-dependencies = [
- "algebra",
- "libm",
- "nalgebra",
- "ndarray",
- "tb-core",
 ]
 
 [[package]]

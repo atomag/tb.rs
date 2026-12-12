@@ -13,7 +13,6 @@ OWNERS = {
     "tb-scf": {"tb-core"},
     "tb-gfn2": {"tb-core"},
     "tb-gxtb": set(),
-    "tb-wgxtb": {"tb-core"},
     "tb-shaders": set(),
 }
 

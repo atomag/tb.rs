@@ -12,7 +12,6 @@ members = [
     "crates/tb-gfn2",
     "crates/tb-gxtb",
     "crates/tb-gxtb-scalar",
-    "crates/tb-wgxtb",
     "crates/stda",
     "app",
 ]
@@ -88,7 +87,6 @@ tb-scf = { path = "crates/tb-scf", default-features = false }
 tb-shaders = { path = "crates/tb-shaders", default-features = false }
 tb-gfn2 = { path = "crates/tb-gfn2", default-features = false }
 tb-gxtb = { path = "crates/tb-gxtb", default-features = false }
-tb-wgxtb = { path = "crates/tb-wgxtb", default-features = false }
 mctc = { version = "0.1.0", path = "crates/mctc", default-features = false }
 dispersion = { version = "0.1.0", path = "crates/dispersion", default-features = false }
 dftd3 = { version = "0.1.0", path = "crates/dftd3", default-features = false }

@@ -2,9 +2,8 @@ use super::*;
 
 #[test]
 fn periodic_wgsl_validates() {
-    let src = format!("{WGSL}\n{PERIODIC_WGSL}");
-    let module =
-        naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+    let module = naga::front::wgsl::parse_str(PERIODIC_WGSL)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(PERIODIC_WGSL)));
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),

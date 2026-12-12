@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Resident molecular and periodic D3 in directly authored f32 WGSL.
+//! Resident molecular and periodic D3 in Slang with generated f32 WGSL.
 //!
 //! [`GpuD3::encode`] records five device stages into the caller's encoder. All
 //! geometry-dependent CN, interpolation, C6, pair damping, ATM and analytical derivatives
@@ -40,7 +40,7 @@ use mctc::io::{PeriodicBoundary, Structure};
 use std::{fmt, sync::Arc};
 use wgpu::util::DeviceExt;
 
-/// The directly authored shader, also available for offline Naga validation.
+/// Slang generates the complete molecular shader from `d3.slang`.
 pub const WGSL: &str = include_str!("d3.wgsl");
 mod periodic;
 pub use periodic::{GpuPeriodicD3, PeriodicGradientConvention, PERIODIC_WGSL};

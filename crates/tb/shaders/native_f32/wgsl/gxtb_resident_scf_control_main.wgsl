@@ -1,173 +1,366 @@
-// Released-schedule g-xTB convergence controller.  Energy and full-Fock
-// criteria are latched independently across macrocycles, matching the recovered
-// executable behavior and the CPU SCF (with or without forces).  A cycle whose
-// adaptive eigensolve ended unconverged is never accepted.  The active flag is
-// cleared on convergence, max cycles, or a propagated device error.
+// Generated from Slang source `gxtb_resident_scf_control_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-struct ControlParams {
-    limits: vec4<u32>,
-    thresholds: vec4<f32>,
+struct ControlParams_std140_0
+{
+    @align(16) limits_0 : vec4<u32>,
+    @align(16) thresholds_0 : vec4<f32>,
 };
 
-struct ScfControl {
-    flags: vec4<u32>,
-    latch: vec4<u32>,
-    energy: vec4<f32>,
-    diagnostics: vec4<f32>,
+@binding(0) @group(0) var<uniform> params_0 : ControlParams_std140_0;
+struct ScfControl_std430_0
+{
+    @align(16) flags_0 : vec4<u32>,
+    @align(16) latch_0 : vec4<u32>,
+    @align(16) energy_0 : vec4<f32>,
+    @align(16) diagnostics_0 : vec4<f32>,
 };
 
-struct DiisState {
-    cycle: u32,
-    history_len: u32,
-    head: u32,
-    flags: u32,
-    error_rmsd: f32,
-    reserved0: f32,
-    reserved1: f32,
-    reserved2: f32,
+@binding(1) @group(0) var<storage, read_write> control_0 : array<ScfControl_std430_0>;
+
+@binding(2) @group(0) var<storage, read> total_energy_0 : array<vec2<f32>>;
+
+struct DiisState_std430_0
+{
+    @align(4) cycle_0 : u32,
+    @align(4) history_len_0 : u32,
+    @align(4) head_0 : u32,
+    @align(4) flags_1 : u32,
+    @align(4) error_rmsd_0 : f32,
+    @align(4) reserved0_0 : f32,
+    @align(4) reserved1_0 : f32,
+    @align(4) reserved2_0 : f32,
 };
 
-struct CompensatedF32 {
-    hi: f32,
-    lo: f32,
+@binding(3) @group(0) var<storage, read> diis_state_0 : array<DiisState_std430_0>;
+
+@binding(4) @group(0) var<storage, read> external_status_0 : array<u32>;
+
+@binding(6) @group(0) var<storage, read> eigensolve_alpha_0 : array<u32>;
+
+@binding(7) @group(0) var<storage, read> eigensolve_beta_0 : array<u32>;
+
+struct DispatchIndirectArgs_std430_0
+{
+    @align(4) x_0 : u32,
+    @align(4) y_0 : u32,
+    @align(4) z_0 : u32,
 };
 
-struct DispatchIndirectArgs {
-    x: u32,
-    y: u32,
-    z: u32,
+@binding(5) @group(0) var<storage, read_write> dispatch_args_0 : array<DispatchIndirectArgs_std430_0>;
+
+var<workgroup> cycle_active_0 : u32;
+
+var<workgroup> clear_from_0 : u32;
+
+fn finite_value_0( value_0 : f32) -> bool
+{
+    var _S1 : bool;
+    if(value_0 == value_0)
+    {
+        _S1 = (abs(value_0)) <= 3.4028234663852886e+38f;
+    }
+    else
+    {
+        _S1 = false;
+    }
+    return _S1;
+}
+
+struct CompensatedF32_0
+{
+     hi_0 : f32,
+     lo_0 : f32,
 };
 
-@group(0) @binding(0) var<uniform> params: ControlParams;
-@group(0) @binding(1) var<storage, read_write> control: ScfControl;
-@group(0) @binding(2) var<storage, read> total_energy: array<vec2<f32>>;
-@group(0) @binding(3) var<storage, read> diis_state: DiisState;
-@group(0) @binding(4) var<storage, read> external_status: array<u32>;
-@group(0) @binding(5) var<storage, read_write> dispatch_args: array<DispatchIndirectArgs>;
-// Block-Jacobi states: [error, active, sweeps, converged, ...].
-@group(0) @binding(6) var<storage, read> eigensolve_alpha: array<u32>;
-@group(0) @binding(7) var<storage, read> eigensolve_beta: array<u32>;
-
-fn make_ds(hi: f32, lo: f32) -> CompensatedF32 {
-    var result: CompensatedF32;
-    result.hi = hi;
-    result.lo = lo;
-    return result;
+fn make_ds_0( hi_1 : f32,  lo_1 : f32) -> CompensatedF32_0
+{
+    var result_0 : CompensatedF32_0;
+    result_0.hi_0 = 0.0f;
+    result_0.lo_0 = 0.0f;
+    result_0.hi_0 = hi_1;
+    result_0.lo_0 = lo_1;
+    return result_0;
 }
 
-// limits.w is initialized to zero. The data-dependent bit operation preserves
-// each TwoSum rounding boundary under Metal fast-math.
-fn rounded(value: f32) -> f32 {
-    return bitcast<f32>(bitcast<u32>(value) ^ params.limits.w);
+fn rounded_0( value_1 : f32) -> f32
+{
+    return (bitcast<f32>((((bitcast<u32>((value_1))) ^ ((params_0.limits_0.w))))));
 }
 
-fn two_sum(a: f32, b: f32) -> CompensatedF32 {
-    let sum = rounded(a + b);
-    let part = rounded(sum - a);
-    let a_error = rounded(a - rounded(sum - part));
-    let b_error = rounded(b - part);
-    return make_ds(sum, rounded(a_error + b_error));
+fn two_sum_0( a_0 : f32,  b_0 : f32) -> CompensatedF32_0
+{
+    var _S2 : f32 = rounded_0(a_0 + b_0);
+    var _S3 : f32 = rounded_0(_S2 - a_0);
+    return make_ds_0(_S2, rounded_0(rounded_0(a_0 - rounded_0(_S2 - _S3)) + rounded_0(b_0 - _S3)));
 }
 
-fn add_ds(lhs: CompensatedF32, rhs: CompensatedF32) -> CompensatedF32 {
-    let sum = two_sum(lhs.hi, rhs.hi);
-    return two_sum(sum.hi, rounded(rounded(sum.lo + lhs.lo) + rhs.lo));
+fn add_ds_0( lhs_0 : CompensatedF32_0,  rhs_0 : CompensatedF32_0) -> CompensatedF32_0
+{
+    var _S4 : CompensatedF32_0 = two_sum_0(lhs_0.hi_0, rhs_0.hi_0);
+    return two_sum_0(_S4.hi_0, rounded_0(rounded_0(_S4.lo_0 + lhs_0.lo_0) + rhs_0.lo_0));
 }
 
-fn finite_value(value: f32) -> bool {
-    return value == value && abs(value) <= 3.402823466e+38;
-}
-
-var<workgroup> cycle_active: u32;
-var<workgroup> clear_from: u32;
-
-@compute @workgroup_size(256, 1, 1)
-fn gxtb_resident_scf_control_main(@builtin(local_invocation_id) local: vec3<u32>) {
-    let lane = local.x;
-    let dispatch_limit = params.limits.z;
-    if (lane == 0u) {
-        cycle_active = control.flags.x;
-        clear_from = dispatch_limit;
+@compute
+@workgroup_size(256, 1, 1)
+fn gxtb_resident_scf_control_main(@builtin(local_invocation_id) local_0 : vec3<u32>)
+{
+    var _S5 : u32 = local_0.x;
+    var _S6 : u32 = params_0.limits_0.z;
+    var _S7 : bool = _S5 == u32(0);
+    if(_S7)
+    {
+        cycle_active_0 = control_0[i32(0)].flags_0.x;
+        clear_from_0 = _S6;
     }
     workgroupBarrier();
-    if (workgroupUniformLoad(&cycle_active) == 0u) {
+    var _S8 : u32 = (workgroupUniformLoad(&(cycle_active_0)));
+    if(_S8 == u32(0))
+    {
         return;
     }
-
-    if (lane == 0u) {
-        let current = total_energy[0];
-        let residual = diis_state.error_rmsd;
-        var error_code = external_status[0];
-        if error_code == 0u && external_status[1] != 0u { error_code = 6u; }
-        if (error_code == 0u && (external_status[2] != 0u || external_status[3] != 0u)) {
-            error_code = 4u;
+    var index_0 : u32;
+    if(_S7)
+    {
+        var _S9 : vec2<f32> = total_energy_0[i32(0)];
+        var _S10 : DiisState_std430_0 = diis_state_0[i32(0)];
+        var error_code_0 : u32 = external_status_0[i32(0)];
+        var _S11 : bool;
+        if(error_code_0 == u32(0))
+        {
+            _S11 = external_status_0[i32(1)] != u32(0);
         }
-        if (error_code == 0u && (!finite_value(current.x) || !finite_value(current.y))) {
-            error_code = 1u;
+        else
+        {
+            _S11 = false;
         }
-        if (error_code == 0u && !finite_value(residual)) {
-            error_code = 2u;
+        if(_S11)
+        {
+            index_0 = u32(6);
         }
-        if (error_code == 0u && diis_state.flags != 0u) {
-            error_code = 3u;
+        else
+        {
+            index_0 = error_code_0;
         }
-
-        let cycle = control.flags.y + 1u;
-        let difference = add_ds(
-            make_ds(current.x, current.y),
-            make_ds(-control.energy.x, -control.energy.y),
-        );
-        let delta_energy = abs(difference.hi + difference.lo);
-
-        var energy_passed = control.latch.x;
-        var density_passed = control.latch.y;
-        // Force runs drop the latches: both criteria and the occupied
-        // stationarity bound must hold on the same cycle.
-        if params.thresholds.z > 0.0 {
-            energy_passed = 0u;
-            density_passed = 0u;
+        if(index_0 == u32(0))
+        {
+            if(external_status_0[i32(2)] != u32(0))
+            {
+                _S11 = true;
+            }
+            else
+            {
+                _S11 = external_status_0[i32(3)] != u32(0);
+            }
         }
-        if (delta_energy < params.thresholds.x) {
-            energy_passed = 1u;
+        else
+        {
+            _S11 = false;
         }
-        let physical_passed = params.thresholds.z == 0.0
-            || (finite_value(diis_state.reserved0) && diis_state.reserved0 <= params.thresholds.z);
-        if (cycle > 1u && residual < params.thresholds.y && physical_passed) {
-            density_passed = 1u;
+        if(_S11)
+        {
+            index_0 = u32(4);
         }
-        let eigensolved = eigensolve_alpha[3] != 0u && eigensolve_beta[3] != 0u;
-        let converged = error_code == 0u && energy_passed != 0u && density_passed != 0u
-            && eigensolved;
-        let max_cycles_reached = cycle >= params.limits.x;
-
-        control.flags.y = cycle;
-        control.flags.z = select(0u, 1u, converged);
-        control.flags.w = error_code;
-        control.flags.x = select(
-            1u,
-            0u,
-            converged || max_cycles_reached || error_code != 0u,
-        );
-        control.latch.x = energy_passed;
-        control.latch.y = density_passed;
-        if (converged) {
-            control.latch.z = cycle;
+        else
+        {
         }
-        control.latch.w = 0u;
-        let previous = control.energy.xy;
-        control.energy = vec4<f32>(current, previous);
-        control.diagnostics = vec4<f32>(delta_energy, residual, current.x, current.y);
-        if (control.flags.x == 0u) {
-            clear_from = 0u;
+        if(index_0 == u32(0))
+        {
+            if(!finite_value_0(_S9.x))
+            {
+                _S11 = true;
+            }
+            else
+            {
+                _S11 = !finite_value_0(_S9.y);
+            }
+        }
+        else
+        {
+            _S11 = false;
+        }
+        if(_S11)
+        {
+            index_0 = u32(1);
+        }
+        else
+        {
+        }
+        if(index_0 == u32(0))
+        {
+            _S11 = !finite_value_0(_S10.error_rmsd_0);
+        }
+        else
+        {
+            _S11 = false;
+        }
+        if(_S11)
+        {
+            index_0 = u32(2);
+        }
+        else
+        {
+        }
+        if(index_0 == u32(0))
+        {
+            _S11 = (diis_state_0[i32(0)].flags_1) != u32(0);
+        }
+        else
+        {
+            _S11 = false;
+        }
+        if(_S11)
+        {
+            index_0 = u32(3);
+        }
+        else
+        {
+        }
+        var _S12 : u32 = control_0[i32(0)].flags_0.y + u32(1);
+        var _S13 : f32 = _S9.x;
+        var _S14 : f32 = _S9.y;
+        var _S15 : CompensatedF32_0 = add_ds_0(make_ds_0(_S13, _S14), make_ds_0(- control_0[i32(0)].energy_0.x, - control_0[i32(0)].energy_0.y));
+        var _S16 : f32 = abs(_S15.hi_0 + _S15.lo_0);
+        var _S17 : u32 = control_0[i32(0)].latch_0.x;
+        var _S18 : u32 = control_0[i32(0)].latch_0.y;
+        var energy_passed_0 : u32;
+        var density_passed_0 : u32;
+        if((params_0.thresholds_0.z) > 0.0f)
+        {
+            energy_passed_0 = u32(0);
+            density_passed_0 = u32(0);
+        }
+        else
+        {
+            energy_passed_0 = _S17;
+            density_passed_0 = _S18;
+        }
+        if(_S16 < (params_0.thresholds_0.x))
+        {
+            energy_passed_0 = u32(1);
+        }
+        else
+        {
+        }
+        if((params_0.thresholds_0.z) == 0.0f)
+        {
+            _S11 = true;
+        }
+        else
+        {
+            if(finite_value_0(diis_state_0[i32(0)].reserved0_0))
+            {
+                _S11 = (diis_state_0[i32(0)].reserved0_0) <= (params_0.thresholds_0.z);
+            }
+            else
+            {
+                _S11 = false;
+            }
+        }
+        var _S19 : bool;
+        if(_S12 > u32(1))
+        {
+            _S19 = (_S10.error_rmsd_0) < (params_0.thresholds_0.y);
+        }
+        else
+        {
+            _S19 = false;
+        }
+        if(_S19)
+        {
+        }
+        else
+        {
+            _S11 = false;
+        }
+        if(_S11)
+        {
+            density_passed_0 = u32(1);
+        }
+        else
+        {
+        }
+        if(eigensolve_alpha_0[i32(3)] != u32(0))
+        {
+            _S11 = eigensolve_beta_0[i32(3)] != u32(0);
+        }
+        else
+        {
+            _S11 = false;
+        }
+        if(index_0 == u32(0))
+        {
+            _S19 = energy_passed_0 != u32(0);
+        }
+        else
+        {
+            _S19 = false;
+        }
+        if(_S19)
+        {
+            _S19 = density_passed_0 != u32(0);
+        }
+        else
+        {
+            _S19 = false;
+        }
+        if(_S19)
+        {
+        }
+        else
+        {
+            _S11 = false;
+        }
+        var _S20 : bool = _S12 >= (params_0.limits_0.x);
+        control_0[i32(0)].flags_0[i32(1)] = _S12;
+        control_0[i32(0)].flags_0[i32(2)] = select(u32(0), u32(1), _S11);
+        control_0[i32(0)].flags_0[i32(3)] = index_0;
+        if(_S11)
+        {
+            _S19 = true;
+        }
+        else
+        {
+            _S19 = _S20;
+        }
+        if(_S19)
+        {
+            _S19 = true;
+        }
+        else
+        {
+            _S19 = index_0 != u32(0);
+        }
+        control_0[i32(0)].flags_0[i32(0)] = select(u32(1), u32(0), _S19);
+        control_0[i32(0)].latch_0[i32(0)] = energy_passed_0;
+        control_0[i32(0)].latch_0[i32(1)] = density_passed_0;
+        if(_S11)
+        {
+            control_0[i32(0)].latch_0[i32(2)] = _S12;
+        }
+        control_0[i32(0)].latch_0[i32(3)] = u32(0);
+        control_0[i32(0)].energy_0 = vec4<f32>(_S9, control_0[i32(0)].energy_0.xy);
+        control_0[i32(0)].diagnostics_0 = vec4<f32>(_S16, _S10.error_rmsd_0, _S13, _S14);
+        if((control_0[i32(0)].flags_0.x) == u32(0))
+        {
+            clear_from_0 = u32(0);
         }
     }
     workgroupBarrier();
-
-    // The same schedule is consumed by every cycle. Clearing it once suppresses
-    // all later work; dispatch ordering makes these writes visible to consumers.
-    for (var index = clear_from + lane; index < dispatch_limit; index += 256u) {
-        dispatch_args[index].x = 0u;
-        dispatch_args[index].y = 0u;
-        dispatch_args[index].z = 0u;
+    index_0 = clear_from_0 + _S5;
+    for(;;)
+    {
+        if(index_0 < _S6)
+        {
+        }
+        else
+        {
+            break;
+        }
+        dispatch_args_0[index_0].x_0 = u32(0);
+        dispatch_args_0[index_0].y_0 = u32(0);
+        dispatch_args_0[index_0].z_0 = u32(0);
+        index_0 = index_0 + u32(256);
     }
+    return;
 }

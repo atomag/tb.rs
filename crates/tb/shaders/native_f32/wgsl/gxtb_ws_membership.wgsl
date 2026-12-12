@@ -1,4 +1,4 @@
-// @include ../wgxtb/precision.wgslinc
+// @include ../../../../algebra/shaders/float_float_rounded.wgslinc
 @group(0) @binding(0) var<uniform> dims:vec4<u32>;
 @group(0) @binding(1) var<storage,read> geometry:array<vec4<f32>>;
 @group(0) @binding(2) var<storage,read> translations:array<vec4<f32>>;

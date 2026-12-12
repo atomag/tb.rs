@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// @include ../wgxtb/precision.wgslinc
+// @include ../../../../algebra/shaders/float_float_rounded.wgslinc
 struct Group { shells_atoms:vec4<u32>,range_mode:vec4<u32>,limits:vec4<f32>,extra:vec4<f32>, }
 struct Image { shift:vec4<i32>,high:vec4<f32>,low:vec4<f32>, }
 struct Pair { info:vec4<u32>,image_scale:vec4<i32>, }

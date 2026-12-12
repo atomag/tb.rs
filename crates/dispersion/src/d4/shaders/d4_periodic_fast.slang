@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Fast periodic D4/D4S/revD4 GPU compute kernels in Slang.
-// Compiled to WGSL via `slangc d4_periodic_fast.slang -target wgsl -o d4_periodic_fast.wgsl`.
+// Run `cargo xtask shaders generate` to update the WGSL module.
 //
 // Features:
 // - Precomputed Cartesian cell translations from pruned nested stencil prefixes

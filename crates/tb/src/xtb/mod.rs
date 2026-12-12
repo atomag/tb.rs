@@ -22,8 +22,6 @@ pub use result::{
 pub mod fixture;
 pub mod gfn2;
 pub mod gxtb;
-#[cfg(feature = "wgxtb")]
-pub mod wgxtb;
 
 pub(crate) mod gxtb_onecxints_data;
 pub mod gxtb_param_data;
@@ -55,8 +53,6 @@ pub use fixture::{
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
 pub use gfn2::{Gfn2, Gfn2Calculation, Gfn2Dispersion};
 pub use gxtb::{Gxtb, GxtbCalculation, GxtbDispersion};
-#[cfg(feature = "wgxtb")]
-pub use wgxtb::{Wgxtb, WgxtbCalculation, WgxtbEvaluation, WgxtbModel, WgxtbSpace};
 pub use session::StateReuse;
 
 pub use gxtb::model::{GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet};

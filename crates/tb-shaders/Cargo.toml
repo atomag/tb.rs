@@ -13,7 +13,6 @@ workspace = true
 
 [features]
 default = []
-wgxtb = []
 precompiled-shaders = ["naga/spv-out"]
 external-shader-pack = ["precompiled-shaders"]
 

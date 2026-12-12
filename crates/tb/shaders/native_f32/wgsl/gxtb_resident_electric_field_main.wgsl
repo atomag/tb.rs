@@ -1,74 +1,112 @@
-// Uniform electric field at the laboratory origin, in atomic units.
-// Reference: ref/tblite/src/tblite/external/field.f90:get_potential/get_energy.
-// The shared AES contraction includes half of this linear potential. Add the
-// other half here, so E_field = -E . sum_A (R_A q_A + d_A), with no double count.
-struct FieldParams {
-    field: vec4<f32>,
-    counts: vec4<u32>, // atom count, extra-energy slot, zero rounding mask, reserved
-};
-struct AtomMullikenState {
-    charge_magnet: vec4<f32>,
-    dipole_charge: vec4<f32>,
-    dipole_magnet: vec4<f32>,
-    quadrupole_charge0: vec4<f32>,
-    quadrupole_charge1: vec4<f32>,
-    quadrupole_magnet0: vec4<f32>,
-    quadrupole_magnet1: vec4<f32>,
-};
-struct AtomPotential {
-    dipole_charge: vec4<f32>,
-    dipole_magnet: vec4<f32>,
-    quadrupole_charge0: vec4<f32>,
-    quadrupole_charge1: vec4<f32>,
-    quadrupole_magnet0: vec4<f32>,
-    quadrupole_magnet1: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> params: FieldParams;
-@group(0) @binding(1) var<storage, read> positions: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> atoms: array<AtomMullikenState>;
-@group(0) @binding(3) var<storage, read_write> scalar_potential: array<f32>;
-@group(0) @binding(4) var<storage, read_write> atom_potential: array<AtomPotential>;
-@group(0) @binding(5) var<storage, read_write> extra_energy: array<vec2<f32>>;
+// Generated from Slang source `gxtb_resident_electric_field_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-var<workgroup> partial: array<vec2<f32>, 256>;
+struct FieldParams_std140_0
+{
+    @align(16) field_0 : vec4<f32>,
+    @align(16) counts_0 : vec4<u32>,
+};
 
-fn rounded(value: f32) -> f32 {
-    return bitcast<f32>(bitcast<u32>(value) ^ params.counts.z);
-}
-fn two_sum(a: f32, b: f32) -> vec2<f32> {
-    let sum = rounded(a + b);
-    let part = rounded(sum - a);
-    return vec2<f32>(sum, rounded(rounded(a - rounded(sum - part)) + rounded(b - part)));
-}
-fn add_ds(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let sum = two_sum(a.x, b.x);
-    return two_sum(sum.x, rounded(rounded(sum.y + a.y) + b.y));
+@binding(0) @group(0) var<uniform> params_0 : FieldParams_std140_0;
+@binding(1) @group(0) var<storage, read> positions_0 : array<vec4<f32>>;
+
+@binding(3) @group(0) var<storage, read_write> scalar_potential_0 : array<f32>;
+
+struct AtomPotential_std430_0
+{
+    @align(16) dipole_charge_0 : vec4<f32>,
+    @align(16) dipole_magnet_0 : vec4<f32>,
+    @align(16) quadrupole_charge0_0 : vec4<f32>,
+    @align(16) quadrupole_charge1_0 : vec4<f32>,
+    @align(16) quadrupole_magnet0_0 : vec4<f32>,
+    @align(16) quadrupole_magnet1_0 : vec4<f32>,
+};
+
+@binding(4) @group(0) var<storage, read_write> atom_potential_0 : array<AtomPotential_std430_0>;
+
+struct AtomMullikenState_std430_0
+{
+    @align(16) charge_magnet_0 : vec4<f32>,
+    @align(16) dipole_charge_1 : vec4<f32>,
+    @align(16) dipole_magnet_1 : vec4<f32>,
+    @align(16) quadrupole_charge0_1 : vec4<f32>,
+    @align(16) quadrupole_charge1_1 : vec4<f32>,
+    @align(16) quadrupole_magnet0_1 : vec4<f32>,
+    @align(16) quadrupole_magnet1_1 : vec4<f32>,
+};
+
+@binding(2) @group(0) var<storage, read> atoms_0 : array<AtomMullikenState_std430_0>;
+
+@binding(5) @group(0) var<storage, read_write> extra_energy_0 : array<vec2<f32>>;
+
+fn rounded_0( value_0 : f32) -> f32
+{
+    return (bitcast<f32>((((bitcast<u32>((value_0))) ^ ((params_0.counts_0.z))))));
 }
 
-@compute @workgroup_size(256)
-fn gxtb_resident_electric_field_main(@builtin(local_invocation_id) local: vec3<u32>) {
-    let lane = local.x;
-    let field = params.field.xyz;
-    var energy = vec2<f32>(0.0);
-    for (var atom = lane; atom < params.counts.x; atom += 256u) {
-        let scalar = -dot(field, positions[atom].xyz);
-        scalar_potential[atom] += scalar;
-        atom_potential[atom].dipole_charge =
-            vec4<f32>(atom_potential[atom].dipole_charge.xyz - field,
-                atom_potential[atom].dipole_charge.w);
-        let state = atoms[atom];
-        energy = add_ds(energy, vec2<f32>(0.5 * scalar * state.charge_magnet.x, 0.0));
-        energy = add_ds(energy, vec2<f32>(-0.5 * dot(field, state.dipole_charge.xyz), 0.0));
+fn two_sum_0( a_0 : f32,  b_0 : f32) -> vec2<f32>
+{
+    var _S1 : f32 = rounded_0(a_0 + b_0);
+    var _S2 : f32 = rounded_0(_S1 - a_0);
+    return vec2<f32>(_S1, rounded_0(rounded_0(a_0 - rounded_0(_S1 - _S2)) + rounded_0(b_0 - _S2)));
+}
+
+fn add_ds_0( a_1 : vec2<f32>,  b_1 : vec2<f32>) -> vec2<f32>
+{
+    var _S3 : vec2<f32> = two_sum_0(a_1.x, b_1.x);
+    return two_sum_0(_S3.x, rounded_0(rounded_0(_S3.y + a_1.y) + b_1.y));
+}
+
+var<workgroup> partial_0 : array<vec2<f32>, i32(256)>;
+
+@compute
+@workgroup_size(256, 1, 1)
+fn gxtb_resident_electric_field_main(@builtin(local_invocation_id) local_0 : vec3<u32>)
+{
+    var _S4 : u32 = local_0.x;
+    var _S5 : vec3<f32> = params_0.field_0.xyz;
+    var energy_0 : vec2<f32> = vec2<f32>(0.0f);
+    var atom_0 : u32 = _S4;
+    for(;;)
+    {
+        if(atom_0 < (params_0.counts_0.x))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S6 : f32 = - dot(_S5, positions_0[atom_0].xyz);
+        scalar_potential_0[atom_0] = scalar_potential_0[atom_0] + _S6;
+        atom_potential_0[atom_0].dipole_charge_0 = vec4<f32>(atom_potential_0[atom_0].dipole_charge_0.xyz - _S5, atom_potential_0[atom_0].dipole_charge_0.w);
+        var _S7 : AtomMullikenState_std430_0 = atoms_0[atom_0];
+        var _S8 : vec2<f32> = add_ds_0(add_ds_0(energy_0, vec2<f32>(0.5f * _S6 * _S7.charge_magnet_0.x, 0.0f)), vec2<f32>(-0.5f * dot(_S5, _S7.dipole_charge_1.xyz), 0.0f));
+        var atom_1 : u32 = atom_0 + u32(256);
+        energy_0 = _S8;
+        atom_0 = atom_1;
     }
-    partial[lane] = energy;
+    partial_0[_S4] = energy_0;
     workgroupBarrier();
-    for (var stride = 128u; stride > 0u; stride /= 2u) {
-        if lane < stride {
-            partial[lane] = add_ds(partial[lane], partial[lane + stride]);
+    var stride_0 : u32 = u32(128);
+    for(;;)
+    {
+        if(stride_0 > u32(0))
+        {
+        }
+        else
+        {
+            break;
+        }
+        if(_S4 < stride_0)
+        {
+            partial_0[_S4] = add_ds_0(partial_0[_S4], partial_0[_S4 + stride_0]);
         }
         workgroupBarrier();
+        stride_0 = stride_0 / u32(2);
     }
-    if lane == 0u {
-        extra_energy[params.counts.y] = partial[0];
+    if(_S4 == u32(0))
+    {
+        extra_energy_0[params_0.counts_0.y] = partial_0[i32(0)];
     }
+    return;
 }

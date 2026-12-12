@@ -1,0 +1,62 @@
+# Slang module, entry point, WGSL output, workgroup size (x y z).
+# Paths start at crates/dispersion/src. Compile each module once for all its entries.
+# Edit the Slang sources. Run `cargo xtask shaders generate` with Slang 2026.13.
+# Run `cargo xtask shaders check` to verify the generated files.
+# Run `cargo xtask shaders validate` to validate the WGSL without Slang.
+# For two-dimensional dispatch, declare the group count as `uint3 grid : NUM_WORKGROUPS`.
+# The generator maps this input to the WGSL builtin num_workgroups.
+d3/webgpu/d3.slang coordination_weights d3/webgpu/d3.wgsl 64 1 1
+d3/webgpu/d3.slang two_body d3/webgpu/d3.wgsl 64 1 1
+d3/webgpu/d3.slang bj_atm d3/webgpu/d3.wgsl 64 1 1
+d3/webgpu/d3.slang cn_gradient d3/webgpu/d3.wgsl 64 1 1
+d3/webgpu/d3.slang reduce_result d3/webgpu/d3.wgsl 64 1 1
+d3/webgpu/periodic.slang periodic_cell d3/webgpu/periodic.wgsl 1 1 1
+d3/webgpu/periodic.slang periodic_count d3/webgpu/periodic.wgsl 64 1 1
+d3/webgpu/periodic.slang periodic_scan d3/webgpu/periodic.wgsl 64 1 1
+d3/webgpu/periodic.slang periodic_c6_pairs d3/webgpu/periodic.wgsl 8 8 1
+d3/webgpu/periodic.slang periodic_fill d3/webgpu/periodic.wgsl 64 1 1
+d3/webgpu/periodic.slang periodic_atm d3/webgpu/periodic.wgsl 64 1 1
+d3/webgpu/periodic.slang periodic_gather d3/webgpu/periodic.wgsl 64 1 1
+d3/webgpu/periodic.slang periodic_cn_gradient d3/webgpu/periodic.wgsl 64 1 1
+d3/webgpu/periodic.slang periodic_result d3/webgpu/periodic.wgsl 64 1 1
+d4/shaders/standalone.slang d4_coordination_main d4/shaders/standalone.wgsl 64 1 1
+d4/shaders/standalone.slang d4_cn_chain_main d4/shaders/standalone.wgsl 64 1 1
+d4/shaders/standalone.slang d4_reduce_main d4/shaders/standalone.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_factors.slang gxtb_response_d4_weights_main d4/shaders/gxtb_response_d4_factors.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_factors.slang gxtb_response_d4_c6_main d4/shaders/gxtb_response_d4_factors.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_factors.slang gxtb_response_d4_compact_main d4/shaders/gxtb_response_d4_factors.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_geometry.slang gxtb_response_d4_pair_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_geometry.slang gxtb_response_d4_atm_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_geometry.slang d4_molecular_neighbors_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_geometry.slang d4_molecular_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_geometry.slang gxtb_d4_lattice_matrix_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_geometry.slang gxtb_d4_lattice_atm_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_geometry.slang gxtb_d4_lattice_pair_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
+d4/shaders/gxtb_resident_d4_main.slang gxtb_resident_d4_main d4/shaders/gxtb_resident_d4_main.wgsl 256 1 1
+d4/shaders/eeq2019.slang eeq_prepare_indirect d4/shaders/eeq2019.wgsl 1 1 1
+d4/shaders/eeq2019.slang eeq_cn d4/shaders/eeq2019.wgsl 64 1 1
+d4/shaders/eeq2019.slang eeq_matrix d4/shaders/eeq2019.wgsl 64 1 1
+d4/shaders/eeq2019.slang eeq_init d4/shaders/eeq2019.wgsl 64 1 1
+d4/shaders/eeq2019.slang eeq_start d4/shaders/eeq2019.wgsl 1 1 1
+d4/shaders/eeq2019.slang eeq_matvec d4/shaders/eeq2019.wgsl 64 1 1
+d4/shaders/eeq2019.slang eeq_step d4/shaders/eeq2019.wgsl 1 1 1
+d4/shaders/eeq2019.slang eeq_finalize d4/shaders/eeq2019.wgsl 1 1 1
+d4/shaders/eeq2019.slang eeq_import_d4_potential d4/shaders/eeq2019.wgsl 64 1 1
+d4/shaders/eeq2019.slang eeq_response d4/shaders/eeq2019.wgsl 64 1 1
+d4/shaders/eeq2019.slang eeq_fused d4/shaders/eeq2019.wgsl 64 1 1
+d4/shaders/d4_periodic_fast.slang d4_periodic_cn_main d4/shaders/d4_periodic_fast.wgsl 64 1 1
+d4/shaders/d4_periodic_fast.slang d4_periodic_atm_neighbors_main d4/shaders/d4_periodic_fast.wgsl 64 1 1
+d4/shaders/d4_periodic_fast.slang d4_periodic_pair_atm_main d4/shaders/d4_periodic_fast.wgsl 64 1 1
+d4/shaders/d4_periodic_fast.slang d4_periodic_cn_chain_main d4/shaders/d4_periodic_fast.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_setup d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_fold d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_sf_exact d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_residual d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_start d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_sf d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_matvec d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_step d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_export d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_import d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_sf_response d4/shaders/eeq_bulk.wgsl 64 1 1
+d4/shaders/eeq_bulk.slang bulk_response d4/shaders/eeq_bulk.wgsl 64 1 1

@@ -1,17 +1,39 @@
-// Canonical direct WGSL source: gxtb_kfock_source_combine_main.wgsl
-struct KfockParams { n: u32, shell_count: u32, atom_count: u32, nspin: u32, spin_scale: f32, r0: f32, r1: f32, r2: f32 };
-@group(0) @binding(0) var<uniform> params: KfockParams;
-@group(0) @binding(1) var<storage, read> overlap_density_terms: array<f32>;
-@group(0) @binding(2) var<storage, read> overlap_product_source: array<f32>;
-@group(0) @binding(3) var<storage, read> overlap: array<f32>;
-@group(0) @binding(4) var<storage, read> onsite_vectors: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read_write> source_accumulator: array<f32>;
-@compute @workgroup_size(64,1,1)
-fn gxtb_kfock_source_combine_main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
- let index=(group.x+group.y*65535u)*64u+lane; let square=params.n*params.n; if index>=square{return;}
- let col=index%params.n;
- source_accumulator[index]=overlap_density_terms[index]+0.5*overlap_product_source[index]+0.25*onsite_vectors[col].x*overlap[index];
+// Generated from Slang source `gxtb_kfock_source_combine_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
+
+struct KfockParams_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) shell_count_0 : u32,
+    @align(8) atom_count_0 : u32,
+    @align(4) nspin_0 : u32,
+    @align(16) spin_scale_0 : f32,
+    @align(4) r0_0 : f32,
+    @align(8) r1_0 : f32,
+    @align(4) r2_0 : f32,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : KfockParams_std140_0;
+@binding(5) @group(0) var<storage, read_write> source_accumulator_0 : array<f32>;
+
+@binding(1) @group(0) var<storage, read> overlap_density_terms_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read> overlap_product_source_0 : array<f32>;
+
+@binding(4) @group(0) var<storage, read> onsite_vectors_0 : array<vec4<f32>>;
+
+@binding(3) @group(0) var<storage, read> overlap_0 : array<f32>;
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_kfock_source_combine_main(@builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+{
+    var _S1 : u32 = (group_0.x + group_0.y * u32(65535)) * u32(64) + lane_0;
+    if(_S1 >= (params_0.n_0 * params_0.n_0))
+    {
+        return;
+    }
+    var _S2 : u32 = _S1 % params_0.n_0;
+    source_accumulator_0[_S1] = overlap_density_terms_0[_S1] + 0.5f * overlap_product_source_0[_S1] + 0.25f * onsite_vectors_0[_S2].x * overlap_0[_S1];
+    return;
 }

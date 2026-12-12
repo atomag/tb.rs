@@ -1,72 +1,195 @@
-// Fuses square_matmul_tiled_main with gxtb_kfock_source_combine_main.
-// Preserve the ordered f32 FMA chain and its rounded result before the epilogue.
-struct MatrixParams {
-    n: u32, m: u32, inner: u32, cols: u32,
-    diagonal_floor: f32, reserved0: f32, reserved1: f32, reserved2: f32,
-};
-@group(0) @binding(0) var<uniform> params: MatrixParams;
-@group(0) @binding(1) var<storage, read> left: array<f32>;
-@group(0) @binding(2) var<storage, read> right: array<f32>;
-@group(0) @binding(3) var<storage, read> overlap_density_terms: array<f32>;
-@group(0) @binding(4) var<storage, read> onsite: array<vec4<f32>>;
-@group(0) @binding(7) var<storage, read_write> output: array<f32>;
-var<workgroup> left_tile: array<f32, 256>;
-var<workgroup> right_tile: array<f32, 256>;
+// Generated from Slang source `gxtb_kfock_source_matmul_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-fn epilogue(value: f32, row: u32, col: u32) -> f32 {
-    let index = row * params.n + col;
-    // Opaque uniform zero forbids folding the final dot-product FMA into
-    // the epilogue across the original storage-rounding boundary.
-    let rounded = bitcast<f32>(bitcast<u32>(value) ^ bitcast<u32>(params.reserved0));
-    return overlap_density_terms[index] + 0.5 * rounded + 0.25 * onsite[col].x * left[index];
+struct MatrixParams_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) m_0 : u32,
+    @align(8) inner_0 : u32,
+    @align(4) cols_0 : u32,
+    @align(16) diagonal_floor_0 : f32,
+    @align(4) reserved0_0 : f32,
+    @align(8) reserved1_0 : f32,
+    @align(4) reserved2_0 : f32,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : MatrixParams_std140_0;
+@binding(1) @group(0) var<storage, read> left_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read> right_0 : array<f32>;
+
+@binding(7) @group(0) var<storage, read_write> output_0 : array<f32>;
+
+@binding(3) @group(0) var<storage, read> overlap_density_terms_0 : array<f32>;
+
+@binding(4) @group(0) var<storage, read> onsite_0 : array<vec4<f32>>;
+
+var<workgroup> left_tile_0 : array<f32, i32(256)>;
+
+var<workgroup> right_tile_0 : array<f32, i32(256)>;
+
+fn epilogue_0( value_0 : f32,  row_0 : u32,  col_0 : u32) -> f32
+{
+    var _S1 : u32 = row_0 * params_0.n_0 + col_0;
+    return overlap_density_terms_0[_S1] + 0.5f * (bitcast<f32>((((bitcast<u32>((value_0))) ^ ((bitcast<u32>((params_0.reserved0_0)))))))) + 0.25f * onsite_0[col_0].x * left_0[_S1];
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn gxtb_kfock_source_matmul_main(
-    @builtin(workgroup_id) group_id: vec3<u32>,
-    @builtin(local_invocation_id) local_id: vec3<u32>,
-) {
-    let local_index = local_id.y * 8u + local_id.x;
-    let row0 = group_id.y * 16u + local_id.y * 2u;
-    let row1 = row0 + 1u;
-    let col0 = group_id.x * 16u + local_id.x * 2u;
-    let col1 = col0 + 1u;
-    let tile_count = (params.n + 15u) / 16u;
-    var value00 = 0.0;
-    var value01 = 0.0;
-    var value10 = 0.0;
-    var value11 = 0.0;
-    for (var tile = 0u; tile < tile_count; tile = tile + 1u) {
-        for (var load_slot = 0u; load_slot < 4u; load_slot = load_slot + 1u) {
-            let tile_index = local_index + load_slot * 64u;
-            let tile_row = tile_index / 16u;
-            let tile_col = tile_index - tile_row * 16u;
-            let left_row = group_id.y * 16u + tile_row;
-            let left_col = tile * 16u + tile_col;
-            let right_row = tile * 16u + tile_row;
-            let right_col = group_id.x * 16u + tile_col;
-            if (left_row < params.n && left_col < params.n) {
-                left_tile[tile_index] = left[left_row * params.n + left_col];
-            } else { left_tile[tile_index] = 0.0; }
-            if (right_row < params.n && right_col < params.n) {
-                right_tile[tile_index] = right[right_row * params.n + right_col];
-            } else { right_tile[tile_index] = 0.0; }
+@compute
+@workgroup_size(8, 8, 1)
+fn gxtb_kfock_source_matmul_main(@builtin(workgroup_id) group_id_0 : vec3<u32>, @builtin(local_invocation_id) local_id_0 : vec3<u32>)
+{
+    var _S2 : bool;
+    var _S3 : u32 = local_id_0.y;
+    var _S4 : u32 = local_id_0.x;
+    var _S5 : u32 = _S3 * u32(8) + _S4;
+    var _S6 : u32 = group_id_0.y * u32(16);
+    var _S7 : u32 = _S6 + _S3 * u32(2);
+    var _S8 : u32 = _S7 + u32(1);
+    var _S9 : u32 = group_id_0.x * u32(16);
+    var _S10 : u32 = _S4 * u32(2);
+    var _S11 : u32 = _S9 + _S10;
+    var _S12 : u32 = _S11 + u32(1);
+    var _S13 : u32 = (params_0.n_0 + u32(15)) / u32(16);
+    var tile_0 : u32 = u32(0);
+    var value00_0 : f32 = 0.0f;
+    var value01_0 : f32 = 0.0f;
+    var value10_0 : f32 = 0.0f;
+    var value11_0 : f32 = 0.0f;
+    for(;;)
+    {
+        if(tile_0 < _S13)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var load_slot_0 : u32 = u32(0);
+        for(;;)
+        {
+            if(load_slot_0 < u32(4))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S14 : u32 = _S5 + load_slot_0 * u32(64);
+            var _S15 : u32 = _S14 / u32(16);
+            var _S16 : u32 = _S14 - _S15 * u32(16);
+            var _S17 : u32 = _S6 + _S15;
+            var _S18 : u32 = tile_0 * u32(16);
+            var _S19 : u32 = _S18 + _S16;
+            var _S20 : u32 = _S18 + _S15;
+            var _S21 : u32 = _S9 + _S16;
+            if(_S17 < (params_0.n_0))
+            {
+                _S2 = _S19 < (params_0.n_0);
+            }
+            else
+            {
+                _S2 = false;
+            }
+            if(_S2)
+            {
+                left_tile_0[_S14] = left_0[_S17 * params_0.n_0 + _S19];
+            }
+            else
+            {
+                left_tile_0[_S14] = 0.0f;
+            }
+            var _S22 : bool;
+            if(_S20 < (params_0.n_0))
+            {
+                _S22 = _S21 < (params_0.n_0);
+            }
+            else
+            {
+                _S22 = false;
+            }
+            if(_S22)
+            {
+                right_tile_0[_S14] = right_0[_S20 * params_0.n_0 + _S21];
+            }
+            else
+            {
+                right_tile_0[_S14] = 0.0f;
+            }
+            load_slot_0 = load_slot_0 + u32(1);
         }
         workgroupBarrier();
-        for (var k = 0u; k < 16u; k = k + 1u) {
-            let left0 = left_tile[local_id.y * 32u + k];
-            let left1 = left_tile[local_id.y * 32u + 16u + k];
-            let right0 = right_tile[k * 16u + local_id.x * 2u];
-            let right1 = right_tile[k * 16u + local_id.x * 2u + 1u];
-            value00 = fma(left0, right0, value00);
-            value01 = fma(left0, right1, value01);
-            value10 = fma(left1, right0, value10);
-            value11 = fma(left1, right1, value11);
+        var k_0 : u32 = u32(0);
+        for(;;)
+        {
+            if(k_0 < u32(16))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S23 : u32 = _S3 * u32(32);
+            var _S24 : u32 = k_0 * u32(16) + _S10;
+            var _S25 : f32 = fma(left_tile_0[_S23 + k_0], right_tile_0[_S24], value00_0);
+            var _S26 : f32 = fma(left_tile_0[_S23 + k_0], right_tile_0[_S24 + u32(1)], value01_0);
+            var _S27 : f32 = fma(left_tile_0[_S23 + u32(16) + k_0], right_tile_0[_S24], value10_0);
+            var _S28 : f32 = fma(left_tile_0[_S23 + u32(16) + k_0], right_tile_0[_S24 + u32(1)], value11_0);
+            k_0 = k_0 + u32(1);
+            value00_0 = _S25;
+            value01_0 = _S26;
+            value10_0 = _S27;
+            value11_0 = _S28;
         }
         workgroupBarrier();
+        tile_0 = tile_0 + u32(1);
     }
-    if (row0 < params.n && col0 < params.n) { output[row0*params.n+col0] = epilogue(value00,row0,col0); }
-    if (row0 < params.n && col1 < params.n) { output[row0*params.n+col1] = epilogue(value01,row0,col1); }
-    if (row1 < params.n && col0 < params.n) { output[row1*params.n+col0] = epilogue(value10,row1,col0); }
-    if (row1 < params.n && col1 < params.n) { output[row1*params.n+col1] = epilogue(value11,row1,col1); }
+    if(_S7 < (params_0.n_0))
+    {
+        _S2 = _S11 < (params_0.n_0);
+    }
+    else
+    {
+        _S2 = false;
+    }
+    if(_S2)
+    {
+        output_0[_S7 * params_0.n_0 + _S11] = epilogue_0(value00_0, _S7, _S11);
+    }
+    if(_S7 < (params_0.n_0))
+    {
+        _S2 = _S12 < (params_0.n_0);
+    }
+    else
+    {
+        _S2 = false;
+    }
+    if(_S2)
+    {
+        output_0[_S7 * params_0.n_0 + _S12] = epilogue_0(value01_0, _S7, _S12);
+    }
+    if(_S8 < (params_0.n_0))
+    {
+        _S2 = _S11 < (params_0.n_0);
+    }
+    else
+    {
+        _S2 = false;
+    }
+    if(_S2)
+    {
+        output_0[_S8 * params_0.n_0 + _S11] = epilogue_0(value10_0, _S8, _S11);
+    }
+    if(_S8 < (params_0.n_0))
+    {
+        _S2 = _S12 < (params_0.n_0);
+    }
+    else
+    {
+        _S2 = false;
+    }
+    if(_S2)
+    {
+        output_0[_S8 * params_0.n_0 + _S12] = epilogue_0(value11_0, _S8, _S12);
+    }
+    return;
 }

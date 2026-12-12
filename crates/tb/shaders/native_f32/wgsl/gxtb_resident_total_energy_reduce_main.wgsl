@@ -1,194 +1,275 @@
-// Device-resident electronic-energy reduction for the canonical g-xTB SCF
-// graph.  Tr(P H0) is accumulated with an error-free product residual in two
-// stages (element groups, then one group) and combined with shell, exchange,
-// and externally produced compensated f32 terms.
+// Generated from Slang source `gxtb_resident_total_energy_reduce_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-struct EnergyParams {
-    n: u32,
-    shell_count: u32,
-    extra_count: u32,
-    reserved0: u32,
+struct ScfControl_std430_0
+{
+    @align(16) flags_0 : vec4<u32>,
+    @align(16) latch_0 : vec4<u32>,
+    @align(16) energy_0 : vec4<f32>,
+    @align(16) diagnostics_0 : vec4<f32>,
 };
 
-struct ScfControl {
-    flags: vec4<u32>,
-    latch: vec4<u32>,
-    energy: vec4<f32>,
-    diagnostics: vec4<f32>,
+@binding(1) @group(0) var<storage, read> control_0 : array<ScfControl_std430_0>;
+
+struct EnergyParams_std140_0
+{
+    @align(16) n_0 : u32,
+    @align(4) shell_count_0 : u32,
+    @align(8) extra_count_0 : u32,
+    @align(4) reserved0_0 : u32,
 };
 
-struct CompensatedF32 {
-    hi: f32,
-    lo: f32,
+@binding(0) @group(0) var<uniform> params_0 : EnergyParams_std140_0;
+@binding(3) @group(0) var<storage, read> h0_0 : array<f32>;
+
+@binding(2) @group(0) var<storage, read> density_0 : array<f32>;
+
+@binding(8) @group(0) var<storage, read> density_beta_0 : array<f32>;
+
+@binding(9) @group(0) var<storage, read_write> partials_0 : array<vec2<f32>>;
+
+@binding(4) @group(0) var<storage, read> potential_energy_0 : array<vec2<f32>>;
+
+@binding(5) @group(0) var<storage, read> exchange_energy_0 : array<f32>;
+
+@binding(6) @group(0) var<storage, read> extra_energy_0 : array<vec2<f32>>;
+
+@binding(7) @group(0) var<storage, read_write> total_energy_0 : array<vec2<f32>>;
+
+struct CompensatedF32_0
+{
+     hi_0 : f32,
+     lo_0 : f32,
 };
 
-@group(0) @binding(0) var<uniform> params: EnergyParams;
-@group(0) @binding(1) var<storage, read> control: ScfControl;
-@group(0) @binding(2) var<storage, read> density: array<f32>;
-@group(0) @binding(3) var<storage, read> h0: array<f32>;
-@group(0) @binding(4) var<storage, read> potential_energy: array<vec2<f32>>;
-@group(0) @binding(5) var<storage, read> exchange_energy: array<f32>;
-@group(0) @binding(6) var<storage, read> extra_energy: array<vec2<f32>>;
-@group(0) @binding(7) var<storage, read_write> total_energy: array<vec2<f32>>;
-@group(0) @binding(8) var<storage, read> density_beta: array<f32>;
-// One compensated Tr(P H0) partial per element group.
-@group(0) @binding(9) var<storage, read_write> partials: array<vec2<f32>>;
-
-const ELEMENTS_PER_GROUP: u32 = 4096u;
-
-var<workgroup> partial_hi: array<f32, 256>;
-var<workgroup> partial_lo: array<f32, 256>;
-
-fn make_ds(hi: f32, lo: f32) -> CompensatedF32 {
-    var result: CompensatedF32;
-    result.hi = hi;
-    result.lo = lo;
-    return result;
+fn make_ds_0( hi_1 : f32,  lo_1 : f32) -> CompensatedF32_0
+{
+    var result_0 : CompensatedF32_0;
+    result_0.hi_0 = 0.0f;
+    result_0.lo_0 = 0.0f;
+    result_0.hi_0 = hi_1;
+    result_0.lo_0 = lo_1;
+    return result_0;
 }
 
-// The zero uniform preserves TwoSum rounding boundaries under Metal fast-math.
-// Same transform as gxtb_kfock_energy_pair_main; Ogita/Rump/Oishi 10.1137/030601818.
-fn rounded(value: f32) -> f32 {
-    return bitcast<f32>(bitcast<u32>(value) ^ params.reserved0);
+fn rounded_0( value_0 : f32) -> f32
+{
+    return (bitcast<f32>((((bitcast<u32>((value_0))) ^ ((params_0.reserved0_0))))));
 }
 
-fn two_sum(a: f32, b: f32) -> CompensatedF32 {
-    let sum = rounded(a + b);
-    let part = rounded(sum - a);
-    let a_error = rounded(a - rounded(sum - part));
-    let b_error = rounded(b - part);
-    return make_ds(sum, rounded(a_error + b_error));
+fn two_sum_0( a_0 : f32,  b_0 : f32) -> CompensatedF32_0
+{
+    var _S1 : f32 = rounded_0(a_0 + b_0);
+    var _S2 : f32 = rounded_0(_S1 - a_0);
+    return make_ds_0(_S1, rounded_0(rounded_0(a_0 - rounded_0(_S1 - _S2)) + rounded_0(b_0 - _S2)));
 }
 
-fn add_ds(lhs: CompensatedF32, rhs: CompensatedF32) -> CompensatedF32 {
-    let sum = two_sum(lhs.hi, rhs.hi);
-    return two_sum(sum.hi, rounded(rounded(sum.lo + lhs.lo) + rhs.lo));
+fn add_ds_0( lhs_0 : CompensatedF32_0,  rhs_0 : CompensatedF32_0) -> CompensatedF32_0
+{
+    var _S3 : CompensatedF32_0 = two_sum_0(lhs_0.hi_0, rhs_0.hi_0);
+    return two_sum_0(_S3.hi_0, rounded_0(rounded_0(_S3.lo_0 + lhs_0.lo_0) + rhs_0.lo_0));
 }
 
-fn add_scalar(value: CompensatedF32, scalar: f32) -> CompensatedF32 {
-    return add_ds(value, make_ds(scalar, 0.0));
+fn add_product_0( value_1 : CompensatedF32_0,  lhs_1 : f32,  rhs_1 : f32) -> CompensatedF32_0
+{
+    var _S4 : f32 = rounded_0(lhs_1 * rhs_1);
+    return add_ds_0(value_1, make_ds_0(_S4, fma(lhs_1, rhs_1, - _S4)));
 }
 
-fn add_product(value: CompensatedF32, lhs: f32, rhs: f32) -> CompensatedF32 {
-    let product = rounded(lhs * rhs);
-    let product_error = fma(lhs, rhs, -product);
-    return add_ds(value, make_ds(product, product_error));
+var<workgroup> partial_hi_0 : array<f32, i32(256)>;
+
+var<workgroup> partial_lo_0 : array<f32, i32(256)>;
+
+fn partials_length_0() -> u32
+{
+    var _S5 : vec2<u32> = vec2<u32>(arrayLength(&partials_0), 8);
+    return _S5.x;
 }
 
-// Stage 1: every group owns ELEMENTS_PER_GROUP contiguous AO-square entries.
-@compute @workgroup_size(256, 1, 1)
-fn gxtb_resident_total_energy_partial_main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(num_workgroups) groups: vec3<u32>,
-    @builtin(local_invocation_id) local: vec3<u32>,
-) {
-    if (control.flags.x == 0u) {
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(256, 1, 1)
+fn gxtb_resident_total_energy_partial_main( _S6 : computeInput_0, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_id) local_0 : vec3<u32>)
+{
+    if((control_0[i32(0)].flags_0.x) == u32(0))
+    {
         return;
     }
-    let lane = local.x;
-    let linear = group.y * groups.x + group.x;
-    let square = params.n * params.n;
-    let has_beta = (params.extra_count >> 8u) != 0u;
-    let first = linear * ELEMENTS_PER_GROUP;
-    var local_sum = make_ds(0.0, 0.0);
-    for (var offset = lane; offset < ELEMENTS_PER_GROUP; offset += 256u) {
-        let index = first + offset;
-        if (index >= square) {
+    var _S7 : u32 = local_0.x;
+    var _S8 : u32 = group_0.y * _S6.grid_0.x + group_0.x;
+    var _S9 : u32 = params_0.n_0 * params_0.n_0;
+    var _S10 : bool = (((params_0.extra_count_0) >> (u32(8)))) != u32(0);
+    var _S11 : u32 = _S8 * u32(4096);
+    var local_sum_0 : CompensatedF32_0 = make_ds_0(0.0f, 0.0f);
+    var offset_0 : u32 = _S7;
+    for(;;)
+    {
+        if(offset_0 < u32(4096))
+        {
+        }
+        else
+        {
             break;
         }
-        let h0_value = h0[index];
-        local_sum = add_product(local_sum, density[index], h0_value);
-        if (has_beta) {
-            local_sum = add_product(local_sum, density_beta[index], h0_value);
+        var _S12 : u32 = _S11 + offset_0;
+        if(_S12 >= _S9)
+        {
+            break;
         }
+        var _S13 : f32 = h0_0[_S12];
+        var local_sum_1 : CompensatedF32_0 = add_product_0(local_sum_0, density_0[_S12], _S13);
+        if(_S10)
+        {
+            local_sum_0 = add_product_0(local_sum_1, density_beta_0[_S12], _S13);
+        }
+        else
+        {
+            local_sum_0 = local_sum_1;
+        }
+        offset_0 = offset_0 + u32(256);
     }
-    partial_hi[lane] = local_sum.hi;
-    partial_lo[lane] = local_sum.lo;
+    partial_hi_0[_S7] = local_sum_0.hi_0;
+    partial_lo_0[_S7] = local_sum_0.lo_0;
     workgroupBarrier();
-
-    var stride = 128u;
-    loop {
-        if (stride == 0u) {
+    var stride_0 : u32 = u32(128);
+    for(;;)
+    {
+        if(stride_0 == u32(0))
+        {
             break;
         }
-        if (lane < stride) {
-            let combined = add_ds(
-                make_ds(partial_hi[lane], partial_lo[lane]),
-                make_ds(partial_hi[lane + stride], partial_lo[lane + stride]),
-            );
-            partial_hi[lane] = combined.hi;
-            partial_lo[lane] = combined.lo;
+        if(_S7 < stride_0)
+        {
+            var _S14 : u32 = _S7 + stride_0;
+            var _S15 : CompensatedF32_0 = add_ds_0(make_ds_0(partial_hi_0[_S7], partial_lo_0[_S7]), make_ds_0(partial_hi_0[_S14], partial_lo_0[_S14]));
+            partial_hi_0[_S7] = _S15.hi_0;
+            partial_lo_0[_S7] = _S15.lo_0;
         }
         workgroupBarrier();
-        stride = stride / 2u;
+        stride_0 = stride_0 / u32(2);
     }
-    if (lane == 0u && linear < arrayLength(&partials)) {
-        partials[linear] = vec2<f32>(partial_hi[0], partial_lo[0]);
+    var _S16 : bool;
+    if(_S7 == u32(0))
+    {
+        var _S17 : u32 = partials_length_0();
+        _S16 = _S8 < _S17;
     }
+    else
+    {
+        _S16 = false;
+    }
+    if(_S16)
+    {
+        partials_0[_S8] = vec2<f32>(partial_hi_0[i32(0)], partial_lo_0[i32(0)]);
+    }
+    return;
 }
 
-// Stage 2: one group folds the partials and the scalar energy terms.
-@compute @workgroup_size(256, 1, 1)
-fn gxtb_resident_total_energy_reduce_main(
-    @builtin(local_invocation_id) local: vec3<u32>,
-) {
-    if (control.flags.x == 0u) {
+fn exchange_energy_length_0() -> u32
+{
+    var _S18 : vec2<u32> = vec2<u32>(arrayLength(&exchange_energy_0), 4);
+    return _S18.x;
+}
+
+@compute
+@workgroup_size(256, 1, 1)
+fn gxtb_resident_total_energy_reduce_main(@builtin(local_invocation_id) local_1 : vec3<u32>)
+{
+    if((control_0[i32(0)].flags_0.x) == u32(0))
+    {
         return;
     }
-    let lane = local.x;
-    let square = params.n * params.n;
-    let extra_count = params.extra_count & 0xffu;
-    let group_count = (square + ELEMENTS_PER_GROUP - 1u) / ELEMENTS_PER_GROUP;
-    var local_sum = make_ds(0.0, 0.0);
-    for (var group = lane; group < group_count; group += 256u) {
-        let partial = partials[group];
-        local_sum = add_ds(local_sum, make_ds(partial.x, partial.y));
+    var _S19 : u32 = local_1.x;
+    var _S20 : u32 = ((params_0.extra_count_0) & (u32(255)));
+    var _S21 : u32 = (params_0.n_0 * params_0.n_0 + u32(4096) - u32(1)) / u32(4096);
+    var local_sum_2 : CompensatedF32_0 = make_ds_0(0.0f, 0.0f);
+    var group_1 : u32 = _S19;
+    for(;;)
+    {
+        if(group_1 < _S21)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S22 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(partials_0[group_1].x, partials_0[group_1].y));
+        var group_2 : u32 = group_1 + u32(256);
+        local_sum_2 = _S22;
+        group_1 = group_2;
     }
-    // gxtb_resident_potential_energy_reduce_main writes one partial per
-    // (256-shell target, 256-shell source) block pair.
-    let potential_blocks = (params.shell_count + 255u) / 256u;
-    let potential_count = max(potential_blocks * potential_blocks, 1u);
-    for (var block = lane; block < potential_count; block += 256u) {
-        let partial = potential_energy[block];
-        local_sum = add_ds(local_sum, make_ds(partial.x, partial.y));
+    var _S23 : u32 = (params_0.shell_count_0 + u32(255)) / u32(256);
+    var _S24 : u32 = max(_S23 * _S23, u32(1));
+    var block_0 : u32 = _S19;
+    for(;;)
+    {
+        if(block_0 < _S24)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S25 : vec2<f32> = potential_energy_0[block_0];
+        var _S26 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(_S25.x, _S25.y));
+        var block_1 : u32 = block_0 + u32(256);
+        local_sum_2 = _S26;
+        block_0 = block_1;
     }
-    if (lane == 0u) {
-        var exchange_low = 0.0;
-        if arrayLength(&exchange_energy) > 1u { exchange_low = exchange_energy[1]; }
-        local_sum = add_ds(local_sum, make_ds(exchange_energy[0], exchange_low));
-        var extra = 0u;
-        loop {
-            if (extra >= extra_count) {
+    var _S27 : bool = _S19 == u32(0);
+    var stride_1 : u32;
+    if(_S27)
+    {
+        var exchange_low_0 : f32;
+        if((exchange_energy_length_0()) > u32(1))
+        {
+            exchange_low_0 = exchange_energy_0[i32(1)];
+        }
+        else
+        {
+            exchange_low_0 = 0.0f;
+        }
+        var _S28 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(exchange_energy_0[i32(0)], exchange_low_0));
+        stride_1 = u32(0);
+        local_sum_2 = _S28;
+        for(;;)
+        {
+            if(stride_1 >= _S20)
+            {
                 break;
             }
-            local_sum = add_ds(
-                local_sum,
-                make_ds(extra_energy[extra].x, extra_energy[extra].y),
-            );
-            extra = extra + 1u;
+            var _S29 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(extra_energy_0[stride_1].x, extra_energy_0[stride_1].y));
+            stride_1 = stride_1 + u32(1);
+            local_sum_2 = _S29;
         }
     }
-    partial_hi[lane] = local_sum.hi;
-    partial_lo[lane] = local_sum.lo;
+    partial_hi_0[_S19] = local_sum_2.hi_0;
+    partial_lo_0[_S19] = local_sum_2.lo_0;
     workgroupBarrier();
-
-    var stride = 128u;
-    loop {
-        if (stride == 0u) {
+    stride_1 = u32(128);
+    for(;;)
+    {
+        if(stride_1 == u32(0))
+        {
             break;
         }
-        if (lane < stride) {
-            let combined = add_ds(
-                make_ds(partial_hi[lane], partial_lo[lane]),
-                make_ds(partial_hi[lane + stride], partial_lo[lane + stride]),
-            );
-            partial_hi[lane] = combined.hi;
-            partial_lo[lane] = combined.lo;
+        if(_S19 < stride_1)
+        {
+            var _S30 : u32 = _S19 + stride_1;
+            var _S31 : CompensatedF32_0 = add_ds_0(make_ds_0(partial_hi_0[_S19], partial_lo_0[_S19]), make_ds_0(partial_hi_0[_S30], partial_lo_0[_S30]));
+            partial_hi_0[_S19] = _S31.hi_0;
+            partial_lo_0[_S19] = _S31.lo_0;
         }
         workgroupBarrier();
-        stride = stride / 2u;
+        stride_1 = stride_1 / u32(2);
     }
-    if (lane == 0u) {
-        total_energy[0] = vec2<f32>(partial_hi[0], partial_lo[0]);
+    if(_S27)
+    {
+        total_energy_0[i32(0)] = vec2<f32>(partial_hi_0[i32(0)], partial_lo_0[i32(0)]);
     }
+    return;
 }

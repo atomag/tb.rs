@@ -1,168 +1,151 @@
-// Canonical direct WGSL source: gxtb_scf_shell_potential_resident_main.wgsl
-// One invocation owns one shell and evaluates all charge/spin potentials in
-// the released contribution order before adding CPU and AES residual terms.
+// Generated from Slang source `gxtb_scf_shell_potential_resident_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-struct ShellParams {
-    counts: vec4<u32>,
-    offsets0: vec4<u32>,
-    offsets1: vec4<u32>,
-    switch_values: vec4<f32>,
+struct ShellParams_std140_0
+{
+    @align(16) counts_0 : vec4<u32>,
+    @align(16) offsets0_0 : vec4<u32>,
+    @align(16) offsets1_0 : vec4<u32>,
+    @align(16) switch_values_0 : vec4<f32>,
 };
 
-struct AtomMullikenState {
-    charge_magnet: vec4<f32>,
-    dipole_charge: vec4<f32>,
-    dipole_magnet: vec4<f32>,
-    quadrupole_charge0: vec4<f32>,
-    quadrupole_charge1: vec4<f32>,
-    quadrupole_magnet0: vec4<f32>,
-    quadrupole_magnet1: vec4<f32>,
+@binding(0) @group(0) var<uniform> params_0 : ShellParams_std140_0;
+@binding(3) @group(0) var<storage, read> shell_to_atom_0 : array<u32>;
+
+@binding(1) @group(0) var<storage, read> shell_state_0 : array<vec4<f32>>;
+
+struct AtomMullikenState_std430_0
+{
+    @align(16) charge_magnet_0 : vec4<f32>,
+    @align(16) dipole_charge_0 : vec4<f32>,
+    @align(16) dipole_magnet_0 : vec4<f32>,
+    @align(16) quadrupole_charge0_0 : vec4<f32>,
+    @align(16) quadrupole_charge1_0 : vec4<f32>,
+    @align(16) quadrupole_magnet0_0 : vec4<f32>,
+    @align(16) quadrupole_magnet1_0 : vec4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> params: ShellParams;
-@group(0) @binding(1) var<storage, read> shell_state: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> atom_state: array<AtomMullikenState>;
-@group(0) @binding(3) var<storage, read> shell_to_atom: array<u32>;
-@group(0) @binding(4) var<storage, read> static_data: array<f32>;
-@group(0) @binding(5) var<storage, read> cpu_shell: array<vec4<f32>>;
-@group(0) @binding(6) var<storage, read> aes_scalar: array<f32>;
-@group(0) @binding(7) var<storage, read_write> packed_shell: array<vec4<f32>>;
-// Combined charge-dependent repulsion and D4 atom energy/potential.
-@group(0) @binding(8) var<storage, read> repulsion_atom: array<vec2<f32>>;
+@binding(2) @group(0) var<storage, read> atom_state_0 : array<AtomMullikenState_std430_0>;
 
-const ERF_P: f32 = 0.32759109139442444;
-const ERF_A1: f32 = 0.25482958555221558;
-const ERF_A2: f32 = -0.2844967246055603;
-const ERF_A3: f32 = 1.42141377925872803;
-const ERF_A4: f32 = -1.45315206050872803;
-const ERF_A5: f32 = 1.06140542030334473;
+@binding(4) @group(0) var<storage, read> static_data_0 : array<f32>;
 
-fn portable_erf(value: f32) -> f32 {
-    let magnitude = abs(value);
-    if magnitude == 0.0 {
-        return 0.0;
+@binding(5) @group(0) var<storage, read> cpu_shell_0 : array<vec4<f32>>;
+
+@binding(7) @group(0) var<storage, read_write> packed_shell_0 : array<vec4<f32>>;
+
+@binding(6) @group(0) var<storage, read> aes_scalar_0 : array<f32>;
+
+@binding(8) @group(0) var<storage, read> repulsion_atom_0 : array<vec2<f32>>;
+
+fn portable_erf_0( value_0 : f32) -> f32
+{
+    var _S1 : f32 = abs(value_0);
+    if(_S1 == 0.0f)
+    {
+        return 0.0f;
     }
-    let t = 1.0 / (1.0 + ERF_P * magnitude);
-    let result = 1.0 - t * (
-        ERF_A1 + t * (ERF_A2 + t * (ERF_A3 + t * (ERF_A4 + t * ERF_A5))))
-        * exp(-magnitude * magnitude);
-    return select(result, -result, value < 0.0);
+    var _S2 : f32 = 1.0f / (1.0f + 0.32759109139442444f * _S1);
+    var _S3 : f32 = 1.0f - _S2 * (0.25482958555221558f + _S2 * (-0.2844967246055603f + _S2 * (1.42141377925872803f + _S2 * (-1.45315206050872803f + _S2 * 1.06140542030334473f)))) * exp(- _S1 * _S1);
+    return select(_S3, - _S3, value_0 < 0.0f);
 }
 
-fn first_order_switch(charge: f32) -> f32 {
-    let x = params.switch_values.x;
-    let offset = params.switch_values.y;
-    let weight = params.switch_values.z * params.switch_values.w;
-    return 1.0 + weight * (
-        portable_erf((charge - offset) * x)
-        + portable_erf((charge + offset) * x));
+fn first_order_switch_0( charge_0 : f32) -> f32
+{
+    var _S4 : f32 = params_0.switch_values_0.x;
+    var _S5 : f32 = params_0.switch_values_0.y;
+    return 1.0f + params_0.switch_values_0.z * params_0.switch_values_0.w * (portable_erf_0((charge_0 - _S5) * _S4) + portable_erf_0((charge_0 + _S5) * _S4));
 }
 
-fn portable_erf_derivative(value: f32) -> f32 {
-    let magnitude = abs(value);
-    let t = 1.0 / (1.0 + ERF_P * magnitude);
-    return exp(-magnitude * magnitude) * (
-        2.0 * magnitude * (
-            t * (ERF_A1 + t * (ERF_A2 + t * (ERF_A3 + t * (ERF_A4 + t * ERF_A5)))))
-        + ERF_P * (t * t) * (
-            ERF_A1 + t * (
-                -0.56899344921112061 + t * (
-                    4.26424121856689453 + t * (
-                        -5.81260824203491211 + t * 5.0 * ERF_A5)))));
+fn portable_erf_derivative_0( value_1 : f32) -> f32
+{
+    var _S6 : f32 = abs(value_1);
+    var _S7 : f32 = 1.0f / (1.0f + 0.32759109139442444f * _S6);
+    return exp(- _S6 * _S6) * (2.0f * _S6 * (_S7 * (0.25482958555221558f + _S7 * (-0.2844967246055603f + _S7 * (1.42141377925872803f + _S7 * (-1.45315206050872803f + _S7 * 1.06140542030334473f))))) + 0.32759109139442444f * (_S7 * _S7) * (0.25482958555221558f + _S7 * (-0.56899344921112061f + _S7 * (4.26424121856689453f + _S7 * (-5.81260824203491211f + _S7 * 5.0f * 1.06140542030334473f)))));
 }
 
-fn first_order_switch_derivative(charge: f32) -> f32 {
-    let x = params.switch_values.x;
-    let offset = params.switch_values.y;
-    return params.switch_values.w * params.switch_values.z * x * (
-        portable_erf_derivative((charge - offset) * x)
-        + portable_erf_derivative((charge + offset) * x));
+fn first_order_switch_derivative_0( charge_1 : f32) -> f32
+{
+    var _S8 : f32 = params_0.switch_values_0.x;
+    var _S9 : f32 = params_0.switch_values_0.y;
+    return params_0.switch_values_0.w * params_0.switch_values_0.z * _S8 * (portable_erf_derivative_0((charge_1 - _S9) * _S8) + portable_erf_derivative_0((charge_1 + _S9) * _S8));
 }
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_scf_shell_potential_resident_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let shell = gid.x;
-    let shell_count = params.counts.x;
-    if shell >= shell_count {
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_scf_shell_potential_resident_main(@builtin(global_invocation_id) gid_0 : vec3<u32>)
+{
+    var magnet_potential_0 : f32;
+    var _S10 : u32 = gid_0.x;
+    var _S11 : u32 = params_0.counts_0.x;
+    if(_S10 >= _S11)
+    {
         return;
     }
-
-    let atom = shell_to_atom[shell];
-    let charge = shell_state[shell].x;
-    let atom_charge = atom_state[atom].charge_magnet.x;
-    let onsite_offset = params.offsets0.x;
-    let offsite_offset = params.offsets0.y;
-    let second_offset = params.offsets0.z;
-    let third_gamma_offset = params.offsets0.w;
-    let third_tau_offset = params.offsets1.x;
-    let fourth_offset = params.offsets1.y;
-    let spin_offset = params.offsets1.z;
-
-    let onsite = static_data[onsite_offset + shell];
-    var charge_potential = onsite * first_order_switch(atom_charge)
-        + static_data[offsite_offset + shell];
-
-    let switch_derivative = first_order_switch_derivative(atom_charge);
-    let has_third = params.counts.z != 0u;
-    let has_spin = params.counts.w != 0u;
-    var atom_potential = 0.0;
-    var second_potential = 0.0;
-    var row_contraction = 0.0;
-    var transpose_contraction = 0.0;
-    var magnet_potential = 0.0;
-
-    for (var source = 0u; source < shell_count; source = source + 1u) {
-        let state_source = shell_state[source];
-        let source_charge = state_source.x;
-        let same_atom = shell_to_atom[source] == atom;
-        if same_atom {
-            atom_potential = fma(
-                static_data[onsite_offset + source] * source_charge,
-                switch_derivative,
-                atom_potential);
-            if has_spin {
-                magnet_potential = fma(
-                    state_source.y,
-                    static_data[spin_offset + source * shell_count + shell],
-                    magnet_potential);
+    var _S12 : u32 = shell_to_atom_0[_S10];
+    var _S13 : f32 = shell_state_0[_S10].x;
+    var _S14 : f32 = atom_state_0[_S12].charge_magnet_0.x;
+    var _S15 : u32 = params_0.offsets0_0.x;
+    var _S16 : u32 = params_0.offsets0_0.z;
+    var _S17 : u32 = params_0.offsets0_0.w;
+    var _S18 : u32 = params_0.offsets1_0.x;
+    var _S19 : u32 = params_0.offsets1_0.y;
+    var _S20 : u32 = params_0.offsets1_0.z;
+    var charge_potential_0 : f32 = static_data_0[_S15 + _S10] * first_order_switch_0(_S14) + static_data_0[params_0.offsets0_0.y + _S10];
+    var _S21 : f32 = first_order_switch_derivative_0(_S14);
+    var _S22 : bool = (params_0.counts_0.z) != u32(0);
+    var _S23 : bool = (params_0.counts_0.w) != u32(0);
+    var source_0 : u32 = u32(0);
+    var atom_potential_0 : f32 = 0.0f;
+    var magnet_potential_1 : f32 = 0.0f;
+    var second_potential_0 : f32 = 0.0f;
+    var row_contraction_0 : f32 = 0.0f;
+    var transpose_contraction_0 : f32 = 0.0f;
+    for(;;)
+    {
+        if(source_0 < _S11)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S24 : vec4<f32> = shell_state_0[source_0];
+        var _S25 : f32 = _S24.x;
+        if(shell_to_atom_0[source_0] == _S12)
+        {
+            var _S26 : f32 = fma(static_data_0[_S15 + source_0] * _S25, _S21, atom_potential_0);
+            if(_S23)
+            {
+                magnet_potential_0 = fma(_S24.y, static_data_0[_S20 + source_0 * _S11 + _S10], magnet_potential_1);
             }
+            else
+            {
+                magnet_potential_0 = magnet_potential_1;
+            }
+            atom_potential_0 = _S26;
+            magnet_potential_1 = magnet_potential_0;
         }
-        second_potential = fma(
-            static_data[second_offset + source * shell_count + shell],
-            source_charge,
-            second_potential);
-        if has_third {
-            row_contraction = fma(
-                static_data[third_tau_offset + shell * shell_count + source],
-                source_charge,
-                row_contraction);
-            transpose_contraction = fma(
-                static_data[third_tau_offset + source * shell_count + shell],
-                static_data[third_gamma_offset + source]
-                    * source_charge * source_charge,
-                transpose_contraction);
+        var _S27 : u32 = source_0 * _S11;
+        var _S28 : f32 = fma(static_data_0[_S16 + _S27 + _S10], _S25, second_potential_0);
+        if(_S22)
+        {
+            var _S29 : f32 = fma(static_data_0[_S18 + _S27 + _S10], static_data_0[_S17 + source_0] * _S25 * _S25, transpose_contraction_0);
+            row_contraction_0 = fma(static_data_0[_S18 + _S10 * _S11 + source_0], _S25, row_contraction_0);
+            transpose_contraction_0 = _S29;
         }
+        source_0 = source_0 + u32(1);
+        second_potential_0 = _S28;
     }
-
-    charge_potential = charge_potential + atom_potential;
-    charge_potential = charge_potential + second_potential;
-
-    let charge2 = charge * charge;
-    let fourth_potential = charge2 * charge
-        * static_data[fourth_offset + shell] / 6.0;
-    charge_potential = charge_potential + fourth_potential;
-
-    if has_third {
-        let third_potential = (
-            2.0 * charge * static_data[third_gamma_offset + shell] * row_contraction
-            + transpose_contraction) / 3.0;
-        charge_potential = charge_potential + third_potential;
+    var charge_potential_1 : f32 = charge_potential_0 + atom_potential_0 + second_potential_0 + _S13 * _S13 * _S13 * static_data_0[_S19 + _S10] / 6.0f;
+    if(_S22)
+    {
+        magnet_potential_0 = charge_potential_1 + (2.0f * _S13 * static_data_0[_S17 + _S10] * row_contraction_0 + transpose_contraction_0) / 3.0f;
     }
-
-    let residual = cpu_shell[shell];
-    packed_shell[shell] = vec4<f32>(
-        residual.x + charge_potential + aes_scalar[atom] + repulsion_atom[atom].y,
-        residual.y + magnet_potential,
-        0.0,
-        0.0);
+    else
+    {
+        magnet_potential_0 = charge_potential_1;
+    }
+    var _S30 : vec4<f32> = cpu_shell_0[_S10];
+    packed_shell_0[_S10] = vec4<f32>(_S30.x + magnet_potential_0 + aes_scalar_0[_S12] + repulsion_atom_0[_S12].y, _S30.y + magnet_potential_1, 0.0f, 0.0f);
+    return;
 }

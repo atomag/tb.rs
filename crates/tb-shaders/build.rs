@@ -67,20 +67,17 @@ fn main() {
     paths.sort();
     for path in paths {
         let name = path.file_name().unwrap().to_str().expect("UTF-8 shader filename");
-        if name.starts_with("wgxtb_") && !cfg!(feature = "wgxtb") {
-            continue;
-        }
         let shared_d4 = path.parent() == Some(d4.as_path());
-        let mut source = expand_wgsl(&path);
-        if shared_d4 && (precompiled || name != "gxtb_resident_d4_main.wgsl") {
-            let precision = d4.join("precision.wgsl");
-            watch(&precision);
-            source = format!("{}\n{source}", fs::read_to_string(precision).expect("D4 precision source"));
-        }
-        catalog.add_source(&path, name, name, &source, None, shared_d4);
+        let source = expand_wgsl(&path);
+        let canonical = if source.starts_with("// Generated from Slang source") {
+            name.replace(".wgsl", ".slang")
+        } else {
+            name.to_owned()
+        };
+        catalog.add_source(&path, name, &canonical, &source, None, shared_d4);
     }
     catalog.rust.push_str("];\n");
-    let expected = 228 + 4 * usize::from(precompiled) + 67 * usize::from(cfg!(feature = "wgxtb"));
+    let expected = 228 + 4 * usize::from(precompiled);
     assert_eq!(catalog.identities.len(), expected, "shader inventory changed");
     #[cfg(feature = "precompiled-shaders")]
     {
@@ -149,7 +146,7 @@ impl Catalog {
         let module = naga::front::wgsl::parse_str(source)
             .unwrap_or_else(|error| panic!("{}: {}", path.display(), error.emit_to_string(source)));
         // Retain the stricter portability gate of the resident source expander.
-        let capabilities = if name.starts_with("wgxtb_") || name == "gxtb_response_gamma_radial.wgsl" {
+        let capabilities = if name == "gxtb_response_gamma_radial.wgsl" {
             naga::valid::Capabilities::empty()
         } else {
             naga::valid::Capabilities::all()

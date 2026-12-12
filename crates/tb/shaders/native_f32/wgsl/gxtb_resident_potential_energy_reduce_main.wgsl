@@ -1,228 +1,272 @@
-// Device-resident g-xTB TB1--TB4 energy evaluation and reduction. Inputs are
-// the authoritative Mulliken state and packed static tables used by the fused
-// density-to-Fock graph, so the energy and Fock always refer to the same state.
+// Generated from Slang source `gxtb_resident_potential_energy_reduce_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-struct PotentialEnergyParams {
-    counts: vec4<u32>,
-    offsets0: vec4<u32>,
-    offsets1: vec4<u32>,
-    switch_values: vec4<f32>,
+struct ScfControl_std430_0
+{
+    @align(16) flags_0 : vec4<u32>,
+    @align(16) latch_0 : vec4<u32>,
+    @align(16) energy_0 : vec4<f32>,
+    @align(16) diagnostics_0 : vec4<f32>,
 };
 
-struct ScfControl {
-    flags: vec4<u32>,
-    latch: vec4<u32>,
-    energy: vec4<f32>,
-    diagnostics: vec4<f32>,
+@binding(1) @group(0) var<storage, read> control_0 : array<ScfControl_std430_0>;
+
+struct PotentialEnergyParams_std140_0
+{
+    @align(16) counts_0 : vec4<u32>,
+    @align(16) offsets0_0 : vec4<u32>,
+    @align(16) offsets1_0 : vec4<u32>,
+    @align(16) switch_values_0 : vec4<f32>,
 };
 
-struct AtomMullikenState {
-    charge_magnet: vec4<f32>,
-    dipole_charge: vec4<f32>,
-    dipole_magnet: vec4<f32>,
-    quadrupole_charge0: vec4<f32>,
-    quadrupole_charge1: vec4<f32>,
-    quadrupole_magnet0: vec4<f32>,
-    quadrupole_magnet1: vec4<f32>,
+@binding(0) @group(0) var<uniform> params_0 : PotentialEnergyParams_std140_0;
+@binding(2) @group(0) var<storage, read> shell_state_0 : array<vec4<f32>>;
+
+@binding(4) @group(0) var<storage, read> shell_to_atom_0 : array<u32>;
+
+struct AtomMullikenState_std430_0
+{
+    @align(16) charge_magnet_0 : vec4<f32>,
+    @align(16) dipole_charge_0 : vec4<f32>,
+    @align(16) dipole_magnet_0 : vec4<f32>,
+    @align(16) quadrupole_charge0_0 : vec4<f32>,
+    @align(16) quadrupole_charge1_0 : vec4<f32>,
+    @align(16) quadrupole_magnet0_0 : vec4<f32>,
+    @align(16) quadrupole_magnet1_0 : vec4<f32>,
 };
 
-struct AtomPotential {
-    dipole_charge: vec4<f32>, dipole_magnet: vec4<f32>,
-    quadrupole_charge0: vec4<f32>, quadrupole_charge1: vec4<f32>,
-    quadrupole_magnet0: vec4<f32>, quadrupole_magnet1: vec4<f32>,
+@binding(3) @group(0) var<storage, read> atom_state_0 : array<AtomMullikenState_std430_0>;
+
+@binding(5) @group(0) var<storage, read> static_data_0 : array<f32>;
+
+struct AtomPotential_std430_0
+{
+    @align(16) dipole_charge_1 : vec4<f32>,
+    @align(16) dipole_magnet_1 : vec4<f32>,
+    @align(16) quadrupole_charge0_1 : vec4<f32>,
+    @align(16) quadrupole_charge1_1 : vec4<f32>,
+    @align(16) quadrupole_magnet0_1 : vec4<f32>,
+    @align(16) quadrupole_magnet1_1 : vec4<f32>,
 };
 
-struct CompensatedF32 {
-    hi: f32,
-    lo: f32,
+@binding(8) @group(0) var<storage, read> aes_potential_0 : array<AtomPotential_std430_0>;
+
+@binding(7) @group(0) var<storage, read> aes_scalar_0 : array<f32>;
+
+@binding(6) @group(0) var<storage, read_write> output_energy_0 : array<vec2<f32>>;
+
+struct CompensatedF32_0
+{
+     hi_0 : f32,
+     lo_0 : f32,
 };
 
-@group(0) @binding(0) var<uniform> params: PotentialEnergyParams;
-@group(0) @binding(1) var<storage, read> control: ScfControl;
-@group(0) @binding(2) var<storage, read> shell_state: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> atom_state: array<AtomMullikenState>;
-@group(0) @binding(4) var<storage, read> shell_to_atom: array<u32>;
-@group(0) @binding(5) var<storage, read> static_data: array<f32>;
-@group(0) @binding(6) var<storage, read_write> output_energy: array<vec2<f32>>;
-@group(0) @binding(7) var<storage, read> aes_scalar: array<f32>;
-@group(0) @binding(8) var<storage, read> aes_potential: array<AtomPotential>;
+fn make_ds_0( hi_1 : f32,  lo_1 : f32) -> CompensatedF32_0
+{
+    var result_0 : CompensatedF32_0;
+    result_0.hi_0 = 0.0f;
+    result_0.lo_0 = 0.0f;
+    result_0.hi_0 = hi_1;
+    result_0.lo_0 = lo_1;
+    return result_0;
+}
 
-var<workgroup> partial_hi: array<f32, 256>;
-var<workgroup> partial_lo: array<f32, 256>;
-
-const ERF_P: f32 = 0.32759109139442444;
-const ERF_A1: f32 = 0.25482958555221558;
-const ERF_A2: f32 = -0.2844967246055603;
-const ERF_A3: f32 = 1.42141377925872803;
-const ERF_A4: f32 = -1.45315206050872803;
-const ERF_A5: f32 = 1.06140542030334473;
-
-fn portable_erf(value: f32) -> f32 {
-    let magnitude = abs(value);
-    if (magnitude == 0.0) {
-        return 0.0;
+fn portable_erf_0( value_0 : f32) -> f32
+{
+    var _S1 : f32 = abs(value_0);
+    if(_S1 == 0.0f)
+    {
+        return 0.0f;
     }
-    let t = 1.0 / (1.0 + ERF_P * magnitude);
-    let polynomial = t * (
-        ERF_A1 + t * (ERF_A2 + t * (ERF_A3 + t * (ERF_A4 + t * ERF_A5))));
-    let result = 1.0 - polynomial * exp(-magnitude * magnitude);
-    return select(result, -result, value < 0.0);
+    var _S2 : f32 = 1.0f / (1.0f + 0.32759109139442444f * _S1);
+    var _S3 : f32 = 1.0f - _S2 * (0.25482958555221558f + _S2 * (-0.2844967246055603f + _S2 * (1.42141377925872803f + _S2 * (-1.45315206050872803f + _S2 * 1.06140542030334473f)))) * exp(- _S1 * _S1);
+    return select(_S3, - _S3, value_0 < 0.0f);
 }
 
-fn first_order_switch(charge: f32) -> f32 {
-    let x = params.switch_values.x;
-    let offset = params.switch_values.y;
-    let weight = params.switch_values.z * params.switch_values.w;
-    return 1.0 + weight * (
-        portable_erf((charge - offset) * x)
-        + portable_erf((charge + offset) * x));
+fn first_order_switch_0( charge_0 : f32) -> f32
+{
+    var _S4 : f32 = params_0.switch_values_0.x;
+    var _S5 : f32 = params_0.switch_values_0.y;
+    return 1.0f + params_0.switch_values_0.z * params_0.switch_values_0.w * (portable_erf_0((charge_0 - _S5) * _S4) + portable_erf_0((charge_0 + _S5) * _S4));
 }
 
-fn make_ds(hi: f32, lo: f32) -> CompensatedF32 {
-    var result: CompensatedF32;
-    result.hi = hi;
-    result.lo = lo;
-    return result;
+fn rounded_0( value_1 : f32) -> f32
+{
+    return (bitcast<f32>((((bitcast<u32>((value_1))) ^ ((params_0.counts_0.w))))));
 }
 
-// Match the total-energy kernel's TwoSum rounding boundaries. The uniform
-// mask is zero; its opacity prevents Metal fast-math from deleting low parts.
-fn rounded(value: f32) -> f32 {
-    return bitcast<f32>(bitcast<u32>(value) ^ params.counts.w);
+fn two_sum_0( a_0 : f32,  b_0 : f32) -> CompensatedF32_0
+{
+    var _S6 : f32 = rounded_0(a_0 + b_0);
+    var _S7 : f32 = rounded_0(_S6 - a_0);
+    return make_ds_0(_S6, rounded_0(rounded_0(a_0 - rounded_0(_S6 - _S7)) + rounded_0(b_0 - _S7)));
 }
 
-fn two_sum(a: f32, b: f32) -> CompensatedF32 {
-    let sum = rounded(a + b);
-    let part = rounded(sum - a);
-    let a_error = rounded(a - rounded(sum - part));
-    let b_error = rounded(b - part);
-    return make_ds(sum, rounded(a_error + b_error));
+fn add_ds_0( lhs_0 : CompensatedF32_0,  rhs_0 : CompensatedF32_0) -> CompensatedF32_0
+{
+    var _S8 : CompensatedF32_0 = two_sum_0(lhs_0.hi_0, rhs_0.hi_0);
+    return two_sum_0(_S8.hi_0, rounded_0(rounded_0(_S8.lo_0 + lhs_0.lo_0) + rhs_0.lo_0));
 }
 
-fn add_ds(lhs: CompensatedF32, rhs: CompensatedF32) -> CompensatedF32 {
-    let sum = two_sum(lhs.hi, rhs.hi);
-    return two_sum(sum.hi, rounded(rounded(sum.lo + lhs.lo) + rhs.lo));
+fn add_scalar_0( value_2 : CompensatedF32_0,  scalar_0 : f32) -> CompensatedF32_0
+{
+    return add_ds_0(value_2, make_ds_0(scalar_0, 0.0f));
 }
 
-fn add_scalar(value: CompensatedF32, scalar: f32) -> CompensatedF32 {
-    return add_ds(value, make_ds(scalar, 0.0));
-}
+var<workgroup> partial_hi_0 : array<f32, i32(256)>;
 
-// Workgroup (x, y) owns target shells [256x, 256x+256) against source shells
-// [256y, 256y+256); the y = 0 column also owns the local terms and the AES
-// atoms [256x, 256x+256). Each group writes one compensated partial at
-// y * groups.x + x; gxtb_resident_total_energy_reduce_main folds them in index
-// order, so the energy does not depend on scheduling.
-@compute @workgroup_size(256, 1, 1)
-fn gxtb_resident_potential_energy_reduce_main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(num_workgroups) groups: vec3<u32>,
-    @builtin(local_invocation_id) local: vec3<u32>,
-) {
-    if (control.flags.x == 0u) {
+var<workgroup> partial_lo_0 : array<f32, i32(256)>;
+
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(256, 1, 1)
+fn gxtb_resident_potential_energy_reduce_main( _S9 : computeInput_0, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_id) local_0 : vec3<u32>)
+{
+    if((control_0[i32(0)].flags_0.x) == u32(0))
+    {
         return;
     }
-    let lane = local.x;
-    let shell_count = params.counts.x;
-    let onsite_offset = params.offsets0.x;
-    let offsite_offset = params.offsets0.y;
-    let second_offset = params.offsets0.z;
-    let third_gamma_offset = params.offsets0.w;
-    let third_tau_offset = params.offsets1.x;
-    let fourth_offset = params.offsets1.y;
-    let owner = group.y == 0u;
-    let source_start = group.y * 256u;
-    let source_end = min(shell_count, source_start + 256u);
-
-    var local_sum = make_ds(0.0, 0.0);
-    let shell = group.x * 256u + lane;
-    if (shell < shell_count) {
-        let charge = shell_state[shell].x;
-        if (owner) {
-            let atom_charge = atom_state[shell_to_atom[shell]].charge_magnet.x;
-            let first_energy = charge * (
-                static_data[onsite_offset + shell] * first_order_switch(atom_charge)
-                + static_data[offsite_offset + shell]);
-            local_sum = add_scalar(local_sum, first_energy);
+    var _S10 : u32 = local_0.x;
+    var _S11 : u32 = params_0.counts_0.x;
+    var _S12 : u32 = params_0.offsets0_0.x;
+    var _S13 : u32 = params_0.offsets0_0.y;
+    var _S14 : u32 = params_0.offsets0_0.z;
+    var _S15 : u32 = params_0.offsets0_0.w;
+    var _S16 : u32 = params_0.offsets1_0.x;
+    var _S17 : u32 = params_0.offsets1_0.y;
+    var _S18 : u32 = group_0.y;
+    var _S19 : bool = _S18 == u32(0);
+    var _S20 : u32 = _S18 * u32(256);
+    var _S21 : u32 = min(_S11, _S20 + u32(256));
+    var local_sum_0 : CompensatedF32_0 = make_ds_0(0.0f, 0.0f);
+    var _S22 : u32 = group_0.x;
+    var _S23 : u32 = _S22 * u32(256) + _S10;
+    var local_sum_1 : CompensatedF32_0;
+    var stride_0 : u32;
+    if(_S23 < _S11)
+    {
+        var _S24 : f32 = shell_state_0[_S23].x;
+        if(_S19)
+        {
+            local_sum_1 = add_scalar_0(local_sum_0, _S24 * (static_data_0[_S12 + _S23] * first_order_switch_0(atom_state_0[shell_to_atom_0[_S23]].charge_magnet_0.x) + static_data_0[_S13 + _S23]));
         }
-
-        var second_potential = 0.0;
-        for (var source = source_start; source < source_end; source = source + 1u) {
-            second_potential = fma(
-                static_data[second_offset + source * shell_count + shell],
-                shell_state[source].x,
-                second_potential);
+        else
+        {
+            local_sum_1 = local_sum_0;
         }
-        local_sum = add_scalar(local_sum, 0.5 * charge * second_potential);
-
-        if (params.counts.z != 0u) {
-            var row_contraction = 0.0;
-            for (var source = source_start; source < source_end; source = source + 1u) {
-                row_contraction = fma(
-                    static_data[third_tau_offset + shell * shell_count + source],
-                    shell_state[source].x,
-                    row_contraction);
+        stride_0 = _S20;
+        var second_potential_0 : f32 = 0.0f;
+        for(;;)
+        {
+            if(stride_0 < _S21)
+            {
             }
-            let third_energy = static_data[third_gamma_offset + shell]
-                * charge * charge * row_contraction / 3.0;
-            local_sum = add_scalar(local_sum, third_energy);
-        }
-
-        if (owner) {
-            let charge2 = charge * charge;
-            local_sum = add_scalar(
-                local_sum,
-                charge2 * charge2 * static_data[fourth_offset + shell] / 24.0,
-            );
-        }
-        if (params.offsets1.w != 0u) {
-            let magnet = shell_state[shell].y;
-            let spin_offset = params.offsets1.z;
-            var spin_potential = 0.0;
-            for (var source = source_start; source < source_end; source = source + 1u) {
-                spin_potential = fma(
-                    static_data[spin_offset + source * shell_count + shell],
-                    shell_state[source].y,
-                    spin_potential);
+            else
+            {
+                break;
             }
-            local_sum = add_scalar(local_sum, 0.5 * magnet * spin_potential);
+            var _S25 : f32 = fma(static_data_0[_S14 + stride_0 * _S11 + _S23], shell_state_0[stride_0].x, second_potential_0);
+            stride_0 = stride_0 + u32(1);
+            second_potential_0 = _S25;
+        }
+        var local_sum_2 : CompensatedF32_0 = add_scalar_0(local_sum_1, 0.5f * _S24 * second_potential_0);
+        var spin_potential_0 : f32;
+        if((params_0.counts_0.z) != u32(0))
+        {
+            stride_0 = _S20;
+            spin_potential_0 = 0.0f;
+            for(;;)
+            {
+                if(stride_0 < _S21)
+                {
+                }
+                else
+                {
+                    break;
+                }
+                var _S26 : f32 = fma(static_data_0[_S16 + _S23 * _S11 + stride_0], shell_state_0[stride_0].x, spin_potential_0);
+                stride_0 = stride_0 + u32(1);
+                spin_potential_0 = _S26;
+            }
+            local_sum_1 = add_scalar_0(local_sum_2, static_data_0[_S15 + _S23] * _S24 * _S24 * spin_potential_0 / 3.0f);
+        }
+        else
+        {
+            local_sum_1 = local_sum_2;
+        }
+        if(_S19)
+        {
+            var _S27 : f32 = _S24 * _S24;
+            local_sum_1 = add_scalar_0(local_sum_1, _S27 * _S27 * static_data_0[_S17 + _S23] / 24.0f);
+        }
+        if((params_0.offsets1_0.w) != u32(0))
+        {
+            var _S28 : f32 = shell_state_0[_S23].y;
+            var _S29 : u32 = params_0.offsets1_0.z;
+            stride_0 = _S20;
+            spin_potential_0 = 0.0f;
+            for(;;)
+            {
+                if(stride_0 < _S21)
+                {
+                }
+                else
+                {
+                    break;
+                }
+                var _S30 : f32 = fma(static_data_0[_S29 + stride_0 * _S11 + _S23], shell_state_0[stride_0].y, spin_potential_0);
+                stride_0 = stride_0 + u32(1);
+                spin_potential_0 = _S30;
+            }
+            local_sum_1 = add_scalar_0(local_sum_1, 0.5f * _S28 * spin_potential_0);
         }
     }
-    // ref/tblite/src/tblite/coulomb/multipole.f90::get_energy_aes:
-    // E = 1/2 M.V for the symmetric bilinear operator. All five released
-    // g-xTB rank blocks obey this identity at fixed geometry/CN scaling.
-    // Atomic moments are Fortran ordered; the potential uses native order.
-    let atom = group.x * 256u + lane;
-    if (owner && atom < params.counts.y) {
-        let m = atom_state[atom];
-        let v = aes_potential[atom];
-        var aes = m.charge_magnet.x * aes_scalar[atom];
-        aes += dot(m.dipole_charge.xyz, v.dipole_charge.xyz);
-        aes += dot(m.quadrupole_charge0.xywz, v.quadrupole_charge0);
-        aes += dot(m.quadrupole_charge1.xy, v.quadrupole_charge1.xy);
-        local_sum = add_scalar(local_sum, 0.5 * aes);
+    else
+    {
+        local_sum_1 = local_sum_0;
     }
-    partial_hi[lane] = local_sum.hi;
-    partial_lo[lane] = local_sum.lo;
+    var _S31 : bool;
+    if(_S19)
+    {
+        _S31 = _S23 < (params_0.counts_0.y);
+    }
+    else
+    {
+        _S31 = false;
+    }
+    if(_S31)
+    {
+        var _S32 : AtomMullikenState_std430_0 = atom_state_0[_S23];
+        var _S33 : AtomPotential_std430_0 = aes_potential_0[_S23];
+        local_sum_1 = add_scalar_0(local_sum_1, 0.5f * (_S32.charge_magnet_0.x * aes_scalar_0[_S23] + dot(_S32.dipole_charge_0.xyz, _S33.dipole_charge_1.xyz) + dot(_S32.quadrupole_charge0_0.xywz, _S33.quadrupole_charge0_1) + dot(_S32.quadrupole_charge1_0.xy, _S33.quadrupole_charge1_1.xy)));
+    }
+    partial_hi_0[_S10] = local_sum_1.hi_0;
+    partial_lo_0[_S10] = local_sum_1.lo_0;
     workgroupBarrier();
-
-    var stride = 128u;
-    loop {
-        if (stride == 0u) {
+    stride_0 = u32(128);
+    for(;;)
+    {
+        if(stride_0 == u32(0))
+        {
             break;
         }
-        if (lane < stride) {
-            let combined = add_ds(
-                make_ds(partial_hi[lane], partial_lo[lane]),
-                make_ds(partial_hi[lane + stride], partial_lo[lane + stride]),
-            );
-            partial_hi[lane] = combined.hi;
-            partial_lo[lane] = combined.lo;
+        if(_S10 < stride_0)
+        {
+            var _S34 : u32 = _S10 + stride_0;
+            var _S35 : CompensatedF32_0 = add_ds_0(make_ds_0(partial_hi_0[_S10], partial_lo_0[_S10]), make_ds_0(partial_hi_0[_S34], partial_lo_0[_S34]));
+            partial_hi_0[_S10] = _S35.hi_0;
+            partial_lo_0[_S10] = _S35.lo_0;
         }
         workgroupBarrier();
-        stride = stride / 2u;
+        stride_0 = stride_0 / u32(2);
     }
-    if (lane == 0u) {
-        output_energy[group.y * groups.x + group.x] = vec2<f32>(partial_hi[0], partial_lo[0]);
+    if(_S10 == u32(0))
+    {
+        output_energy_0[_S18 * _S9.grid_0.x + _S22] = vec2<f32>(partial_hi_0[i32(0)], partial_lo_0[i32(0)]);
     }
+    return;
 }

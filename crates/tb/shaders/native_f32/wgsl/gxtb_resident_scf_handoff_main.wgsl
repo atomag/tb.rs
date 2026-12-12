@@ -1,37 +1,66 @@
-@group(0) @binding(0) var<storage, read> complete_fock: array<f32>;
-@group(0) @binding(1) var<storage, read_write> current_fock: array<f32>;
-@group(0) @binding(2) var<storage, read> spectral_state: array<u32>;
-@group(0) @binding(3) var<storage, read_write> external_status: array<u32>;
-@group(0) @binding(4) var<storage, read> orthogonalizer_status: array<u32>;
-@group(0) @binding(5) var<storage, read> complete_fock_beta: array<f32>;
-@group(0) @binding(6) var<storage, read> spectral_state_beta: array<u32>;
+// Generated from Slang source `gxtb_resident_scf_handoff_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-@compute @workgroup_size(64)
-fn gxtb_resident_scf_handoff_main(
-    @builtin(global_invocation_id) gid: vec3<u32>,
-    @builtin(num_workgroups) nwg: vec3<u32>,
-) {
-    let id = vec3<u32>(gid.y * nwg.x * 64u + gid.x, 0u, 0u);
-    let src_len = arrayLength(&complete_fock);
-    let dst_len = arrayLength(&current_fock);
-    if (src_len == 2u * dst_len) {
-        if (id.x < dst_len) {
-            current_fock[id.x] = complete_fock[dst_len + id.x];
+@binding(0) @group(0) var<storage, read> complete_fock_0 : array<f32>;
+
+@binding(1) @group(0) var<storage, read_write> current_fock_0 : array<f32>;
+
+@binding(5) @group(0) var<storage, read> complete_fock_beta_0 : array<f32>;
+
+@binding(3) @group(0) var<storage, read_write> external_status_0 : array<u32>;
+
+@binding(4) @group(0) var<storage, read> orthogonalizer_status_0 : array<u32>;
+
+@binding(2) @group(0) var<storage, read> spectral_state_0 : array<u32>;
+
+@binding(6) @group(0) var<storage, read> spectral_state_beta_0 : array<u32>;
+
+fn complete_fock_length_0() -> u32
+{
+    var _S1 : vec2<u32> = vec2<u32>(arrayLength(&complete_fock_0), 4);
+    return _S1.x;
+}
+
+fn current_fock_length_0() -> u32
+{
+    var _S2 : vec2<u32> = vec2<u32>(arrayLength(&current_fock_0), 4);
+    return _S2.x;
+}
+
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_resident_scf_handoff_main( _S3 : computeInput_0, @builtin(global_invocation_id) gid_0 : vec3<u32>)
+{
+    var _S4 : u32 = gid_0.y * _S3.grid_0.x * u32(64) + gid_0.x;
+    var _S5 : u32 = complete_fock_length_0();
+    var _S6 : u32 = current_fock_length_0();
+    if(_S5 == (u32(2) * _S6))
+    {
+        if(_S4 < _S6)
+        {
+            current_fock_0[_S4] = complete_fock_0[_S6 + _S4];
         }
         return;
     }
-    if (id.x < src_len) {
-        current_fock[id.x] = complete_fock[id.x];
-        if (dst_len >= 2u * src_len) {
-            current_fock[src_len + id.x] = complete_fock_beta[id.x];
+    if(_S4 < _S5)
+    {
+        current_fock_0[_S4] = complete_fock_0[_S4];
+        if(_S6 >= (u32(2) * _S5))
+        {
+            current_fock_0[_S5 + _S4] = complete_fock_beta_0[_S4];
         }
     }
-    if (id.x == 0u) {
-        external_status[0] = orthogonalizer_status[0];
-        // Jacobi exposes [error, active, sweeps, converged].
-        let err0 = spectral_state[0];
-        let err1 = spectral_state_beta[0];
-        external_status[2] = select(err0, err1, err0 == 0u);
-        external_status[3] = spectral_state[1] | spectral_state_beta[1];
+    if(_S4 == u32(0))
+    {
+        external_status_0[i32(0)] = orthogonalizer_status_0[i32(0)];
+        var _S7 : u32 = spectral_state_0[i32(0)];
+        external_status_0[i32(2)] = select(_S7, spectral_state_beta_0[i32(0)], _S7 == u32(0));
+        external_status_0[i32(3)] = (spectral_state_0[i32(1)] | (spectral_state_beta_0[i32(1)]));
     }
+    return;
 }

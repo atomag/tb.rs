@@ -1,60 +1,114 @@
-// Canonical direct WGSL source: gxtb_resident_response_contract_main.wgsl
-// Analytical geometry coefficients contracted with resident electronic sources.
-// One workgroup owns one output row: no floating-point atomics or host reduction.
-struct Params { rows: u32, accumulate: u32, source_count: u32, rounding_mask: u32, };
-struct Term { sources: vec2<u32>, coefficient: vec2<f32>, };
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> offsets: array<u32>;
-@group(0) @binding(2) var<storage, read> terms: array<Term>;
-@group(0) @binding(3) var<storage, read> sources: array<vec2<f32>>;
-@group(0) @binding(4) var<storage, read_write> result: array<vec2<f32>>;
-var<workgroup> partial: array<vec2<f32>, 64>;
+// Generated from Slang source `gxtb_resident_response_contract_main.slang`.
+// Regenerate with `cargo xtask shaders generate`; edit the `.slang` source only.
 
-// Same opaque-zero rounding barriers as the maintained resident energy owner.
-fn rounded(value: f32) -> f32 {
-    return bitcast<f32>(bitcast<u32>(value) ^ params.rounding_mask);
-}
-fn two_sum(a: f32, b: f32) -> vec2<f32> {
-    let sum = rounded(a + b);
-    let part = rounded(sum - a);
-    return vec2<f32>(sum, rounded(rounded(a - rounded(sum - part)) + rounded(b - part)));
-}
-fn add_ds(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let sum = two_sum(a.x, b.x);
-    return two_sum(sum.x, rounded(rounded(sum.y + a.y) + b.y));
-}
-fn mul_scalar(a: vec2<f32>, b: f32) -> vec2<f32> {
-    let product = rounded(a.x * b);
-    return two_sum(product, rounded(fma(a.x, b, -product) + a.y * b));
-}
-fn mul_ds(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    return add_ds(mul_scalar(a, b.x), mul_scalar(a, b.y));
+struct Params_std140_0
+{
+    @align(16) rows_0 : u32,
+    @align(4) accumulate_0 : u32,
+    @align(8) source_count_0 : u32,
+    @align(4) rounding_mask_0 : u32,
+};
+
+@binding(0) @group(0) var<uniform> params_0 : Params_std140_0;
+@binding(1) @group(0) var<storage, read> offsets_0 : array<u32>;
+
+struct Term_std430_0
+{
+    @align(8) sources_0 : vec2<u32>,
+    @align(8) coefficient_0 : vec2<f32>,
+};
+
+@binding(2) @group(0) var<storage, read> terms_0 : array<Term_std430_0>;
+
+@binding(3) @group(0) var<storage, read> sources_1 : array<vec2<f32>>;
+
+@binding(4) @group(0) var<storage, read_write> result_0 : array<vec2<f32>>;
+
+fn rounded_0( value_0 : f32) -> f32
+{
+    return (bitcast<f32>((((bitcast<u32>((value_0))) ^ ((params_0.rounding_mask_0))))));
 }
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_resident_response_contract_main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
-    let row = group.x;
-    if row >= params.rows { return; }
-    var sum = vec2<f32>(0.0);
-    for (var index = offsets[row] + lane; index < offsets[row + 1u]; index += 64u) {
-        let term = terms[index];
-        sum = add_ds(sum, mul_ds(term.coefficient,
-            mul_ds(sources[term.sources.x], sources[term.sources.y])));
+fn two_sum_0( a_0 : f32,  b_0 : f32) -> vec2<f32>
+{
+    var _S1 : f32 = rounded_0(a_0 + b_0);
+    var _S2 : f32 = rounded_0(_S1 - a_0);
+    return vec2<f32>(_S1, rounded_0(rounded_0(a_0 - rounded_0(_S1 - _S2)) + rounded_0(b_0 - _S2)));
+}
+
+fn mul_scalar_0( a_1 : vec2<f32>,  b_1 : f32) -> vec2<f32>
+{
+    var _S3 : f32 = a_1.x;
+    var _S4 : f32 = rounded_0(_S3 * b_1);
+    return two_sum_0(_S4, rounded_0(fma(_S3, b_1, - _S4) + a_1.y * b_1));
+}
+
+fn add_ds_0( a_2 : vec2<f32>,  b_2 : vec2<f32>) -> vec2<f32>
+{
+    var _S5 : vec2<f32> = two_sum_0(a_2.x, b_2.x);
+    return two_sum_0(_S5.x, rounded_0(rounded_0(_S5.y + a_2.y) + b_2.y));
+}
+
+fn mul_ds_0( a_3 : vec2<f32>,  b_3 : vec2<f32>) -> vec2<f32>
+{
+    return add_ds_0(mul_scalar_0(a_3, b_3.x), mul_scalar_0(a_3, b_3.y));
+}
+
+var<workgroup> partial_0 : array<vec2<f32>, i32(64)>;
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_resident_response_contract_main(@builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+{
+    var _S6 : u32 = group_0.x;
+    if(_S6 >= (params_0.rows_0))
+    {
+        return;
     }
-    partial[lane] = sum;
+    var _S7 : u32 = offsets_0[_S6] + lane_0;
+    var sum_0 : vec2<f32> = vec2<f32>(0.0f);
+    var index_0 : u32 = _S7;
+    for(;;)
+    {
+        if(index_0 < offsets_0[_S6 + u32(1)])
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S8 : Term_std430_0 = terms_0[index_0];
+        var _S9 : vec2<f32> = add_ds_0(sum_0, mul_ds_0(_S8.coefficient_0, mul_ds_0(sources_1[_S8.sources_0.x], sources_1[_S8.sources_0.y])));
+        var index_1 : u32 = index_0 + u32(64);
+        sum_0 = _S9;
+        index_0 = index_1;
+    }
+    partial_0[lane_0] = sum_0;
     workgroupBarrier();
-    var stride = 32u;
-    loop {
-        if stride == 0u { break; }
-        if lane < stride { partial[lane] = add_ds(partial[lane], partial[lane + stride]); }
+    var stride_0 : u32 = u32(32);
+    for(;;)
+    {
+        if(stride_0 == u32(0))
+        {
+            break;
+        }
+        if(lane_0 < stride_0)
+        {
+            partial_0[lane_0] = add_ds_0(partial_0[lane_0], partial_0[lane_0 + stride_0]);
+        }
         workgroupBarrier();
-        stride /= 2u;
+        stride_0 = stride_0 / u32(2);
     }
-    if lane == 0u {
-        if params.accumulate == 0u { result[row] = partial[0]; }
-        else { result[row] = add_ds(result[row], partial[0]); }
+    if(lane_0 == u32(0))
+    {
+        if((params_0.accumulate_0) == u32(0))
+        {
+            result_0[_S6] = partial_0[i32(0)];
+        }
+        else
+        {
+            result_0[_S6] = add_ds_0(result_0[_S6], partial_0[i32(0)]);
+        }
     }
+    return;
 }
