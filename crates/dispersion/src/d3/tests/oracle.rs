@@ -135,6 +135,18 @@ fn lawrencium_matches_simple_dftd3_v1_2_1() {
     );
 }
 
+fn periodic_co() -> Structure {
+    let lattice_length = 12.0 * ANGSTROM_TO_BOHR;
+    structure_from_angstrom(
+        vec![Element::Carbon, Element::Oxygen],
+        &[[0.0, 0.0, 0.0], [1.4, 0.2, 0.1]],
+    )
+    .with_lattice(
+        Lattice::new(Matrix3::identity() * lattice_length),
+        PeriodicBoundary::Bulk,
+    )
+}
+
 #[test]
 fn periodic_damping_families_match_simple_dftd3() {
     // Fresh standalone simple-dftd3 v1.2.1 CLI references on this exact POSCAR
@@ -234,16 +246,7 @@ fn periodic_damping_families_match_simple_dftd3() {
         ),
     ];
 
-    let lattice_length = 12.0 * ANGSTROM_TO_BOHR;
-    let structure = structure_from_angstrom(
-        vec![Element::Carbon, Element::Oxygen],
-        &[[0.0, 0.0, 0.0], [1.4, 0.2, 0.1]],
-    )
-    .with_lattice(
-        Lattice::new(Matrix3::identity() * lattice_length),
-        PeriodicBoundary::Bulk,
-    );
-
+    let structure = periodic_co();
     for (scheme, expected_energy, expected_gradient, expected_virial) in references {
         let d3 = D3Dispersion::for_method_with_damping("PBE", scheme, &structure)
             .unwrap()
@@ -274,17 +277,19 @@ fn periodic_damping_families_match_simple_dftd3() {
 }
 
 #[test]
-fn tblite_default_cutoffs_match_simple_dftd3_v1_2_1() {
-    // Oracle: direct simple-dftd3 v1.2.1 module call with
-    // realspace_cutoff(cn=25, disp2=50, disp3=25), matching tblite exactly.
+fn tblite_default_cutoffs_match_simple_dftd3() {
+    // Energy, virial and pairwise references use simple-dftd3 v1.2.1.
     const EXPECTED_ENERGY: Real = -4.130_861_880_838_156_7e-4;
+    // v1.2.1 omitted the ATM weight for repeated indices in Cartesian gradients.
+    // dftd3.interface 1.7.0, RationalDampingParam(method="PBE", atm=True),
+    // set_realspace_cutoff(disp2=50, disp3=25, cn=25).
     const EXPECTED_GRADIENT: [Real; 6] = [
-        -1.166_357_233_563_177_1e-6,
-        -1.757_421_988_137_270_2e-7,
-        -8.814_806_185_366_421e-8,
-        1.166_357_233_563_177_1e-6,
-        1.757_421_988_137_270_2e-7,
-        8.814_806_185_366_421e-8,
+        -1.303_390_934_998_049_0e-6,
+        -1.925_880_477_434_703_7e-7,
+        -9.644_432_017_510_739_5e-8,
+        1.303_390_934_998_049_0e-6,
+        1.925_880_477_434_704_3e-7,
+        9.644_432_017_510_742_2e-8,
     ];
     const EXPECTED_VIRIAL: [Real; 9] = [
         1.206_947_392_732_181_6e-5,
@@ -310,15 +315,7 @@ fn tblite_default_cutoffs_match_simple_dftd3_v1_2_1() {
         1.038_365_367_306_159_9e-8,
     ];
 
-    let lattice_length = 12.0 * ANGSTROM_TO_BOHR;
-    let structure = structure_from_angstrom(
-        vec![Element::Carbon, Element::Oxygen],
-        &[[0.0, 0.0, 0.0], [1.4, 0.2, 0.1]],
-    )
-    .with_lattice(
-        Lattice::new(Matrix3::identity() * lattice_length),
-        PeriodicBoundary::Bulk,
-    );
+    let structure = periodic_co();
     let d3 = D3Dispersion::pbe_bj(&structure).unwrap();
     assert_eq!(d3.cutoff(), D3Cutoff::new(25.0, 50.0, 25.0));
     let (energy, gradient, virial) = d3.energy_gradient_sigma(&structure).unwrap();
@@ -353,4 +350,34 @@ fn tblite_default_cutoffs_match_simple_dftd3_v1_2_1() {
         &EXPECTED_NONADDITIVE,
         3.0e-15,
     );
+}
+
+#[test]
+fn periodic_bj_gradient_differentiates_repeated_image_energy() {
+    // With two atoms per cell, every ATM triangle repeats a basis index.
+    // Displace oxygen by at most 0.002 bohr so no image crosses a cutoff.
+    let structure = periodic_co();
+    let h = 1.0e-3;
+    for cutoff in [D3Cutoff::default(), D3Cutoff::new(40.0, 60.0, 40.0)] {
+        let d3 = D3Dispersion::pbe_bj(&structure)
+            .unwrap()
+            .with_cutoff(cutoff)
+            .unwrap();
+        let (_, gradient, _) = d3.energy_gradient_sigma(&structure).unwrap();
+        for axis in 0..3 {
+            let energy = |delta: Real| {
+                let mut displaced = structure.clone();
+                displaced.positions[1][axis] += delta;
+                d3.energy(&displaced).unwrap()
+            };
+            let derivative = (8.0 * (energy(h) - energy(-h))
+                - (energy(2.0 * h) - energy(-2.0 * h)))
+                / (12.0 * h);
+            let actual = gradient[[1, axis]];
+            assert!(
+                (actual - derivative).abs() <= 3.0e-13,
+                "{cutoff:?}, axis {axis}: gradient {actual:e}, finite difference {derivative:e}"
+            );
+        }
+    }
 }

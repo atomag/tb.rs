@@ -6,6 +6,8 @@
 //! two-body damping, and ATM kernels follow simple-dftd3 v1.2.1 commit
 //! `3425201769e7c56e98e3831f9bdb7be71cfaec0d`. CPU CSO and Z damping follow tagged
 //! simple-dftd3 v1.6.0 commit `6004cfd62ad2a248ad32167392bd08c674da6161`.
+//! Periodic BJ gradients include the ATM correction from simple-dftd3 #180.
+//! The energy and Cartesian gradient use the same weights for repeated atom indices.
 //! The calculator integration follows `ref/tblite/src/tblite/disp/d3.f90`: D3 is entirely
 //! non-SCF, uses exponential coordination numbers, and contributes no electronic potential.
 

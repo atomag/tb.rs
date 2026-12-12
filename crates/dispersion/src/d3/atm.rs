@@ -1,9 +1,10 @@
 // This file is part of ctb.rs.
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
-// Exact translation of simple-dftd3 v1.2.1
+// Based on simple-dftd3 v1.2.1
 // src/dftd3/damping/atm.f90
 // (commit 3425201769e7c56e98e3831f9bdb7be71cfaec0d).
+// The damping family selects the Cartesian gradient weights from v1.2.1 or upstream fix #180.
 
 use mctc::env::Real;
 use mctc::io::Structure;

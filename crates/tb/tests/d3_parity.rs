@@ -1,7 +1,8 @@
 //! D3 parity: molecular energy and gradient against released `dftd3` 1.6.0
 //! (fixture generated with `dftd3.interface.DispersionModel` and
 //! `RationalDampingParam`; package version and parameters are embedded), and
-//! periodic energy, gradient, and virial against simple-dftd3 v1.2.1.
+//! periodic energy and virial against simple-dftd3 v1.2.1.
+//! The periodic gradient uses the corrected ATM weights from dftd3 1.7.0.
 
 use dispersion::d3::{D3Cutoff, D3Dispersion, D3Parameters};
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
@@ -89,13 +90,15 @@ fn rational_d3_energy_and_gradient_match_released_library() {
 
 fn periodic_energy_gradient_and_virial_match_simple_dftd3() {
     const EXPECTED_ENERGY: f64 = -4.133_011_458_205_098_9e-4;
+    // dftd3.interface 1.7.0, RationalDampingParam(method="PBE", atm=True),
+    // set_realspace_cutoff(disp2=60, disp3=40, cn=40).
     const EXPECTED_GRADIENT: [f64; 6] = [
-        -1.453_109_027_385_302_1e-6,
-        -2.464_018_272_222_743_6e-7,
-        -1.234_701_903_169_893_0e-7,
-        1.453_109_027_385_302_1e-6,
-        2.464_018_272_222_743_6e-7,
-        1.234_701_903_169_893_6e-7,
+        -1.446_456_491_542_575_7e-6,
+        -2.278_029_951_562_106_9e-7,
+        -1.140_479_490_492_311_9e-7,
+        1.446_456_491_542_575_7e-6,
+        2.278_029_951_562_106_9e-7,
+        1.140_479_490_492_311_9e-7,
     ];
     const EXPECTED_VIRIAL: [f64; 9] = [
         1.328_086_897_142_323_1e-5,
