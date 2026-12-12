@@ -32,14 +32,19 @@ fn add_ds_0( a_1 : vec2<f32>,  b_1 : vec2<f32>) -> vec2<f32>
     return two_sum_0(_S3.x, rounded_0(rounded_0(_S3.y + a_1.y) + b_1.y));
 }
 
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
 @compute
 @workgroup_size(64, 1, 1)
-fn gxtb_response_exchange_combine_main(@builtin(global_invocation_id) gid_0 : vec3<u32>)
+fn gxtb_response_exchange_combine_main( _S4 : computeInput_0, @builtin(global_invocation_id) gid_0 : vec3<u32>)
 {
-    var _S4 : u32 = gid_0.x;
-    if(_S4 < (params_0.n_0 * params_0.n_0))
+    var _S5 : u32 = gid_0.x + gid_0.y * _S4.grid_0.x * u32(64);
+    if(_S5 < (params_0.n_0 * params_0.n_0))
     {
-        accumulator_0[_S4] = add_ds_0(accumulator_0[_S4], product_0[_S4]);
+        accumulator_0[_S5] = add_ds_0(accumulator_0[_S5], product_0[_S5]);
     }
     return;
 }

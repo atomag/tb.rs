@@ -21,20 +21,23 @@ ndarray.workspace = true
 nalgebra.workspace = true
 libm.workspace = true
 bytemuck = { workspace = true, optional = true }
-wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "metal", "vulkan", "dx12", "gles", "webgpu"] }
 pollster = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.11"
+wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "spirv", "naga-ir", "metal", "vulkan", "dx12", "gles"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "gles", "webgpu"] }
 
 [features]
 default = []
-webgpu = ["dep:bytemuck", "dep:wgpu", "dep:pollster"]
-precompiled-shaders = ["webgpu", "wgpu/spirv", "dep:naga"]
+webgpu = ["dep:bytemuck", "dep:wgpu", "dep:pollster", "dep:naga"]
+precompiled-shaders = ["webgpu", "wgpu/spirv", "naga/spv-out"]
 external-shader-pack = ["precompiled-shaders"]
 
 [build-dependencies]
-naga = { workspace = true, features = ["spv-out"], optional = true }
+naga = { workspace = true, features = ["spv-in"], optional = true }
 
 [dev-dependencies]
 naga.workspace = true

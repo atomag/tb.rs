@@ -5,11 +5,15 @@
 //! confirm that the charge-dependent polarizability scaling is the SI Eq. 167
 //! tanh ratio, with the derivative in Eq. 175.
 
+use super::common::ReferenceFloat;
 use super::rev_data as data;
 use crate::d4::{precompute_reference_c6, DispersionModel, Real, Structure};
 use ndarray::{Array2, Array3};
 
 const MAX_STACK_REF: usize = 64;
+
+mod resident;
+pub use resident::ResidentReferences;
 
 #[inline]
 fn record_partner_species_weight_evaluation() {}
@@ -71,7 +75,7 @@ impl RevD4Model {
 
         for &atomic_number in &unique_vec {
             let element_idx = element_index(atomic_number);
-            rcov.push((4.0 / 3.0) * data::COVALENT_RAD_2009[element_idx]);
+            rcov.push(CN_RADII[element_idx]);
             en.push(data::PAULING_EN[element_idx]);
             // The stored table is the raw <r4>/<r2> value.  The model keeps
             // dftd4's transformed radius sqrt(0.5 * raw * sqrt(Z)), which is
@@ -94,12 +98,12 @@ impl RevD4Model {
             let nref = ref_count[isp];
             let base = isp * mref;
 
-            set_refgw_gxtb(element_idx, nref, &mut ngw[base..base + nref]);
+            ngw[base..base + nref].copy_from_slice(&GAUSSIAN_COUNTS[element_idx][..nref]);
             for iref in 0..nref {
                 cn[base + iref] = data::REFCOVCN[element_idx][iref];
                 q[base + iref] = data::GXTBQ[element_idx][iref];
             }
-            set_refalpha_gxtb(&mut aiw, isp, mref, element_idx, nref);
+            set_refalpha_gxtb(&mut aiw[base * data::N_FREQ..], element_idx, nref);
         }
 
         let mut wf = vec![0.0; nid * nid];
@@ -719,36 +723,46 @@ fn element_index(atomic_number: u8) -> usize {
     atomic_number as usize - 1
 }
 
-fn set_refgw_gxtb(element_idx: usize, nref: usize, ngw: &mut [usize]) {
-    let mut cn_count = [0usize; 20];
-    cn_count[0] = 1;
-
-    for iref in 0..nref {
-        let icn = data::REFCN[element_idx][iref].round() as isize;
-        assert!(
-            (0..cn_count.len() as isize).contains(&icn),
-            "g-xTB DFT-revD4 reference CN index is out of range"
-        );
-        let icn = icn as usize;
-        cn_count[icn] += 1;
+// Keep the original rounding of each immutable radius and CN bin before narrowing.
+static CN_RADII: [Real; data::SUPPORTED_MAX_ELEM] = {
+    let mut radii = data::COVALENT_RAD_2009;
+    let mut i = 0;
+    while i < radii.len() {
+        radii[i] *= 4.0 / 3.0;
+        i += 1;
     }
+    radii
+};
 
-    for iref in 0..nref {
-        let icn = data::REFCN[element_idx][iref].round() as isize;
-        assert!(
-            (0..cn_count.len() as isize).contains(&icn),
-            "g-xTB DFT-revD4 reference CN index is out of range"
-        );
-        let icn = icn as usize;
-        let count = cn_count[icn];
-        ngw[iref] = count * (count + 1) / 2;
+static GAUSSIAN_COUNTS: [[usize; data::MAX_REF]; data::SUPPORTED_MAX_ELEM] = {
+    let mut rows = [[0; data::MAX_REF]; data::SUPPORTED_MAX_ELEM];
+    let mut i = 0;
+    while i < rows.len() {
+        let mut counts = [0; 20];
+        counts[0] = 1;
+        let mut r = 0;
+        while r < data::REFN[i] {
+            let cn = data::REFCN[i][r];
+            assert!(cn > -0.5 && cn < 19.5);
+            let base = cn as usize;
+            let bin = base + (cn >= base as Real + 0.5) as usize;
+            rows[i][r] = bin;
+            counts[bin] += 1;
+            r += 1;
+        }
+        r = 0;
+        while r < data::REFN[i] {
+            let count = counts[rows[i][r]];
+            rows[i][r] = count * (count + 1) / 2;
+            r += 1;
+        }
+        i += 1;
     }
-}
+    rows
+};
 
-fn set_refalpha_gxtb(
-    aiw: &mut [Real],
-    species_idx: usize,
-    mref: usize,
+fn set_refalpha_gxtb<T: ReferenceFloat>(
+    aiw: &mut [T],
     element_idx: usize,
     nref: usize,
 ) {
@@ -758,21 +772,22 @@ fn set_refalpha_gxtb(
             continue;
         }
         let secondary_idx = secondary_system - 1;
-        let [aa, ba, ca, da] = data::TANH_PARAMS[secondary_idx];
+        let [aa, ba, ca, da] = data::TANH_PARAMS[secondary_idx].map(T::load);
 
         // The closed x64 `set_refalpha_gxtb_num_` calls Eq. 167 with qref=0
         // and qmod=`GXTBH` for the secondary hydrogen-removal correction.
-        let z = zeta_tanh(aa, ba, ca, da, 0.0, data::GXTBH[element_idx][iref]);
-        let sec_scale = data::SSCALE[secondary_idx];
-        let ascale = data::ASCALE[element_idx][iref];
-        let hcount = data::HCOUNT[element_idx][iref];
+        let numerator = |q: T| aa + ba * (ca * q + da).tanh();
+        let z = numerator(T::load(data::GXTBH[element_idx][iref])) / numerator(T::zero());
+        let sec_scale = T::load(data::SSCALE[secondary_idx]);
+        let ascale = T::load(data::ASCALE[element_idx][iref]);
+        let hcount = T::load(data::HCOUNT[element_idx][iref]);
 
         let reference = crate::d4::reference_data::alpha_row(element_idx + 1, iref);
-        let dst = &mut aiw[(species_idx * mref + iref) * data::N_FREQ..][..data::N_FREQ];
+        let dst = &mut aiw[iref * data::N_FREQ..][..data::N_FREQ];
         for k in 0..data::N_FREQ {
-            let secondary_aiw = sec_scale * data::SECAIW[secondary_idx][k] * z;
-            let val = ascale * (reference[k] - hcount * secondary_aiw);
-            dst[k] = val.max(0.0);
+            let secondary_aiw = sec_scale * T::load(data::SECAIW[secondary_idx][k]) * z;
+            let val = ascale * (T::load(reference[k]) - hcount * secondary_aiw);
+            dst[k] = val.max(T::zero());
         }
     }
 }

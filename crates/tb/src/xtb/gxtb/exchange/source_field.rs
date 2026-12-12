@@ -129,6 +129,7 @@ pub fn gxtb_source_field_elementwise_product(
 pub(crate) struct GxtbExactAoBlocks {
     pub(crate) nao: usize,
     pub(crate) blocks: Vec<Vec<usize>>,
+    block_of_ao: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -635,6 +636,17 @@ mod prepared_overlap_tests {
 }
 
 impl GxtbExactAoBlocks {
+    // The support partition is immutable until a density merges components.
+    fn from_blocks(nao: usize, blocks: Vec<Vec<usize>>) -> Self {
+        let mut block_of_ao = vec![usize::MAX; nao];
+        for (block, indices) in blocks.iter().enumerate() {
+            for &row in indices {
+                block_of_ao[row] = block;
+            }
+        }
+        Self { nao, blocks, block_of_ao }
+    }
+
     pub(crate) fn from_joint_support(
         lhs: ArrayView2<'_, Real>,
         rhs: ArrayView2<'_, Real>,
@@ -665,10 +677,7 @@ impl GxtbExactAoBlocks {
             }
         }
         if n > 0 && sets.component_count() == 1 {
-            return Ok(Self {
-                nao: n,
-                blocks: vec![(0..n).collect()],
-            });
+            return Ok(Self::from_blocks(n, vec![(0..n).collect()]));
         }
         let mut root_to_block = vec![usize::MAX; n];
         let mut blocks = Vec::<Vec<usize>>::new();
@@ -684,7 +693,7 @@ impl GxtbExactAoBlocks {
             };
             blocks[block].push(index);
         }
-        Ok(Self { nao: n, blocks })
+        Ok(Self::from_blocks(n, blocks))
     }
 
     /// Merge newly observed exact support into an already discovered
@@ -701,12 +710,7 @@ impl GxtbExactAoBlocks {
         }
 
         let nblocks = self.blocks.len();
-        let mut block_of_ao = vec![usize::MAX; self.nao];
-        for (block, indices) in self.blocks.iter().enumerate() {
-            for &index in indices {
-                block_of_ao[index] = block;
-            }
-        }
+        let block_of_ao = &self.block_of_ao;
         let mut sets = ExactSupportDisjointSet::new(nblocks);
 
         'support: for row in 0..self.nao {
@@ -726,10 +730,7 @@ impl GxtbExactAoBlocks {
             }
         }
         if sets.component_count() == 1 {
-            return Ok(Self {
-                nao: self.nao,
-                blocks: vec![(0..self.nao).collect()],
-            });
+            return Ok(Self::from_blocks(self.nao, vec![(0..self.nao).collect()]));
         }
 
         let mut root_to_block = vec![usize::MAX; nblocks];
@@ -746,10 +747,7 @@ impl GxtbExactAoBlocks {
             };
             blocks[block].push(index);
         }
-        Ok(Self {
-            nao: self.nao,
-            blocks,
-        })
+        Ok(Self::from_blocks(self.nao, blocks))
     }
 
     fn validate_matrix_pair(
@@ -968,12 +966,7 @@ impl GxtbExactAoBlocks {
     ) -> Result<Array1<Real>> {
         self.validate_matrix_pair("Hadamard column sum", lhs, rhs)?;
         let n = self.nao;
-        let mut row_block = vec![0; n];
-        for (block, indices) in self.blocks.iter().enumerate() {
-            for &row in indices {
-                row_block[row] = block;
-            }
-        }
+        let row_block = &self.block_of_ao;
         // Column chunks of at least 64 columns; each column adds its block
         // rows in ascending order, as the serial row-major visit did, so the
         // chunking does not change any bit.
@@ -1054,12 +1047,7 @@ impl GxtbExactAoBlocks {
                 target.dim()
             )));
         }
-        let mut row_block = vec![usize::MAX; n];
-        for (block, indices) in self.blocks.iter().enumerate() {
-            for &row in indices {
-                row_block[row] = block;
-            }
-        }
+        let row_block = &self.block_of_ao;
         let visit_rows = |span: std::ops::Range<usize>, mut rows: [&mut [Real]; K]| -> Result<()> {
             for row in span.clone() {
                 if let Some(columns) = self.blocks.get(row_block[row]) {
@@ -1080,19 +1068,22 @@ impl GxtbExactAoBlocks {
             return Ok(());
         }
         let mut rest = targets.map(|target| target.as_slice_mut().expect("standard layout"));
-        let mut chunks = Vec::with_capacity(EXACT_BLOCK_ROW_CHUNKS);
-        for chunk in 0..EXACT_BLOCK_ROW_CHUNKS {
-            let span = crate::parallel::chunk_range(n, EXACT_BLOCK_ROW_CHUNKS, chunk);
-            let split = rest.map(|data| data.split_at_mut(span.len() * n));
-            let mut heads = Vec::with_capacity(K);
-            rest = split.map(|(head, tail)| {
-                heads.push(head);
-                tail
+        let workers = exact_block_row_workers(n);
+        if workers == 1 {
+            return visit_rows(0..n, rest);
+        }
+        let count = n.min(EXACT_BLOCK_ROW_CHUNKS);
+        let mut chunks = Vec::with_capacity(count);
+        for chunk in 0..count {
+            let span = crate::parallel::chunk_range(n, count, chunk);
+            let heads = rest.each_mut().map(|data| {
+                let (head, tail) = std::mem::take(data).split_at_mut(span.len() * n);
+                *data = tail;
+                head
             });
-            let heads: [&mut [Real]; K] = heads.try_into().unwrap_or_else(|_| unreachable!());
             chunks.push((span, heads));
         }
-        crate::parallel::map_dynamic(chunks, exact_block_row_workers(n), |_, (span, rows)| {
+        crate::parallel::map_dynamic(chunks, workers, |_, (span, rows)| {
             visit_rows(span, rows)
         })
         .into_iter()
@@ -1177,6 +1168,21 @@ impl GxtbExactAoBlocks {
     ) -> Result<()> {
         self.validate_matrix_pair("symmetric worker", target.view(), target.view())?;
         let scales = post_cluster_scales(worker_scale)?;
+        if exact_block_row_workers(self.nao) == 1 {
+            // A single worker can consume each unordered pair once in place.
+            for columns in &self.blocks {
+                for (k, &high) in columns.iter().enumerate() {
+                    target[[high, high]] = finish(high, high, target[[high, high]] * scales.diagonal);
+                    for &low in &columns[..k] {
+                        let sum = target[[high, low]] + target[[low, high]];
+                        let value = finish(high, low, scales.symmetric_pair * sum);
+                        target[[high, low]] = value;
+                        target[[low, high]] = value;
+                    }
+                }
+            }
+            return Ok(());
+        }
         // Out of place so rows run in parallel: both mirror entries evaluate
         // `finish(high, low, ...)` on the same inputs, so each pair keeps the
         // value the serial lower-triangle sweep wrote. Every block row is

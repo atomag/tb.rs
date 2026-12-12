@@ -242,10 +242,9 @@ pub(crate) fn dlaed0_with_scratch_vector_limit(
     debug_assert_eq!(curlvl, tlvls + 1);
 
     if icompq == 2 {
-        apply_index_permutation(n, d, q, &indxq, frame);
-        if vector_limit < n {
-            q.slice_mut(s![..n, vector_limit..n]).fill(ZERO);
-        }
+        // The private solve only consumes this prefix. SYGVD clears the
+        // public output tail after the back-transform.
+        apply_index_permutation(n, d, q, &indxq, vector_limit, frame);
     } else {
         let mut values = frame.zeros::<Real>(n);
         values.copy_from_slice(&d[..n]);
@@ -267,38 +266,29 @@ fn apply_index_permutation(
     d: &mut [Real],
     q: &mut ArrayRef2<Real>,
     indxq: &[usize],
+    vector_limit: usize,
     frame: &ScratchFrame<'_>,
 ) {
-    let mut dest_of_source = frame.zeros::<usize>(n);
-    for dest in 0..n {
-        dest_of_source[indxq[dest]] = dest;
+    let Some(first) = indxq.iter().enumerate().position(|(i, &source)| i != source) else {
+        return;
+    };
+    // The complete spectrum determines occupations. Only requested columns
+    // need to move. Gather a row before overwriting any of its sources.
+    let mut scratch = frame.zeros::<Real>(n - first);
+    scratch.copy_from_slice(&d[first..n]);
+    for i in first..n {
+        d[i] = scratch[indxq[i] - first];
     }
-    let mut visited = frame.zeros::<bool>(n);
-    let mut column = frame.zeros::<Real>(n);
-    for start in 0..n {
-        if visited[start] {
-            continue;
-        }
-        let mut current = start;
-        let mut d_value = d[start];
-        for row in 0..n {
-            column[row] = q[[row, start]];
-        }
-        loop {
-            visited[current] = true;
-            let dest = dest_of_source[current];
-            if dest == start {
-                d[dest] = d_value;
-                for row in 0..n {
-                    q[[row, dest]] = column[row];
-                }
-                break;
+    if first < vector_limit {
+        let sources = &indxq[first..vector_limit];
+        let values = &mut scratch[..sources.len()];
+        for mut row in q.rows_mut().into_iter().take(n) {
+            for (value, &source) in values.iter_mut().zip(sources) {
+                *value = row[source];
             }
-            std::mem::swap(&mut d_value, &mut d[dest]);
-            for row in 0..n {
-                std::mem::swap(&mut column[row], &mut q[[row, dest]]);
+            for (dst, &value) in row.slice_mut(s![first..vector_limit]).iter_mut().zip(values.iter()) {
+                *dst = value;
             }
-            current = dest;
         }
     }
 }

@@ -1,11 +1,216 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-#include "../../shader_math.slang"
 #include "precision.slang"
+
+// Both finite CN passes include only this arithmetic. The error bound covers
+// the rounded edge, the three-term dot product and a truncated cutoff word.
+// 32 binary32 unit roundoffs leave room for separate multiply and add steps.
+float d4_cutoff_band(float cutoff2)
+{
+    return (32.0 * 5.9604644775390625e-8) * cutoff2;
+}
+
+bool d4_near_cutoff(float squared, float cutoff2)
+{
+    return abs(cutoff2 - squared) <= d4_cutoff_band(cutoff2);
+}
+
+// Only boundary decisions need the CPU rounding points. Store a nonnegative
+// magnitude as (m.x * 2^32 + m.y) * 2^(e-52). Bit 52 is set except for zero.
+// Normal f32 coordinate words keep all intermediate exponents above -1024.
+struct D4Magnitude
+{
+    uint2 m;
+    int e;
+};
+
+D4Magnitude d4_zero()
+{
+    return D4Magnitude(uint2(0u), -1024);
+}
+
+bool d4_less_words(uint2 a, uint2 b)
+{
+    return a.x < b.x || (a.x == b.x && a.y < b.y);
+}
+
+bool d4_less(D4Magnitude a, D4Magnitude b)
+{
+    return a.e < b.e || (a.e == b.e && d4_less_words(a.m, b.m));
+}
+
+uint2 d4_plus(uint2 a, uint2 b)
+{
+    let low = a.y + b.y;
+    return uint2(a.x + b.x + uint(low < a.y), low);
+}
+
+uint2 d4_minus(uint2 a, uint2 b)
+{
+    return uint2(a.x - b.x - uint(a.y < b.y), a.y - b.y);
+}
+
+uint2 d4_left(uint2 a, uint n)
+{
+    if (n == 0u) return a;
+    if (n >= 32u) return uint2(a.y << (n - 32u), 0u);
+    return uint2((a.x << n) | (a.y >> (32u - n)), a.y << n);
+}
+
+// Shift by at most 54 places. Preserve a sticky bit for round-to-nearest-even.
+uint2 d4_align(uint2 a, uint n)
+{
+    if (n == 0u) return a;
+    if (n >= 32u)
+    {
+        let shift = n - 32u;
+        let lost = a.y | (a.x & ((1u << shift) - 1u));
+        return uint2(0u, (a.x >> shift) | uint(lost != 0u));
+    }
+    let lost = a.y & ((1u << n) - 1u);
+    return uint2(a.x >> n, (a.x << (32u - n)) | (a.y >> n) | uint(lost != 0u));
+}
+
+// The input exponent refers to bit 55. Remove guard, round and sticky bits
+// only after normalization, including cancellation across a power of two.
+D4Magnitude d4_round53(uint2 words, int exponent)
+{
+    if (all(words == uint2(0u))) return d4_zero();
+    let top = words.x != 0u ? 32 + int(firstbithigh(words.x)) : int(firstbithigh(words.y));
+    let shift = top - 55;
+    var m = words;
+    if (shift > 0) m = d4_align(m, uint(shift));
+    if (shift < 0) m = d4_left(m, uint(-shift));
+    m = d4_plus(m, uint2(0u, 3u + ((m.y >> 3u) & 1u)));
+    if (m.x >= 0x01000000u)
+        return D4Magnitude(uint2(0x00100000u, 0u), exponent + shift + 1);
+    return D4Magnitude(uint2(m.x >> 3u, (m.x << 29u) | (m.y >> 3u)), exponent + shift);
+}
+
+// Undo the host normalization of a 24-bit or 5-bit significand chunk.
+uint d4_chunk(float word, int leading)
+{
+    let bits = asuint(word) & 0x7fffffffu;
+    if (bits == 0u) return 0u;
+    return ((bits & 0x007fffffu) | 0x00800000u) >> uint(leading - int(bits >> 23u));
+}
+
+D4Magnitude d4_unpack(float high, uint residual)
+{
+    let bits = asuint(high) & 0x7fffffffu;
+    if (bits == 0u) return d4_zero();
+    let h = (bits & 0x007fffffu) | 0x00800000u;
+    return D4Magnitude(uint2(h >> 3u, (h << 29u) | residual), int(bits >> 23u) - 127);
+}
+
+uint d4_residual_bits(float3 words)
+{
+    let e = int((asuint(words.x) >> 23u) & 255u);
+    let mid = d4_chunk(words.y, e - 24);
+    let tail = d4_chunk(words.z, e - 29);
+    return (mid << 5u) | tail;
+}
+
+D4Magnitude d4_words(float3 words)
+{
+    return d4_unpack(words.x, d4_residual_bits(words));
+}
+
+// The 29 low bits can cancel a whole high-word step only for adjacent
+// high words. Subtract those bits as integers before the first f32 rounding.
+float3 d4_molecular_delta(float3 ah, float3 am, float3 al, float3 bh, float3 bm, float3 bl, uint zero)
+{
+    let hi = d4_round4(float4(ah - bh, 0.0), zero);
+    let leading = d4_accumulate4(D4Sum4(hi, float4(0.0)), float4(am - bm, 0.0), zero);
+    let tail = d4_round4(float4(al - bl, 0.0), zero);
+    var delta = d4_round4(leading.hi + d4_round4(leading.lo + tail, zero), zero).xyz;
+    let a = asuint(ah);
+    let b = asuint(bh);
+    let adjacent = (max(a, b) - min(a, b)) == uint3(1u);
+    if (any(adjacent))
+    {
+        for (var axis = 0u; axis < 3u; axis++)
+        {
+            if (!adjacent[axis]) continue;
+            let ar = d4_residual_bits(float3(ah[axis], am[axis], al[axis]));
+            let br = d4_residual_bits(float3(bh[axis], bm[axis], bl[axis]));
+            // The larger magnitude has twice the spacing across a power of two.
+            // The signed high difference supplies the scale and direction.
+            let larger = a[axis] > b[axis];
+            let shift = (max(a[axis], b[axis]) >> 23u) - (min(a[axis], b[axis]) >> 23u);
+            let units = (1u << 29u) - select(larger, br, ar) + (select(larger, ar, br) << shift);
+            delta[axis] = hi[axis] * (float(units) / float(1u << 29u));
+        }
+    }
+    return delta;
+}
+
+// Return the rounded sum or absolute difference. Beyond 54 bits the smaller
+// operand cannot reach even half the spacing below a power of two.
+D4Magnitude d4_combine(D4Magnitude a, D4Magnitude b, bool subtract)
+{
+    var large = a;
+    var small = b;
+    if (d4_less(a, b))
+    {
+        large = b;
+        small = a;
+    }
+    let shift = uint(large.e - small.e);
+    if (shift > 54u) return large;
+    let x = d4_left(large.m, 3u);
+    let y = d4_align(d4_left(small.m, 3u), shift);
+    return d4_round53(subtract ? d4_minus(x, y) : d4_plus(x, y), large.e);
+}
+
+// Four radix-2^14 digits give an exact 106-bit product. Each column fits
+// in 30 bits. Retain the leading 64 of 112 bits and fold the rest into bit 0.
+D4Magnitude d4_square53(D4Magnitude a)
+{
+    if (a.m.x == 0u) return a;
+    let d = uint4(a.m.y, a.m.y >> 14u, (a.m.y >> 28u) | (a.m.x << 4u),
+                      a.m.x >> 10u) & uint4(0x3fffu);
+    var p = uint2(0u);
+    var lost = 0u;
+    var carry = 0u;
+    for (var k = 0u; k < 8u; k++)
+    {
+        var column = carry;
+        for (var i = k > 3u ? k - 3u : 0u; i <= min(k, 3u); i++)
+        {
+            column += d[i] * d[k - i];
+        }
+        carry = column >> 14u;
+        lost |= p.y & 0x3fffu;
+        p = uint2((column << 18u) | (p.x >> 14u), (p.x << 18u) | (p.y >> 14u));
+    }
+    p.y |= uint(lost != 0u);
+    return d4_round53(p, 2 * a.e - 1);
+}
+
+// The molecular CPU kernels round each subtraction and product separately,
+// then evaluate (x*x + y*y) + z*z. The cutoff square has its own rounding.
+D4Magnitude d4_norm53(float3 ah, float3 am, float3 al, float3 bh, float3 bm, float3 bl)
+{
+    var sum = d4_zero();
+    for (var axis = 0u; axis < 3u; axis++)
+    {
+        let a = d4_words(float3(ah[axis], am[axis], al[axis]));
+        let b = d4_words(float3(bh[axis], bm[axis], bl[axis]));
+        let same_sign = ((asuint(ah[axis]) ^ asuint(bh[axis])) >> 31u) == 0u;
+        let delta = d4_combine(a, b, same_sign);
+        sum = d4_combine(sum, d4_square53(delta), false);
+    }
+    return sum;
+}
+
+#ifndef GXTB_D4_CUTOFF_ONLY
+#include "../../shader_math.slang"
 
 // Shared D4 pair/ATM energy and analytical response.
 // Provenance: tb/disp/d4 two-body and ATM traversals and their pinned source tests.
 // Legacy task ABI and entry points are preserved. counts.z selects the C6 ABI:
-// 0=revD4 geometry-factorized, 1=full coefficients with neutral ATM, 2=full live ATM.
+// 0=revD4 geometry-factorized, 1=full coefficients with neutral ATM, 2=full live ATM,
+// 3=compact molecular EEQ features.
 // counts.w retains ATM Cartesian multiplicity: 0=variational,1=legacy.
 struct Params
 {
@@ -54,9 +259,8 @@ struct Response
 [[vk::binding(5, 0)]] StructuredBuffer<float4> factors;
 // Standalone periodic image metadata; unused by legacy explicit-task entry points.
 [[vk::binding(6, 0)]] StructuredBuffer<float4> periodic;
-// Compact GPU-resident bit adjacency: 2*N u32 [min_word, max_word_plus_1]
-// row bounds followed by N*ceil(N/32) words. Each row stores physical ATM
-// neighbors, with no staging/readback or atom-pair list upload.
+// Standalone molecules use row bounds and bit adjacency. Periodic g-xTB
+// uses image masks. Finite g-xTB stores one switch and derivative per edge.
 [[vk::binding(7, 0)]] RWStructuredBuffer<uint> neighbor_bits;
 
 uint tasks_length()
@@ -125,41 +329,154 @@ float3 shift(int4 image)
            params.cell2.xyz * float(image.z);
 }
 
-float2 switch_value(float r, Task t)
+float3 coordinate_tail(Atom a)
 {
-    let width = t.p2.y;
-    let cutoff = t.p3.x;
-    if (r > cutoff)
-    {
-        return float2(0.0);
-    }
-    if (width == 0.0 || r <= cutoff - width)
-    {
-        return float2(1.0, 0.0);
-    }
-    // Distance from the outer boundary avoids 1-S cancellation in f32.
-    let x = (cutoff - r) / width;
-    let x2 = x * x;
-    return float2(x2 * x * (10.0 + x * (-15.0 + 6.0 * x)), -30.0 * x2 * (1.0 - x) * (1.0 - x) / width);
+    return float3(a.position.w, a.adjoint.w, a.descriptor.w);
 }
 
-float2 screened_distance(float r, float rdamp, Task t)
+// In the g-xTB lattice entries, cell1.w selects the finite, zero-image layout.
+float3 lattice_displacement(Atom a, Atom b, int4 image)
+{
+    if (params.cell1.w != 0.0)
+    {
+        return d4_molecular_delta(a.position.xyz, a.adjoint.xyz, coordinate_tail(a),
+                                  b.position.xyz, b.adjoint.xyz, coordinate_tail(b), asuint(params.cell2.w));
+    }
+    return a.position.xyz - b.position.xyz - shift(image);
+}
+
+// Scale both endpoint differences by the width's exponent before narrowing.
+// This keeps a small but nonzero fraction normal even for very short widths.
+float d4_scaled_float(D4Magnitude a, int scale)
+{
+    if (a.m.x == 0u) return 0.0;
+    let significand = (a.m.x << 3u) | (a.m.y >> 29u);
+    let tail = a.m.y & 0x1fffffffu;
+    let up = tail > 0x10000000u || (tail == 0x10000000u && (significand & 1u) != 0u);
+    return asfloat((uint(a.e - scale + 126) << 23u) + significand + uint(up));
+}
+
+// Restoring square root consumes one pair of bits per step. At the end,
+// N = root^2 + remainder. Round up when remainder > root. A half tie would
+// require a fractional remainder. Only smooth edges in the interval need it.
+D4Magnitude d4_root53(D4Magnitude a)
+{
+    if (a.m.x == 0u) return a;
+    let odd = uint(a.e & 1);
+    var source = d4_left(a.m, 10u + odd);
+    var root = uint2(0u);
+    var remainder = uint2(0u);
+    for (var bit = 0u; bit < 53u; bit++)
+    {
+        remainder = d4_left(remainder, 2u);
+        remainder.y |= source.x >> 30u;
+        source = d4_left(source, 2u);
+        root = d4_left(root, 1u);
+        var trial = d4_left(root, 1u);
+        trial.y |= 1u;
+        if (!d4_less_words(remainder, trial))
+        {
+            remainder = d4_minus(remainder, trial);
+            root.y |= 1u;
+        }
+    }
+    root = d4_plus(root, uint2(0u, uint(d4_less_words(root, remainder))));
+    return D4Magnitude(root, (a.e - int(odd)) / 2);
+}
+
+struct EdgeCutoff
+{
+    bool outside;
+    bool refined;
+    float2 weights;
+};
+
+float2 d4_switch_polynomial(float x, float y, float width)
+{
+    let x2 = x * x;
+    return float2(x2 * x * (10.0 + x * (-15.0 + 6.0 * x)), -30.0 * x2 * y * y / width);
+}
+
+EdgeCutoff edge_cutoff(float squared, Atom a, Atom b, Task t, bool molecular)
+{
+    let cutoff2 = t.p3.x * t.p3.x;
+    if (!molecular) return EdgeCutoff(squared > cutoff2, false, float2(0.0));
+
+    let full = EdgeCutoff(false, true, float2(1.0, 0.0));
+    let excluded = EdgeCutoff(true, true, float2(0.0));
+    let minimum = 2.220446049250313e-16;
+    let near_minimum = d4_near_cutoff(squared, minimum);
+    if (!near_minimum && squared < minimum) return excluded;
+
+    // Pad both ends for the f32 edge, dot product, radius and width errors.
+    // The entire switching interval can lose bits in cutoff - sqrt(squared).
+    if (!near_minimum && !d4_near_cutoff(squared, cutoff2))
+    {
+        if (squared > cutoff2) return excluded;
+        if (t.p2.y == 0.0) return full;
+        let inner = t.p3.x - t.p2.y;
+        if (squared < inner * inner - d4_cutoff_band(cutoff2))
+            return full;
+    }
+
+    let radius = d4_words(float3(t.p2.zw, t.p3.y));
+    let limit = d4_square53(radius);
+    let norm = d4_norm53(a.position.xyz, a.adjoint.xyz, coordinate_tail(a),
+                         b.position.xyz, b.adjoint.xyz, coordinate_tail(b));
+    // Both molecular kernels accept a squared distance equal to 2^-52.
+    let epsilon = D4Magnitude(uint2(0x00100000u, 0u), -52);
+    if (d4_less(norm, epsilon) || d4_less(limit, norm)) return excluded;
+    if (t.p2.y == 0.0) return full;
+
+    let width = d4_unpack(t.p2.y, asuint(t.p3.w) & 0x1fffffffu);
+    let onset = d4_combine(radius, width, true);
+    // Pairs exclude squared equality first. ATM tests the rounded onset
+    // before the outer endpoint, even when both round to the same radius.
+    let pair = t.atoms.w == 2u;
+    if (pair && !d4_less(norm, limit)) return excluded;
+    if (pair && !d4_less(d4_square53(onset), norm)) return full;
+    let distance = d4_root53(norm);
+    if (!pair && !d4_less(onset, distance)) return full;
+    if (!d4_less(distance, radius)) return excluded;
+
+    // Keep both endpoint distances. Forming 1-x from rounded x would
+    // discard the derivative close to the start of a narrow interval.
+    let remaining = d4_combine(radius, distance, true);
+    let scaled_width = d4_scaled_float(width, width.e);
+    let x = d4_scaled_float(remaining, width.e) / scaled_width;
+    let y = d4_scaled_float(d4_combine(width, remaining, true), width.e) / scaled_width;
+    return EdgeCutoff(false, true, d4_switch_polynomial(x, y, d4_scaled_float(width, 0)));
+}
+
+float2 switch_value(float r, Task t, EdgeCutoff edge)
+{
+    if (edge.refined) return edge.weights;
+    let width = t.p2.y;
+    let cutoff = t.p3.x;
+    if (r > cutoff) return float2(0.0);
+    if (width == 0.0 || r <= cutoff - width) return float2(1.0, 0.0);
+    let x = (cutoff - r) / width;
+    return d4_switch_polynomial(x, 1.0 - x, width);
+}
+
+float2 screened_distance(float r, float rdamp, Task t, bool need_radial)
 {
     let arg = -t.p1.x * (r - t.p1.y * rdamp);
     let screen = 0.5 * (1.0 + portable_erf(arg));
-    let dr = -t.p1.x / 1.772453850905516 * exp(-arg * arg);
     let offset = t.p0.z * rdamp + t.p0.w;
+    if (!need_radial) return float2(r + offset * screen, 0.0);
+    let dr = -t.p1.x / 1.772453850905516 * exp(-arg * arg);
     return float2(r + offset * screen, 1.0 + offset * dr);
 }
 
-float2 pair_kernel(float r, float rdamp, Task t)
+float2 pair_kernel(float r, float rdamp, Task t, EdgeCutoff edge, bool need_radial)
 {
     var value = 0.0;
     var radial = 0.0;
     let rrij = rdamp * rdamp;
     if (t.p2.x == 1.0)
     {
-        let d = screened_distance(r, rdamp, t);
+        let d = screened_distance(r, rdamp, t, need_radial);
         if (d.x <= 0.0)
         {
             status[0].or (2u);
@@ -170,7 +487,8 @@ float2 pair_kernel(float r, float rdamp, Task t)
         let inverse6 = inverse2 * inverse2 * inverse2;
         let inverse8 = inverse6 * inverse2;
         value = t.p0.x * inverse6 + t.p0.y * rrij * inverse8;
-        radial = d.y * inverse * (-6.0 * t.p0.x * inverse6 - 8.0 * t.p0.y * rrij * inverse8);
+        if (need_radial)
+            radial = d.y * inverse * (-6.0 * t.p0.x * inverse6 - 8.0 * t.p0.y * rrij * inverse8);
     }
     else
     {
@@ -182,9 +500,11 @@ float2 pair_kernel(float r, float rdamp, Task t)
         let t6 = 1.0 / (r6 + r06);
         let t8 = 1.0 / (r6 * r2 + r06 * r02);
         value = t.p0.x * t6 + t.p0.y * rrij * t8;
-        radial = -6.0 * t.p0.x * r2 * r2 * r * t6 * t6 - 8.0 * t.p0.y * rrij * r6 * r * t8 * t8;
+        if (need_radial)
+            radial = -6.0 * t.p0.x * r2 * r2 * r * t6 * t6 - 8.0 * t.p0.y * rrij * r6 * r * t8 * t8;
     }
-    let sw = switch_value(r, t);
+    let sw = switch_value(r, t, edge);
+    if (!need_radial) return float2(value * sw.x, 0.0);
     return float2(value * sw.x, radial * sw.x + value * sw.y);
 }
 
@@ -272,7 +592,9 @@ void store(uint index, Response v)
     output[index] = v;
 }
 
-Response evaluate_task(Task t, uint arity)
+// Only the finite ATM traversal reads binding 7 for these three edges.
+Response evaluate_task(Task t, uint arity, bool lattice,
+                       EdgeCutoff cached_ij, EdgeCutoff cached_ik, EdgeCutoff cached_jk)
 {
     Response result = (Response)0;
     let n = params.counts.y;
@@ -316,19 +638,40 @@ Response evaluate_task(Task t, uint arity)
     let j = t.atoms.y;
     let ai = atoms[i];
     let aj = atoms[j];
-    let rij = ai.position.xyz - aj.position.xyz - shift(t.image_j);
+    let rij = lattice ? lattice_displacement(ai, aj, t.image_j)
+                      : ai.position.xyz - aj.position.xyz - shift(t.image_j);
     let a = dot(rij, rij);
     if (!finite4(float4(rij, a)))
     {
         status[0].or (8u);
         return result;
     }
-    if (a < 2.220446049250313e-16 || a > t.p3.x * t.p3.x)
+    let molecular = lattice && params.cell1.w != 0.0;
+    var edge_ij = cached_ij;
+    var kernel = float2(0.0);
+    if (!molecular)
+    {
+        edge_ij = edge_cutoff(a, ai, aj, t, false);
+    }
+    else if (arity == 2u)
+    {
+        if (params.cell1.w != 2.0)
+        {
+            status[0].or (1u);
+            return result;
+        }
+        if (i == j || a == 0.0) return result;
+        // The matrix pass stores the value below the diagonal and dK/dr above it.
+        let hi = max(i, j);
+        let lo = min(i, j);
+        kernel = float2(factors[hi * n + lo].w, factors[lo * n + hi].w);
+        if (all(kernel == float2(0.0))) return result;
+    }
+    if ((!molecular && a < 2.220446049250313e-16) || edge_ij.outside)
     {
         return result;
     }
     let dij = sqrt(a);
-    let rdij = sqrt(3.0 * ai.descriptor.z * aj.descriptor.z);
     let cij = read_c6(i, j, arity == 2u);
     if (!finite4(cij) || cij.x < 0.0)
     {
@@ -337,7 +680,11 @@ Response evaluate_task(Task t, uint arity)
     }
     if (arity == 2u)
     {
-        let kernel = pair_kernel(dij, rdij, t);
+        if (!molecular)
+        {
+            let rdij = sqrt(3.0 * ai.descriptor.z * aj.descriptor.z);
+            kernel = pair_kernel(dij, rdij, t, edge_ij, true);
+        }
         let w = select(i == j && t.p3.z == 0.0, 0.5, 1.0);
         let g = -w * cij.x * kernel.y / dij * rij;
         if (i != j)
@@ -364,8 +711,10 @@ Response evaluate_task(Task t, uint arity)
     }
     let k = t.atoms.z;
     let ak = atoms[k];
-    let rik = ai.position.xyz - ak.position.xyz - shift(t.image_k);
-    let rjk = rik - rij;
+    let rik = lattice ? lattice_displacement(ai, ak, t.image_k)
+                      : ai.position.xyz - ak.position.xyz - shift(t.image_k);
+    // Two rounded edges from i can coincide even when j and k are distinct.
+    let rjk = molecular ? lattice_displacement(aj, ak, int4(0)) : rik - rij;
     let b = dot(rik, rik);
     let c = dot(rjk, rjk);
     if (!finite4(float4(rik, b)) || !finite4(float4(rjk, c)))
@@ -373,8 +722,15 @@ Response evaluate_task(Task t, uint arity)
         status[0].or (8u);
         return result;
     }
-    if (b < 2.220446049250313e-16 || c < 2.220446049250313e-16 || b > t.p3.x * t.p3.x ||
-        c > t.p3.x * t.p3.x)
+    var edge_ik = cached_ik;
+    var edge_jk = cached_jk;
+    if (!molecular)
+    {
+        edge_ik = edge_cutoff(b, ai, ak, t, false);
+        edge_jk = edge_cutoff(c, aj, ak, t, false);
+    }
+    if ((!molecular && (b < 2.220446049250313e-16 || c < 2.220446049250313e-16)) ||
+        edge_ik.outside || edge_jk.outside)
     {
         return result;
     }
@@ -394,6 +750,7 @@ Response evaluate_task(Task t, uint arity)
         return result;
     }
     let distances = float3(dij, sqrt(b), sqrt(c));
+    let rdij = sqrt(3.0 * ai.descriptor.z * aj.descriptor.z);
     let rdamps = float3(rdij, sqrt(3.0 * ai.descriptor.z * ak.descriptor.z),
                         sqrt(3.0 * aj.descriptor.z * ak.descriptor.z));
     let abc = a * b * c;
@@ -416,7 +773,7 @@ Response evaluate_task(Task t, uint arity)
         var derivatives = float3(0.0);
         for (var edge = 0u; edge < 3u; edge += 1u)
         {
-            let d = screened_distance(distances[edge], rdamps[edge], t);
+            let d = screened_distance(distances[edge], rdamps[edge], t, true);
             if (d.x <= 0.0)
             {
                 status[0].or (2u);
@@ -437,9 +794,9 @@ Response evaluate_task(Task t, uint arity)
         damping = t.p1.z * base;
         log_damping = float3(2.0 * t.p1.z * t.p1.w * power * base * base);
     }
-    let sw0 = switch_value(distances.x, t);
-    let sw1 = switch_value(distances.y, t);
-    let sw2 = switch_value(distances.z, t);
+    let sw0 = switch_value(distances.x, t, edge_ij);
+    let sw1 = switch_value(distances.y, t, edge_ik);
+    let sw2 = switch_value(distances.z, t, edge_jk);
     let sw = float3(sw0.x, sw1.x, sw2.x);
     let ds = float3(sw0.y, sw1.y, sw2.y);
     let product = sw.x * sw.y * sw.z;
@@ -483,6 +840,12 @@ Response evaluate_task(Task t, uint arity)
     return result;
 }
 
+Response evaluate_task(Task t, uint arity, bool lattice)
+{
+    let unused = (EdgeCutoff)0;
+    return evaluate_task(t, arity, lattice, unused, unused, unused);
+}
+
 void evaluate(uint index, uint arity)
 {
     if (index >= params.counts.x)
@@ -494,7 +857,7 @@ void evaluate(uint index, uint arity)
         status[0].or (1u);
         return;
     }
-    store(index, evaluate_task(tasks[index], arity));
+    store(index, evaluate_task(tasks[index], arity, false));
 }
 
 [shader("compute")]
@@ -616,7 +979,7 @@ Expansion periodic_sum(uint i, uint lane, uint n)
             var pair = pair_template;
             pair.atoms = uint4(i, j, 0u, 2u);
             pair.image_j = ij;
-            sum = accumulate(sum, owned_response(evaluate_task(pair, 2u), 2u));
+            sum = accumulate(sum, owned_response(evaluate_task(pair, 2u, false), 2u));
         }
         if (atm_template.p1.z == 0.0 || a > atm2 || a < 1.0e-4)
         {
@@ -647,7 +1010,7 @@ Expansion periodic_sum(uint i, uint lane, uint n)
             triple.atoms = uint4(i, j, k, 3u);
             triple.image_j = ij;
             triple.image_k = ik;
-            sum = accumulate(sum, owned_response(evaluate_task(triple, 3u), 3u));
+            sum = accumulate(sum, owned_response(evaluate_task(triple, 3u, false), 3u));
         }
     }
     return sum;
@@ -753,15 +1116,22 @@ void d4_molecular_neighbors_main(
 
 groupshared Owned partial_hi[64];
 groupshared Owned partial_lo[64];
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void d4_molecular_main(
-    uint3 group : SV_GroupID,
-    uint3 local : SV_GroupThreadID,
-    uint3 grid : NUM_WORKGROUPS)
+
+// The buffer layout is fixed for the entire pass. Keep the reference contraction
+// out of the dense kernel and reuse the same pair and triangle equations.
+float4 molecular_c6<let compact : bool>(uint i, uint j, bool live)
 {
-    let i = group.x + group.y * grid.x;
-    let lane = local.x;
+    if (compact)
+    {
+        return compact_c6(i, j, live);
+    }
+    let n = params.counts.y;
+    let plane = select(live || params.counts.z == 2u, 0u, n * n);
+    return factors[plane + i * n + j];
+}
+
+void molecular_sum<let compact : bool>(uint i, uint lane)
+{
     let n = params.counts.y;
     // Uniform guards precede the first barrier.
     if (i >= n)
@@ -770,10 +1140,10 @@ void d4_molecular_main(
     }
     let c6_mode = params.counts.z;
     let flags = params.counts.w;
-    let compact = c6_mode == 3u;
     let planes = select(c6_mode == 1u, 2u, 1u);
     let m = (flags >> 8u) & 255u;
-    if (c6_mode == 0u || tasks_length() < 2u || n > atoms_length() || n > output_length() / 2u ||
+    if (compact != (c6_mode == 3u) || c6_mode == 0u || tasks_length() < 2u ||
+        n > atoms_length() || n > output_length() / 2u ||
         (!compact && n > factors_length() / planes / n) ||
         (compact && (m == 0u || n > factors_length() / (2u * m + 1u))))
     {
@@ -876,6 +1246,8 @@ void d4_molecular_main(
                 valid = false;
             }
         }
+        // Every atom owns a workgroup. Validate its record here once for all
+        // pairs and triangles. Any error invalidates the entire dispatch.
         if (valid && (!finite4(ai.position) || !finite4(ai.descriptor) || !finite4(ai.coefficients) ||
                       ai.descriptor.z <= 0.0))
         {
@@ -951,12 +1323,6 @@ void d4_molecular_main(
                 {
                     continue;
                 }
-                if (!finite4(aj.position) || !finite4(aj.descriptor) || !finite4(aj.coefficients) ||
-                    aj.descriptor.z <= 0.0)
-                {
-                    status[0].or (4u);
-                    continue;
-                }
                 let zj = aj.descriptor.z;
                 let s_zj = sqrt(zj);
                 let rdij = s3_zi * s_zj;
@@ -966,7 +1332,7 @@ void d4_molecular_main(
                 // Inlined molecular 2-body pair kernel (owned endpoint i only).
                 if (in_pair)
                 {
-                    cij_pair = read_c6(i, j, true);
+                    cij_pair = molecular_c6<compact>(i, j, true);
                     has_cij_pair = true;
                     if (!finite4(cij_pair) || cij_pair.x < 0.0)
                     {
@@ -1112,7 +1478,7 @@ void d4_molecular_main(
                 }
                 else
                 {
-                    cij = read_c6(i, j, false);
+                    cij = molecular_c6<compact>(i, j, false);
                     if (!finite4(cij) || cij.x < 0.0)
                     {
                         status[0].or (4u);
@@ -1225,14 +1591,8 @@ void d4_molecular_main(
                         continue;
                     }
                     let ak_desc = atoms[k].descriptor;
-                    let ak_coef = atoms[k].coefficients;
-                    if (!finite4(ak_pos) || !finite4(ak_desc) || !finite4(ak_coef) || ak_desc.z <= 0.0)
-                    {
-                        status[0].or (4u);
-                        continue;
-                    }
-                    let cik = read_c6(i, k, false);
-                    let cjk = read_c6(j, k, false);
+                    let cik = molecular_c6<compact>(i, k, false);
+                    let cjk = molecular_c6<compact>(j, k, false);
                     if (!finite4(cik) || !finite4(cjk) || cik.x < 0.0 || cjk.x < 0.0)
                     {
                         status[0].or (4u);
@@ -1533,7 +1893,37 @@ void d4_molecular_main(
     }
 }
 
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void d4_molecular_main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex, uint3 grid : NUM_WORKGROUPS)
+{
+    molecular_sum<false>(group.x + group.y * grid.x, lane);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void d4_molecular_compact_main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex, uint3 grid : NUM_WORKGROUPS)
+{
+    molecular_sum<true>(group.x + group.y * grid.x, lane);
+}
+
 [[vk::binding(8, 0)]] RWStructuredBuffer<float> lattice_kernel;
+// Only the matrix entry needs write access. All readers retain binding 5.
+[[vk::binding(9, 0)]] RWStructuredBuffer<float4> matrix_factors;
+
+// A switch is nonnegative. Its sign bit marks membership even when it rounds
+// to zero. The opposite word retains all bits of the radial derivative.
+static const uint ATM_ACTIVE = 0x80000000u;
+
+EdgeCutoff finite_atm_edge(uint i, uint j, uint n)
+{
+    let hi = max(i, j);
+    let lo = min(i, j);
+    let tagged = neighbor_bits[hi * n + lo];
+    if ((tagged & ATM_ACTIVE) == 0u) return EdgeCutoff(true, true, float2(0.0));
+    let derivative = neighbor_bits[lo * n + hi];
+    return EdgeCutoff(false, true, asfloat(uint2(tagged & ~ATM_ACTIVE, derivative)));
+}
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -1544,6 +1934,83 @@ void gxtb_d4_lattice_matrix_main(
 {
     let index = group.x + group.y * grid.x;
     let n = params.counts.y;
+    // The finite cell has one zero image. All lanes return together before
+    // the periodic barriers, including padding lanes in the last group.
+    if (params.cell1.w != 0.0)
+    {
+        let ordinal = index * 64u + lane;
+        if (ordinal < n * (n + 1u) / 2u)
+        {
+            // Match the C6 lower triangle. Integer bounds correct the rounded root.
+            var i = uint((sqrt(float(8u * ordinal + 1u)) - 1.0) * 0.5);
+            if (i * (i + 1u) / 2u > ordinal)
+            {
+                i -= 1u;
+            }
+            if ((i + 1u) * (i + 2u) / 2u <= ordinal)
+            {
+                i += 1u;
+            }
+            let j = ordinal - i * (i + 1u) / 2u;
+            let ij = i * n + j;
+            let ji = j * n + i;
+            if (i == j)
+            {
+                neighbor_bits[ij] = 0u;
+                lattice_kernel[ij] = 0.0;
+            }
+            else
+            {
+                let ai = atoms[i];
+                let aj = atoms[j];
+                let delta = lattice_displacement(ai, aj, int4(0));
+                let squared = dot(delta, delta);
+                var atm_words = uint2(0u);
+                var kernel = 0.0;
+                if (finite4(float4(delta, squared)))
+                {
+                    let task = tasks[0];
+                    let atm_task = tasks[1];
+                    if (atm_task.p1.z != 0.0)
+                    {
+                        let atm_edge = edge_cutoff(squared, ai, aj, atm_task, true);
+                        if (!atm_edge.outside)
+                        {
+                            atm_words = asuint(atm_edge.weights);
+                            atm_words.x |= ATM_ACTIVE;
+                        }
+                    }
+                    let pair_edge = edge_cutoff(squared, ai, aj, task, true);
+                    if (!pair_edge.outside)
+                    {
+                        let reference = sqrt(3.0 * ai.descriptor.z * aj.descriptor.z);
+                        let cache_pair = params.cell1.w == 2.0;
+                        let pair = pair_kernel(sqrt(squared), reference, task, pair_edge, cache_pair);
+                        kernel = pair.x;
+                        // Mode zero already cleared both w lanes for inactive pairs.
+                        if (cache_pair)
+                        {
+                            matrix_factors[ij].w = pair.x;
+                            matrix_factors[ji].w = pair.y;
+                        }
+                    }
+                }
+                neighbor_bits[ij] = atm_words.x;
+                neighbor_bits[ji] = atm_words.y;
+                let value = -matrix_factors[ij].x * kernel;
+                if (!finite4(float4(value)))
+                {
+                    status[0].or (8u);
+                }
+                else
+                {
+                    lattice_kernel[ij] = value;
+                    lattice_kernel[ji] = value;
+                }
+            }
+        }
+        return;
+    }
     if (index >= n * n)
     {
         return;
@@ -1563,7 +2030,7 @@ void gxtb_d4_lattice_matrix_main(
         for (var bit = 0u; bit < min(32u, count - 32u * word); bit++)
         {
             let image = asint(periodic[32u * word + bit]);
-            let delta = ai.position.xyz - aj.position.xyz - shift(image);
+            let delta = lattice_displacement(ai, aj, image);
             let squared = dot(delta, delta);
             if (squared < 2.220446049250313e-16)
             {
@@ -1576,7 +2043,8 @@ void gxtb_d4_lattice_matrix_main(
             if (i >= j && squared <= task.p3.x * task.p3.x)
             {
                 total = d4_accumulate4(
-                    total, float4(pair_kernel(sqrt(squared), reference, task).x, 0.0, 0.0, 0.0), 0u);
+                    total, float4(pair_kernel(sqrt(squared), reference, task, (EdgeCutoff)0, false).x,
+                                  0.0, 0.0, 0.0), 0u);
             }
         }
         neighbor_bits[index * words + word] = mask;
@@ -1598,7 +2066,7 @@ void gxtb_d4_lattice_matrix_main(
     }
     if (lane == 0u && i >= j)
     {
-        let value = -factors[index].x * (partial_hi[0].gi.x + partial_lo[0].gi.x);
+        let value = -matrix_factors[index].x * (partial_hi[0].gi.x + partial_lo[0].gi.x);
         if (!finite4(float4(value)))
         {
             status[0].or (8u);
@@ -1649,12 +2117,32 @@ void gxtb_d4_lattice_atm_main(
     {
         return;
     }
-    let words = (periodic_length() + 31u) / 32u;
-    let base = owner * n * words;
     Expansion sum = (Expansion)0;
     let atm_task = tasks[1];
-    if (atm_task.p1.z != 0.0)
+    if (params.cell1.w != 0.0 && atm_task.p1.z != 0.0)
     {
+        // One zero image per site. Keep the original lane and neighbor order.
+        for (var j = lane; j < n; j += 64u)
+        {
+            let ij = finite_atm_edge(owner, j, n);
+            if (ij.outside) continue;
+            for (var k = 0u; k < j; k++)
+            {
+                let ik = finite_atm_edge(owner, k, n);
+                if (ik.outside) continue;
+                let jk = finite_atm_edge(j, k, n);
+                if (jk.outside) continue;
+                var task = atm_task;
+                task.atoms = uint4(owner, j, k, 3u);
+                let response = evaluate_task(task, 3u, true, ij, ik, jk);
+                sum = accumulate(sum, owned_response(response, 3u));
+            }
+        }
+    }
+    else if (atm_task.p1.z != 0.0)
+    {
+        let words = (periodic_length() + 31u) / 32u;
+        let base = owner * n * words;
         for (var upper = lane; upper < n * words; upper += 64u)
         {
             var selected = neighbor_bits[base + upper];
@@ -1679,7 +2167,7 @@ void gxtb_d4_lattice_atm_main(
                         task.atoms = uint4(owner, j, lower / words, 3u);
                         task.image_j = ij;
                         task.image_k = asint(periodic[(lower % words) * 32u + kbit]);
-                        sum = accumulate(sum, owned_response(evaluate_task(task, 3u), 3u));
+                        sum = accumulate(sum, owned_response(evaluate_task(task, 3u, true), 3u));
                     }
                 }
             }
@@ -1708,7 +2196,8 @@ void gxtb_d4_lattice_pair_main(
         var task = tasks[0];
         task.atoms = uint4(owner, site / count, 0u, 2u);
         task.image_j = asint(periodic[site % count]);
-        sum = accumulate(sum, owned_response(evaluate_task(task, 2u), 2u));
+        sum = accumulate(sum, owned_response(evaluate_task(task, 2u, true), 2u));
     }
     finish_lattice_response(owner, lane, n, sum);
 }
+#endif

@@ -74,15 +74,7 @@ impl PeriodicPipelines {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("periodic D3 f32 WGSL"),
-            #[cfg(not(feature = "precompiled-shaders"))]
-            source: wgpu::ShaderSource::Wgsl(PERIODIC_WGSL.into()),
-            #[cfg(feature = "precompiled-shaders")]
-            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(
-                crate::webgpu::precompiled_spv("d3_periodic"),
-            )),
-        });
+        let module = crate::webgpu::shader_module!(device, "d3_periodic", PERIODIC_WGSL);
         let pipelines = PERIODIC_ENTRIES
             .iter()
             .map(|&entry| {

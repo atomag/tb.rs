@@ -3,7 +3,7 @@ struct Params
     uint atoms;
     uint images;
     uint zero;
-    uint reserved;
+    uint mode; // 0 bulk CN, 1 molecular CN, 2 molecular coordinate preparation
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<Params> params;
@@ -16,6 +16,31 @@ groupshared float4 partial[64];
 float3 coordinate(uint offset)
 {
     return float3(geometry[offset], geometry[offset + 1u], geometry[offset + 2u]);
+}
+
+float pround(float value)
+{
+    return asfloat(asuint(value) ^ params.zero);
+}
+#include "common/periodic_twofold.slang"
+
+// The H1 slots still contain the coordinate tails. Subtract each pair of
+// words before combining them so cancellation preserves the bond length.
+void center_atom(uint atom, uint offset)
+{
+    let origin = 4u * (3u + 3u * params.atoms);
+    let tail = 4u * (1u + atom);
+    for (var axis = 0u; axis < 3u; axis++)
+    {
+        let p = offset + axis;
+        let r = origin + axis;
+        let high = psum(geometry[p], -geometry[r]);
+        let low = psum(geometry[p + 4u], -geometry[r + 4u]);
+        let last = psum(geometry[tail + axis], -geometry[r + 8u]);
+        let delta = padd(padd(high, low), last);
+        geometry[p] = delta.x;
+        geometry[p + 4u] = delta.y;
+    }
 }
 
 float2 rounded(float2 value)
@@ -44,10 +69,53 @@ float2 counts(float2 argument)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void gxtb_periodic_coordination_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORKGROUPS,
+void gxtb_geometry_coordination_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORKGROUPS,
                                      uint lane : SV_GroupIndex)
 {
     let atom = group.x + grid.x * group.y;
+    if (params.mode != 0u)
+    {
+        let i = atom * 64u + lane;
+        if (i >= params.atoms)
+        {
+            return;
+        }
+        let start = 4u * (1u + params.atoms);
+        let offset = start + 8u * i;
+        if (params.mode == 2u)
+        {
+            center_atom(i, offset);
+            return;
+        }
+        let hi = coordinate(offset);
+        let lo = coordinate(offset + 4u);
+        var total = float4(0.0);
+        for (var j = 0u; j < params.atoms; j++)
+        {
+            if (j == i)
+            {
+                continue;
+            }
+            let other = start + 8u * j;
+            let delta = (hi - coordinate(other)) + (lo - coordinate(other + 4u));
+            let squared = dot(delta, delta);
+            if (squared < 1.0e-12)
+            {
+                continue;
+            }
+            let radii = radius[i] + radius[j];
+            var term = counts(float2(-2.068, -3.75) * (sqrt(squared) - radii) / radii);
+            if (squared > 625.0)
+            {
+                term.x = 0.0;
+            }
+            total = add_pair(total, float4(term, 0.0, 0.0));
+        }
+        geometry[offset + 3u] = total.x;
+        geometry[offset + 7u] = total.z;
+        basis_cn[i] = total.yw;
+        return;
+    }
     if (atom >= params.atoms)
     {
         return;

@@ -452,7 +452,7 @@ impl GxtbCalculation {
                 || (self.structure().periodic == PeriodicBoundary::None
                     && self.system.interactions.supports_fixed_charge_curvature()))
             && !self.has_solvation()
-            && self.system.dispersion.scf_d4().is_some()
+            && self.system.dispersion_kind() == crate::disp::DispersionKind::D4
             && options
                 .external_electric_field
                 .is_none_or(|field| field == [0.; 3])
@@ -863,7 +863,7 @@ impl GxtbCalculation {
         mut raman: Option<&mut RamanWeights>,
         hessian_requested: bool,
     ) -> Result<()> {
-        let Some(dispersion) = self.system.dispersion.scf_d4() else {
+        let Some(dispersion) = self.system.dispersion.host(self.system.prepared_structure())?.scf_d4() else {
             return Ok(());
         };
         let state = self

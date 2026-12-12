@@ -295,19 +295,21 @@ impl AcpModel {
                     let shell = basis.ao2sh[block.ao_offset];
                     let atom = basis.sh2at[shell];
                     let (ao, ao_q) = (&shells[shell][0], &shells[shell][1]);
-                    let ao_end = block.ao_offset + block.values.ncols();
+                    let ao_end = block.ao_offset + block.cols;
                     let block_ps = ps.slice(s![block.ao_offset..ao_end, ..]).reversed_axes();
                     let weight = &block_ps * (2.0 * level);
-                    energy += (&block.values * &block_ps).sum();
+                    let values = ArrayView2::from_shape((block.rows, block.cols), block.values(source))
+                        .expect("packed ACP shell block");
+                    energy += (&values * &block_ps).sum();
                     let mut tangent = AcpNuclearBlock {
                         ao_atom: atom,
                         aux_atom,
-                        relative: std::array::from_fn(|_| Array2::zeros(block.values.dim())),
-                        descriptor: Array2::zeros(block.values.dim()),
+                        relative: std::array::from_fn(|_| Array2::zeros((block.rows, block.cols))),
+                        descriptor: Array2::zeros((block.rows, block.cols)),
                     };
                     offsets.push(aos.len());
                     aos.extend(block.ao_offset..ao_end);
-                    overlap_values.extend(block.values.t().iter().copied());
+                    overlap_values.extend(values.t().iter().copied());
                     for image in images {
                         let vector =
                             periodic::translated_difference(structure, atom, aux_atom, image);

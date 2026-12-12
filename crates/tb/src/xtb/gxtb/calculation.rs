@@ -83,7 +83,7 @@ pub struct GxtbCalculation {
     method: Gxtb,
     system: GxtbSystem,
     state: OnceLock<ElectronicState>,
-    density_components: OnceLock<Box<super::PreparedSystem>>,
+    density_components: OnceLock<std::sync::Arc<super::PreparedSystem>>,
     pending_state: Mutex<Option<ElectronicState>>,
     /// Set when `pending_state` is a CPU state that still lacks virtual
     /// orbitals; [`Self::state`] solves them with these options on first access.
@@ -494,7 +494,7 @@ impl GxtbCalculation {
         if self.periodic.is_none()
             && self.system.structure.periodic == mctc::io::PeriodicBoundary::None
             && self.system.interactions.supports_quadratic_charge()
-            && self.system.dispersion.scf_d4().is_some()
+            && self.system.dispersion_kind() == DispersionKind::D4
         {
             caps.molecular_polarizability = true;
             caps.analytical_dipole_derivatives = true;
@@ -589,9 +589,9 @@ impl GxtbCalculation {
         if self.last_total_energy().is_none() || !self.diagnostics_valid.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Error::InvalidInput("derivatives require an unchanged converged state".into()));
         }
-        // Bulk resident derivatives consume device matrices directly. A deferred
-        // CPU state already holds the occupied orbitals the derivatives need.
+        // Both resident responses consume the accepted device matrices directly.
         if self.system.structure.periodic == mctc::io::PeriodicBoundary::None
+            && !self.method.execution().scf.uses_resident_scf()
             && !self.orbitals_deferred()
         {
             self.state()?;
@@ -727,108 +727,32 @@ impl GxtbCalculation {
         })
     }
 
-    /// Evaluate both the analytical nuclear gradient `(natoms, 3)` in Hartree/Bohr
-    /// and the extensive affine deformation derivative `dE/dε` `(3, 3)` in Hartree
-    /// at the current converged SCF state without mutating the calculation session.
-    pub(crate) fn stationary_nuclear_gradient_and_sigma(
-        &self,
-        options: &ScfOptions,
-    ) -> Result<(Array2<Real>, Array2<Real>)> {
-        let mut options = self.options(options);
-        options.gxtb_execution = crate::xtb::gxtb::scf::ExecutionPolicy::cpu_reference();
-        #[allow(unused_mut)]
-        let mut runtime = SinglepointExecutionRuntime::for_session();
-        #[cfg(feature = "webgpu")]
-        if let Some(context) = self.work.gxtb_preparation_context() {
-            runtime.webgpu = Some(context.fork_session());
-        }
-        let state = self
-            .state()?
-            .ok_or_else(|| Error::InvalidInput("missing stationary state".into()))?;
-        let has_multipoles = state
-            .qsh
-            .first()
-            .is_some_and(|q| q.iter().any(|&v| v != 0.0))
-            || state
-                .dpat
-                .first()
-                .is_some_and(|d| d.iter().any(|&v| v != 0.0))
-            || state
-                .qpat
-                .first()
-                .is_some_and(|q| q.iter().any(|&v| v != 0.0));
-        if has_multipoles {
-            return crate::xtb::singlepoint::xtb_gxtb_nuclear_derivatives_at_state_with_runtime(
-                self.system.prepared_structure(),
-                &self.system,
-                &state,
-                &options,
-                &mut runtime,
-            );
-        }
-        let structure = self.system.prepared_structure();
-        let model = self.method.model_for_structure(structure)?;
-        let prepared = self
-            .system
-            .prepared_components(structure, super::ResponseLevel::Energy)?
-            .ok_or_else(|| Error::InvalidInput("missing prepared g-xTB geometry".into()))?;
-        let scf_integrals = if !prepared.scf_integrals.overlap.is_empty() {
-            &prepared.scf_integrals
-        } else {
-            &self.density_component_geometry(&model)?.scf_integrals
-        };
-        let refreshed = model.fixed_density_wavefunction_from_density_channels(
-            structure,
-            &prepared.acp_basis,
-            scf_integrals,
-            &state.density,
-        )?;
-        let mut working = state.clone();
-        working.qat = refreshed.qat;
-        working.qsh = refreshed.qsh;
-        working.dpat = refreshed.dpat;
-        working.qpat = refreshed.qpat;
-        crate::xtb::singlepoint::xtb_gxtb_nuclear_derivatives_at_state_with_runtime(
-            structure,
-            &self.system,
-            &working,
-            &options,
-            &mut runtime,
-        )
-    }
-
-    /// Prepare a new `GxtbCalculation` for a displaced structure, selecting energy-only or
-    /// gradient response tables according to `need_gradient`.
-    #[cfg(all(test, feature = "webgpu"))]
-    pub(crate) fn prepare_for_structure_with_response(
-        &self,
-        structure: Structure,
-        need_gradient: bool,
-    ) -> Result<Self> {
-        let response = if need_gradient {
-            super::ResponseLevel::Gradient
-        } else {
-            super::ResponseLevel::Energy
-        };
-        self.method
-            .clone()
-            .with_response_level(response)
-            .prepare(structure)
-    }
-
     /// Run SCF and return atom-resolved Hartree energies in input atom order.
     ///
     /// This explicitly enables the decomposition pass. Electronic matrices stay in
     /// the session; no state snapshot accompanies the returned observables.
+    /// Resident reporting supports the external electric field. Installed interactions
+    /// lack a device partition of their non-SCF energy.
     pub fn atomic_energies(&mut self, options: &ScfOptions) -> Result<AtomicEnergyResult> {
         self.require_gamma_state()?;
+        let resident = self.method.execution().scf.uses_resident_scf();
+        if resident {
+            crate::xtb::singlepoint::require_resident_atom_partition(&self.system)?;
+        }
         self.diagnostics_valid
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let options = self.options(options);
-        if !self.take_deferred_state() {
-            self.state()?;
-        }
-        let mut state = self.state.take();
+        let (mut state, resident_restart) = if resident {
+            self.solve_generation = self.solve_generation.saturating_add(1);
+            self.take_evaluation_state()?
+        } else {
+            if !self.take_deferred_state() {
+                self.state()?;
+            }
+            (self.state.take(), false)
+        };
+        self.work.defer_resident_state = resident;
+        self.work.resident_restart = resident_restart;
         let result = run_atomic_energies(
             &self.system,
             &self.system.structure,
@@ -836,9 +760,21 @@ impl GxtbCalculation {
             &mut self.work,
             &options,
         );
-        if result.is_ok() {
+        self.work.defer_resident_state = false;
+        self.work.resident_restart = false;
+        if resident {
+            self.clear_independent_density();
+            self.diagnostics_valid
+                .store(result.is_ok(), std::sync::atomic::Ordering::Relaxed);
+            *self.last_total_energy.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                result.as_ref().ok().filter(|r| r.energy.convergence.converged)
+                    .map(|r| r.energy.clone());
+        }
+        if result.is_ok() && self.work.resident_state_pending() {
+            *self.pending_state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+        } else if result.is_ok() {
             self.retain_solved_state(state, &options);
-        } else {
+        } else if !resident_restart {
             self.state = state.map(OnceLock::from).unwrap_or_default();
         }
         result
@@ -1043,12 +979,12 @@ impl GxtbCalculation {
         }
         if self.state.get().is_none() {
             self.state = OnceLock::from(ElectronicState::new(
-                self.system.basis(),
+                &self.system.basis,
                 &self.system.structure,
             )?);
         }
         let state = self.state.get_mut().expect("audit state initialized above");
-        validate_state(state, self.system.basis(), &self.system.structure)?;
+        validate_state(state, &self.system.basis, &self.system.structure)?;
         let (mut raw, matrices) = xtb_singlepoint_with_runtime_impl(
             &self.system.structure,
             &self.system,
@@ -1169,6 +1105,8 @@ impl GxtbCalculation {
                     structure,
                     #[cfg(feature = "webgpu")]
                     self.work.gxtb_preparation_context(),
+                    #[cfg(feature = "webgpu")]
+                    Some(&self.system),
                 )?
             };
             Ok((next_system, interaction_cache))
@@ -1213,6 +1151,11 @@ impl GxtbCalculation {
         self.system.prepared_structure()
     }
 
+    /// Return the AO count from topology without reading device data.
+    pub fn nao(&self) -> usize {
+        self.system.basis.nao()
+    }
+
     /// Borrow the prepared, geometry-adapted normal AO basis and its mapping.
     pub fn basis(&self) -> &BasisSet {
         self.system.basis()
@@ -1220,7 +1163,7 @@ impl GxtbCalculation {
 
     /// Number of electrons represented by the Hamiltonian at the input charge.
     pub fn electron_occupation(&self) -> Real {
-        crate::scf::guess::reference_electron_occupation(&self.system.h0, self.basis(), self.structure())
+        crate::scf::guess::reference_electron_occupation(&self.system.h0, &self.system.basis, self.structure())
     }
 
     /// Borrow the normal-basis overlap, reading device storage on the first explicit query.
@@ -1245,7 +1188,7 @@ impl GxtbCalculation {
         self.with_density_state(|state| {
             crate::fields::evaluate_density_points(
                 &self.system.structure,
-                self.system.basis(),
+                self.basis(),
                 state,
                 points,
                 spin,
@@ -1268,7 +1211,7 @@ impl GxtbCalculation {
         })?;
         crate::fields::evaluate_orbital_points(
             &self.system.structure,
-            self.system.basis(),
+            self.basis(),
             state,
             points,
             spin,
@@ -1540,8 +1483,10 @@ impl GxtbCalculation {
                                 *target = Real::from(bytemuck::pod_read_unaligned::<f32>(value));
                             }
                         }
-                        for density in &mut state.density {
-                            crate::scf::f32_native::symmetrize_device_matrix(density);
+                        if self.system.structure.periodic != mctc::io::PeriodicBoundary::None {
+                            for density in &mut state.density {
+                                crate::scf::f32_native::symmetrize_device_matrix(density);
+                            }
                         }
                         Ok(())
                     })
@@ -1595,7 +1540,7 @@ impl GxtbCalculation {
         self.require_gamma_state()?;
         self.diagnostics_valid
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        validate_state(&state, self.system.basis(), &self.system.structure)?;
+        validate_state(&state, &self.system.basis, &self.system.structure)?;
         self.end_independent_evaluations();
         self.state = OnceLock::from(state);
         *self

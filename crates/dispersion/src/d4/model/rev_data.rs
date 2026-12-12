@@ -151,11 +151,6 @@ pub const SSCALE: [Real; N_SEC] = [
 
 pub const SECAIW: [[Real; N_FREQ]; N_SEC] = table::matrix(include_bytes!("rev_data/secaiw.bin"));
 
-pub const SECQ: [Real; N_SEC] = [
-    0.0, 1.0, 0.0, 0.0, 0.0, -0.0187784, -0.1877074, -0.0669918, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-    0.0, 0.0,
-];
-
 pub const TANH_PARAMS: [[Real; 4]; SUPPORTED_MAX_ELEM] =
     table::matrix(include_bytes!("rev_data/tanh_params.bin"));
 

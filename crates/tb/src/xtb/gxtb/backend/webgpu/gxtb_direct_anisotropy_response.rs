@@ -10,7 +10,7 @@ pub(super) fn append(
     let [params, species, pairs, shifts] = &geometry.field_tables;
     let layout = build.uniform(
         "periodic H1 gradient offset",
-        &[u32n(rows.anisotropy_adjoint)?, 0, 0, 0],
+        &[u32n(rows.anisotropy_adjoint)?, u32::from(geometry.finite_ranges.is_some()), 0, 0],
     );
     let records = build.output::<[f32; 16]>("periodic H1 gradient and strain", rows.nat)?;
     let status = build.status.clone();

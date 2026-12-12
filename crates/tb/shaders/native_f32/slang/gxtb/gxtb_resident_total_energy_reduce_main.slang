@@ -157,6 +157,73 @@ void gxtb_resident_total_energy_partial_main(uint3 group : SV_GroupID, uint3 gri
     }
 }
 
+[[vk::binding(10, 0)]] StructuredBuffer<uint> metadata;
+[[vk::binding(11, 0)]] StructuredBuffer<float> exchange_alpha;
+[[vk::binding(12, 0)]] StructuredBuffer<float> exchange_beta;
+[[vk::binding(13, 0)]] StructuredBuffer<float2> classical_atom;
+[[vk::binding(14, 0)]] StructuredBuffer<float2> repulsion_d4;
+
+// Each group adds its AO columns and the two retained classical contributions
+// to the shell and multipole report. The raw K matrix excludes charge response.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void gxtb_resident_atom_total_energy_main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+{
+    let atom = group.x;
+    let lane = local.x;
+    let base = metadata[1];
+    let first = metadata[base + atom];
+    let end = metadata[base + atom + 1u];
+    let has_beta = (params.extra_count >> 8u) != 0u;
+    var value = make_ds(0.0, 0.0);
+    for (var slot = first; slot < end; ++slot)
+    {
+        // KFOCK stores the AO start and count in words 2 and 3 of each shell.
+        let shell = metadata[base + slot];
+        let record = metadata[0] + 8u * shell;
+        let start = metadata[record + 2u];
+        let count = metadata[record + 3u];
+        for (var offset = lane; offset < params.n * count; offset += 256u)
+        {
+            let row = offset / count;
+            let index = row * params.n + start + offset % count;
+            let h = h0[index];
+            let p = density[index];
+            value = add_product(value, p, h);
+            value = add_product(value, p, 0.5 * exchange_alpha[index]);
+            if (has_beta)
+            {
+                let beta = density_beta[index];
+                value = add_product(value, beta, h);
+                value = add_product(value, beta, 0.5 * exchange_beta[index]);
+            }
+        }
+    }
+    partial_hi[lane] = value.hi;
+    partial_lo[lane] = value.lo;
+    GroupMemoryBarrierWithGroupSync();
+    for (var stride = 128u; stride > 0u; stride /= 2u)
+    {
+        if (lane < stride)
+        {
+            let sum = add_ds(make_ds(partial_hi[lane], partial_lo[lane]),
+                             make_ds(partial_hi[lane + stride], partial_lo[lane + stride]));
+            partial_hi[lane] = sum.hi;
+            partial_lo[lane] = sum.lo;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (lane == 0u)
+    {
+        let shell_aes = total_energy[atom];
+        let classical = classical_atom[atom];
+        var result = add_ds(make_ds(partial_hi[0], partial_lo[0]), make_ds(shell_aes.x, shell_aes.y));
+        result = add_ds(result, make_ds(classical.x, classical.y));
+        result = add_scalar(result, repulsion_d4[atom].x);
+        total_energy[atom] = float2(result.hi, result.lo);
+    }
+}
+
 // Stage 2: one group folds the partials and the scalar energy terms.
 
 [shader("compute")]

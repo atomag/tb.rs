@@ -22,3 +22,6 @@ bytemuck = { version = "1.21", features = ["derive", "min_const_generics"] }
 [features]
 default = []
 dump_dbs = []
+
+[lints]
+workspace = true

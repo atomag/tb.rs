@@ -92,6 +92,7 @@ impl ScreenedPairDerivatives {
     }
 }
 
+#[cfg(any(test, feature = "webgpu"))]
 #[derive(Debug, Clone)]
 pub(crate) struct PeriodicShellCoulombGeometryF32 {
     pub alpha: f32,
@@ -103,6 +104,7 @@ pub(crate) struct PeriodicShellCoulombGeometryF32 {
     pub pair_offsets: Vec<u32>,
 }
 
+#[cfg(any(test, feature = "webgpu"))]
 pub(crate) fn periodic_shell_coulomb_geometry_f32(
     structure: &Structure,
 ) -> crate::error::Result<PeriodicShellCoulombGeometryF32> {

@@ -20,6 +20,28 @@ pub struct SpinPolarization {
 }
 
 impl SpinPolarization {
+    // The finite q-vSZP layout has one shell per angular momentum in order.
+    // Its device coefficients need not be visible to the host spin selector.
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn molecular_gxtb(basis: &BasisSet) -> Self {
+        let mut species = [usize::MAX; crate::xtb::gxtb_xtb_param_data::MAX_ELEM];
+        let mut atom_types = Vec::with_capacity(basis.nsh_at.len());
+        let mut wll_by_type = Vec::new();
+        for (&z, &nsh) in basis.atomic_numbers.iter().zip(&basis.nsh_at) {
+            if species[z - 1] == usize::MAX {
+                species[z - 1] = wll_by_type.len();
+                wll_by_type.push(Array2::from_shape_fn((nsh, nsh), |(j, i)| get_spin_constant(j, i, z)));
+            }
+            atom_types.push(species[z - 1]);
+        }
+        Self {
+            nsh_at: basis.nsh_at.clone(),
+            ish_at: basis.ish_at.clone(),
+            atom_types,
+            wll_by_type,
+        }
+    }
+
     /// Return the active SCF channels used by the spin-polarization model.
     pub fn variable_info(&self) -> PotentialInfo {
         PotentialInfo::shell_resolved()

@@ -1,9 +1,11 @@
+#[cfg(test)]
 use super::super::{GeneralizedEigenOutputF32, GxtbMullikenInputF32, ScfSpectralOutputF32};
 use super::block_jacobi::{BlockJacobiGraph, MAX_BLOCK_JACOBI_N};
 use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 
+#[cfg(test)]
 const MAX_JACOBI_N: usize = 256;
 
 /// Local polar refinement of an approximate S-orthonormal orbital basis.
@@ -154,10 +156,26 @@ fn flat_dispatches_beyond_one_dimension_cover_every_element() {
         &[(0, &params), (1, &input), (3, &output)],
         groups,
     );
+    // Force a second workgroup row in the response shader without allocating
+    // two more full AO matrices. The last group also has inactive lanes.
+    let side = 13usize;
+    let entries = side * side;
+    let shape = context.create_uniform("exchange copy shape", &[side as u32, 0, 0, 0, 0, 0, 0, 0]);
+    let density = context.create_output::<[f32; 2]>("exchange density", entries).unwrap();
+    let overlap = context.create_output::<[f32; 2]>("exchange overlap", entries).unwrap();
+    let status = context.create_output::<u32>("exchange copy status", 1).unwrap();
+    super::gxtb_resident_response::Step::new(&context, "gxtb_response_exchange_copy_main", &[
+        (0, &shape), (1, &input), (2, &output), (3, &density), (4, &overlap), (5, &status),
+    ], [2, 2, 1]).unwrap().encode(&context, &mut encoder);
     let copied = context
-        .begin_readback_many(encoder, &[(&output, n * n * 4)], "flat dispatch copy")
+        .begin_readback_many(encoder, &[(&output, n * n * 4), (&overlap, entries * 8), (&status, 4)], "flat dispatch copy")
         .unwrap()
-        .wait_decode(|b| pod_vec_from_bytes::<f32>(b[0], n * n, "flat dispatch copy"))
+        .wait_decode(|b| {
+            let packed = pod_slice_from_bytes::<[f32; 2]>(b[1], entries, "exchange overlap")?;
+            assert!(packed.iter().zip(&source).all(|(pair, &x)| *pair == [x, 0.0]));
+            assert_eq!(pod_slice_from_bytes::<u32>(b[2], 1, "exchange copy status")?[0], 0);
+            pod_vec_from_bytes::<f32>(b[0], n * n, "flat dispatch copy")
+        })
         .unwrap();
     assert!(copied == source, "every element of a 2D-tiled flat dispatch is copied");
     // Indirect dispatches are not rejected by the host check: probe what the
@@ -196,6 +214,7 @@ fn flat_dispatches_beyond_one_dimension_cover_every_element() {
     eprintln!("INDIRECT_OVER_LIMIT groups={flat} copied={copied_elements} of {}", n * n);
 }
 
+#[cfg(test)]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct JacobiParamsGpu {
@@ -222,6 +241,7 @@ struct OccupationParamsGpu {
     reserved3: f32,
 }
 
+#[cfg(test)]
 fn round_robin_schedule(n: usize) -> Result<(usize, usize, Vec<[u32; 2]>, Vec<[u32; 2]>)> {
     if n == 0 || n > MAX_JACOBI_N {
         return Err(Error::InvalidInput(format!(
@@ -264,6 +284,34 @@ mod canonical;
 #[path = "ov_update.rs"]
 mod ov_update;
 
+pub(super) struct TerminalFrame {
+    rotation: wgpu::Buffer,
+    occupied_first: wgpu::Buffer,
+    pub(super) identity: super::resident_dispatch::ResidentDispatch,
+}
+
+impl TerminalFrame {
+    pub(super) fn new(
+        context: &WebGpuContext, n: usize, occupied: usize, partials: &wgpu::Buffer,
+    ) -> Result<Self> {
+        let rotation = context.create_output::<f32>("terminal local coordinates Q", n * n)?;
+        let n = to_u32(n, "terminal frame dimension")?;
+        let identity = ov_update::identity_dispatch(context, n, &rotation, partials)?;
+        // Keep reserved2 zero for compensated products in both physical passes.
+        let occupied_first = context.create_uniform(
+            "terminal occupied-first metric",
+            &MatrixParamsGpu {
+                n,
+                m: n,
+                inner: to_u32(occupied, "terminal occupied count")?,
+                reserved1: 1.0,
+                ..MatrixParamsGpu::zeroed()
+            },
+        );
+        Ok(Self { rotation, occupied_first, identity })
+    }
+}
+
 pub(super) struct ScfSpectralChannelResident {
     fock: wgpu::Buffer,
     basis: wgpu::Buffer,
@@ -304,6 +352,7 @@ pub(super) struct ScfSpectralResident {
 }
 
 impl ScfSpectralResident {
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new_with_fock_buffers(
         context: &WebGpuContext,
@@ -524,94 +573,59 @@ impl ScfSpectralResident {
             .ok_or_else(|| Error::InvalidInput("terminal multisecant history extent overflow".into()))
     }
 
-    /// Start a new coefficient generation in the native orthonormal frame.
-    /// Recompute Q=X^T S C; no state survives a new terminal entry.
-    pub(super) fn encode_terminal_frame_start(
-        &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
-        frame: &wgpu::Buffer,
-    ) -> Result<()> {
-        let repair = self.metric_repair.as_ref()
-            .ok_or_else(|| Error::InvalidInput("terminal frame metric missing".into()))?;
-        let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        let mut cursor = ResidentDispatchCursor::direct();
-        context.encode_dispatch_in_pass_with_cursor(
-            &mut pass, find_kernel("spectral_metric_product_main")?,
-            &[(0, &self.matrix_params), (1, &self.channels[0].coefficients),
-              (2, &repair.overlap), (3, &repair.product)], groups, &mut cursor,
+    pub(super) fn encode_terminal_frame_finish(&self, encoder: &mut wgpu::CommandEncoder) {
+        let channel = &self.channels[0];
+        encoder.copy_buffer_to_buffer(
+            &channel.coefficients, 0, &channel.basis, 0, channel.coefficients.size(),
         );
-        context.encode_dispatch_in_pass_with_cursor(
-            &mut pass, find_kernel("spectral_rayleigh_main")?,
-            &[(0, &self.matrix_params), (1, &self.orthogonalizer),
-              (3, &repair.product), (5, frame)], groups, &mut cursor,
-        );
-        Ok(())
     }
 
     fn encode_terminal_frame_update(
         &self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>,
-        cursor: &mut ResidentDispatchCursor<'_>, frame: &wgpu::Buffer,
+        cursor: &mut ResidentDispatchCursor<'_>, frame: &TerminalFrame,
     ) -> Result<()> {
         let channel = &self.channels[0];
+        // The Fock build consumed the old density. The projection consumed
+        // the old C. Both planes are free until publication of the new state.
+        let trial_q = &channel.coefficients;
+        let trial_c = &channel.jacobi_vectors;
         let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
+        // The skew rotation needs both OV blocks, even for occupied-first repair.
         context.encode_dispatch_in_pass_with_cursor(
             pass, find_kernel("spectral_metric_correct_main")?,
-            &[(0, &self.matrix_params), (1, frame), (4, &channel.sorted_vectors),
-              (5, &channel.basis)], groups, cursor,
+            &[(0, &self.matrix_params), (1, &frame.rotation), (4, &channel.sorted_vectors),
+              (5, trial_q)], groups, cursor,
         );
-        context.encode_dispatch_in_pass_with_cursor(
-            pass, find_kernel("spectral_terminal_frame_metric_main")?,
-            &[(0, &self.matrix_params), (1, &channel.basis),
-              (3, &channel.projected)], groups, cursor,
-        );
-        context.encode_dispatch_in_pass_with_cursor(
-            pass, find_kernel("spectral_metric_correct_main")?,
-            &[(0, &self.matrix_params), (1, &channel.basis),
-              (4, &channel.projected), (5, frame)], groups, cursor,
-        );
-        // X is only approximately S-orthonormal in f32. The unchanged terminal
-        // quality gate validates this materialized high C, never Q alone.
         context.encode_dispatch_in_pass_with_cursor(
             pass, find_kernel("spectral_terminal_frame_materialize_main")?,
-            &[(0, &self.matrix_params), (1, &self.orthogonalizer),
-              (2, frame), (3, &channel.basis)], groups, cursor,
+            &[(0, &self.matrix_params), (1, &channel.basis),
+              (2, trial_q), (3, trial_c)], groups, cursor,
         );
         let repair = self.metric_repair.as_ref().expect("terminal frame metric");
-        // One physical polar pass corrects X and materialization roundoff.
-        // The same defect acts on Q; never recompute Q from rounded C here.
-        repair.encode(context, pass, cursor, &self.matrix_params,
-            &channel.basis, &channel.coefficients)?;
-        context.encode_dispatch_in_pass_with_cursor(
-            pass, find_kernel("spectral_metric_correct_main")?,
-            &[(0, &self.matrix_params), (1, frame),
-              (4, &channel.projected), (5, &channel.basis)], groups, cursor,
-        );
-        context.encode_dispatch_in_pass_with_cursor(
-            pass, find_kernel("spectral_terminal_frame_copy_main")?,
-            &[(0, &self.matrix_params), (1, &channel.basis), (3, frame)],
-            linear_workgroups_2d(div_ceil((self.n * self.n) as u32, 64)), cursor,
-        );
-        // A second fixed physical pass handles asymmetric AO representability:
-        // the first polar pass can lose one of a paired off-diagonal updates.
-        // Recompute the defect of the actual published high C, and apply exactly
-        // that same defect to Q. All physical consumers still use this high C.
-        repair.encode(context, pass, cursor, &self.matrix_params,
-            &channel.coefficients, &channel.basis)?;
-        context.encode_dispatch_in_pass_with_cursor(
-            pass, find_kernel("spectral_terminal_frame_copy_main")?,
-            &[(0, &self.matrix_params), (1, &channel.basis), (3, &channel.coefficients)],
-            linear_workgroups_2d(div_ceil((self.n * self.n) as u32, 64)), cursor,
-        );
-        context.encode_dispatch_in_pass_with_cursor(
-            pass, find_kernel("spectral_metric_correct_main")?,
-            &[(0, &self.matrix_params), (1, frame),
-              (4, &channel.projected), (5, &channel.basis)], groups, cursor,
-        );
-        context.encode_dispatch_in_pass_with_cursor(
-            pass, find_kernel("spectral_terminal_frame_copy_main")?,
-            &[(0, &self.matrix_params), (1, &channel.basis), (3, frame)],
-            linear_workgroups_2d(div_ceil((self.n * self.n) as u32, 64)), cursor,
-        );
+        // For a filled occupied block, correct the entire OV defect in the
+        // virtual columns. Virtual rounding must not rotate the occupied space.
+        // Fractional occupations retain the symmetric correction.
+        let [alpha, beta] = self.electron_counts;
+        let metric = if alpha == beta && alpha.fract() == 0.0 {
+            &frame.occupied_first
+        } else {
+            &self.matrix_params
+        };
+        // Q has metric B^T S B. Each pass measures the defect on the rounded
+        // C = B Q and applies the same right factor to C and Q. Normalizing
+        // Q in the Euclidean metric would undo the correction for B.
+        let first_c = &channel.density;
+        let first_q = &channel.jacobi_vectors;
+        for (c, q, next_c, next_q) in [
+            (trial_c, trial_q, first_c, first_q),
+            (first_c, first_q, &channel.coefficients, &frame.rotation),
+        ] {
+            repair.encode(context, pass, cursor, metric, c, next_c)?;
+            context.encode_dispatch_in_pass_with_cursor(
+                pass, find_kernel("spectral_metric_correct_main")?,
+                &[(0, metric), (1, q), (4, &repair.error), (5, next_q)], groups, cursor,
+            );
+        }
         Ok(())
     }
 
@@ -619,7 +633,7 @@ impl ScfSpectralResident {
         &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
         raw_fock: Option<&wgpu::Buffer>, history: &wgpu::Buffer,
         partials: &wgpu::Buffer, cursor: &mut ResidentDispatchCursor<'_>,
-        frame: &wgpu::Buffer,
+        frame: &TerminalFrame,
     ) -> Result<()> {
         if history.size() < (Self::multisecant_state_len(self.n)? as u64) * 4 {
             return Err(Error::InvalidInput("terminal multisecant history buffer is too small".into()));
@@ -646,7 +660,7 @@ impl ScfSpectralResident {
         &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
         raw_fock: Option<&wgpu::Buffer>, secant: &wgpu::Buffer,
         partials: &wgpu::Buffer, cursor: &mut ResidentDispatchCursor<'_>, multisecant: bool,
-        frame: Option<&wgpu::Buffer>,
+        frame: Option<&TerminalFrame>,
     ) -> Result<()> {
         let repair = self
             .metric_repair
@@ -728,70 +742,21 @@ impl ScfSpectralResident {
                 &channel.coefficients,
             )?;
         }
+        let bindings = [
+            (0, &self.matrix_params),
+            (1, &channel.coefficients),
+            (4, &self.logical0_occupation),
+            (10, &channel.density),
+            (11, &channel.basis),
+        ];
+        // The local frame keeps B fixed and publishes the warm basis once at exit.
+        let (kernel, inputs) = if frame.is_some() {
+            ("density_compensated_main", &bindings[..4])
+        } else {
+            ("density_compensated_rollover_main", &bindings[..])
+        };
         context.encode_dispatch_in_pass_with_cursor(
-            &mut pass,
-            find_kernel("density_compensated_rollover_main")?,
-            &[
-                (0, &self.matrix_params),
-                (1, &channel.coefficients),
-                (4, &self.logical0_occupation),
-                (10, &channel.density),
-                (11, &channel.basis),
-            ],
-            groups,
-            cursor,
-        );
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(super) fn encode_terminal_rayleigh(
-        &self,
-        context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder,
-        raw_fock: &wgpu::Buffer,
-    ) -> Result<()> {
-        self.encode_terminal_rayleigh_with_cursor(
-            context,
-            encoder,
-            raw_fock,
-            &mut ResidentDispatchCursor::direct(),
-        )
-    }
-
-    #[cfg(test)]
-    pub(super) fn encode_terminal_rayleigh_with_cursor(
-        &self,
-        context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder,
-        raw_fock: &wgpu::Buffer,
-        cursor: &mut ResidentDispatchCursor<'_>,
-    ) -> Result<()> {
-        let repair = self
-            .metric_repair
-            .as_ref()
-            .ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
-        let channel = &self.channels[0];
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        repair.project(
-            context,
-            &mut pass,
-            cursor,
-            &self.matrix_params,
-            &channel.coefficients,
-            raw_fock,
-            &channel.projected,
-        )?;
-        context.encode_dispatch_in_pass_with_cursor(
-            &mut pass,
-            find_kernel("spectral_terminal_diagonal_main")?,
-            &[
-                (0, &self.matrix_params),
-                (1, &channel.projected),
-                (3, &channel.eigenvalues),
-            ],
-            [div_ceil(self.n as u32, 64), 1, 1],
-            cursor,
+            &mut pass, find_kernel(kernel)?, inputs, groups, cursor,
         );
         Ok(())
     }
@@ -1396,6 +1361,7 @@ impl ScfSpectralResident {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn encode(
         &self,
         context: &WebGpuContext,
@@ -1409,6 +1375,7 @@ impl ScfSpectralResident {
         self.channels.get(spin).map(|channel| &channel.jacobi.state)
     }
 
+    #[cfg(test)]
     pub(super) fn fock(&self, spin: usize) -> Option<&wgpu::Buffer> {
         self.channels.get(spin).map(|channel| &channel.fock)
     }
@@ -1595,7 +1562,37 @@ impl WebGpuContext {
         self.submit_metric(&metric)?;
         Ok((metric.result,metric.status))
     }
+}
 
+#[test]
+fn resident_spectral_reuse_replaces_fock_and_orthogonalizer() {
+    let context = WebGpuContext::request_blocking().expect("WebGPU required");
+    // Diagonal powers of two keep Xᵀ F X and the occupied density exact in f32.
+    // Both calls have identical dimensions and use the same resident buffers.
+    for (f, x, energy, population) in [(-2.0, 1.0, -2.0, 2.0), (-4.0, 0.5, -1.0, 0.5)] {
+        let fock = [f, 0.0, 0.0, 1.0];
+        let basis = [x, 0.0, 0.0, 1.0];
+        let eigen = context
+            .generalized_eigh_with_orthogonalizer_f32(&fock, &basis, 2, 2, 1.0e-6)
+            .unwrap();
+        let direct = context
+            .generalized_scf_spectral_step_f32(&[&fock], &basis, [1.0; 2], 1, 2, 2, 1.0e-6, None)
+            .unwrap();
+        let resident = context
+            .generalized_scf_spectral_step_resident_f32(&[&fock], &basis, [1.0; 2], 1, 2, 2, 1.0e-6)
+            .unwrap();
+        assert_eq!(eigen.eigenvalues, [energy, 1.0]);
+        assert_eq!(direct.eigenvalues[0], eigen.eigenvalues);
+        assert_eq!(direct.coefficients[0], eigen.coefficients);
+        assert_eq!(resident.eigenvalues, direct.eigenvalues);
+        assert_eq!(resident.densities[0], [population, 0.0, 0.0, 0.0]);
+        assert_eq!(resident.densities, direct.densities);
+        assert_eq!(resident.weighted_densities, direct.weighted_densities);
+    }
+}
+
+#[cfg(test)]
+impl WebGpuContext {
     /// Solve `F C = S C ε` with a static host-prepared `X = S⁻¹ᐟ²` and a
     /// storage-resident cyclic Jacobi diagonalization of `Xᵀ F X`.
     pub(crate) fn generalized_eigh_with_orthogonalizer_f32(

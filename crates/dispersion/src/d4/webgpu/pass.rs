@@ -1205,7 +1205,12 @@ impl GpuD4 {
                 {
                     continue;
                 }
-                pass.set_pipeline(&self.context.pipelines[i]);
+                let pipeline = if i == 5 && self.compact {
+                    &self.context.compact_molecular
+                } else {
+                    &self.context.pipelines[i]
+                };
+                pass.set_pipeline(pipeline);
                 let group = match (stress, LAYOUTS[i]) {
                     (false, 0) => &no_sigma[0],
                     (false, 2) => &no_sigma[1],

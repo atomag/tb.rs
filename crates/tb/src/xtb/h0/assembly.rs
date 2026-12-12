@@ -2,6 +2,43 @@
 // Associated items included inside impl CoreHamiltonian.
 
 impl CoreHamiltonian {
+    // Resident SCF uses the method tag and reference occupations. The device
+    // owns H0. Only an explicit host query needs the diatomic parameter tables.
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn molecular_gxtb_reference(structure: &Structure, basis: &BasisSet) -> Result<Self> {
+        let element_map = gxtb_h0_basis_type_elements(structure, basis)?;
+        let ntyp = element_map.len();
+        let mshell = basis.max_shell_per_element();
+        let mut refocc = Array2::zeros((mshell, ntyp));
+        for (i, element) in element_map.iter().enumerate() {
+            let z = usize::from(element.atomic_number());
+            let count = basis.nsh_id[i];
+            if gxtb_h0_shell_count(z) != Some(count) || count > mshell {
+                return Err(Error::InvalidInput("invalid molecular reference shell layout".into()));
+            }
+            for shell in 0..count {
+                refocc[[shell, i]] = gxtb_xtb_param_data::H0_REFERENCE_OCC[z - 1][shell];
+            }
+        }
+        Ok(Self {
+            method: CoreMethod::Gxtb,
+            ntyp, mshell, element_map, refocc,
+            selfenergy: Array2::zeros((0, 0)),
+            kcn: Array2::zeros((0, 0)),
+            kcn_en: Array2::zeros((0, 0)),
+            kq1: Array2::zeros((0, 0)),
+            kq2: Array2::zeros((0, 0)),
+            hscale: Array4::zeros((0, 0, 0, 0)),
+            shpoly: Array2::zeros((0, 0)),
+            shpoly2: Array2::zeros((0, 0)),
+            shpoly4: Array2::zeros((0, 0)),
+            rad: Array1::zeros(0),
+            ksig: Array2::zeros((0, 0)),
+            kpi: Array2::zeros((0, 0)),
+            kdel: Array2::zeros((0, 0)),
+        })
+    }
+
     fn from_parameter_tables(
         structure: &Structure,
         basis: &BasisSet,
@@ -1568,7 +1605,6 @@ impl CoreHamiltonian {
         let pair_work: Vec<usize> = (0..natoms)
             .map(|iat| periodic_pairs.pairs_for_atom(iat).len())
             .collect();
-        let total_pairs = pair_work.iter().sum::<usize>();
         let mut hamiltonian = Array2::<Real>::zeros((nao, nao));
         let mut rest = hamiltonian
             .as_slice_mut()
@@ -1580,8 +1616,8 @@ impl CoreHamiltonian {
             rest = tail;
             items.push((atoms, slab));
         }
-        // About 1.5 us per pair: 256 pairs per worker outweigh the dispatch.
-        let workers = thread_count(items.len(), total_pairs, 256);
+        // Each balanced slab owns complete atom rows, including all primitive contractions.
+        let workers = thread_count(items.len(), items.len(), 1);
         crate::parallel::map_dynamic(items, workers, |_, (atoms, slab)| -> Result<()> {
             let first_row = ao_start[atoms.start];
             let mut add =

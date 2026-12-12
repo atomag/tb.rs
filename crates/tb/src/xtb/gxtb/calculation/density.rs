@@ -59,7 +59,7 @@ impl GxtbCalculation {
     pub(super) fn density_component_geometry(
         &self,
         model: &super::super::Model,
-    ) -> Result<&super::super::PreparedSystem> {
+    ) -> Result<&std::sync::Arc<super::super::PreparedSystem>> {
         if self.density_components.get().is_none() {
             let structure = self.system.prepared_structure();
             let prepared = model.prepare_pre_scf_components_with_gxtb_defaults(
@@ -87,7 +87,7 @@ impl GxtbCalculation {
                     "scalar preparation changed the active AO metric".into(),
                 ));
             }
-            let _ = self.density_components.set(Box::new(prepared));
+            let _ = self.density_components.set(std::sync::Arc::new(prepared));
         }
         Ok(self.density_components.get().expect("initialized density geometry"))
     }
@@ -105,7 +105,7 @@ impl GxtbCalculation {
             || !self.system.interactions.supports_quadratic_charge() {
             return Err(Error::InvalidInput("scalar workspace requires native CPU g-xTB with supported quadratic charge interactions".into()));
         }
-        let dispersion = self.system.dispersion.scf_d4().ok_or_else(||
+        let dispersion = self.system.dispersion.host(structure)?.scf_d4().ok_or_else(||
             Error::InvalidInput("scalar workspace requires native revD4".into()))?;
         let model = self.method.model_for_structure(structure)?;
         let prepared = self.density_component_geometry(&model)?;
@@ -193,7 +193,7 @@ impl GxtbCalculation {
         let structure=self.system.prepared_structure();
         let execution=self.method.execution();
         if execution.scf!=IterationPolicy::CpuF64
-            || !self.system.interactions.supports_quadratic_charge() || self.system.dispersion.scf_d4().is_none() {
+            || !self.system.interactions.supports_quadratic_charge() || self.system.dispersion_kind() != crate::disp::DispersionKind::D4 {
             return Err(Error::InvalidInput("response Fock workspace requires native CPU g-xTB".into()));
         }
         let model=self.method.model_for_structure(structure)?;

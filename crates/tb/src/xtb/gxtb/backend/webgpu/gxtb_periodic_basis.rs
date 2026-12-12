@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub(in crate::scf::f32_native::webgpu) struct PeriodicBasis {
     pub(in crate::scf::f32_native::webgpu) layout: Vec<[u32; 4]>,
     pub(super) shells: wgpu::Buffer,
-    pub(super) forward: wgpu::Buffer,
+    pub(in crate::scf::f32_native::webgpu) forward: wgpu::Buffer,
     pub(in crate::scf::f32_native::webgpu) response_shells: wgpu::Buffer,
     pub(in crate::scf::f32_native::webgpu) response: wgpu::Buffer,
     pub(in crate::scf::f32_native::webgpu) minimum: Vec<f64>,
@@ -16,6 +16,112 @@ pub(in crate::scf::f32_native::webgpu) struct PeriodicBasis {
 }
 
 impl PeriodicBasis {
+    pub(super) fn finite(
+        context: &WebGpuContext,
+        structure: &mctc::io::Structure,
+        basis: &BasisSet,
+        h0: &BasisSet,
+        descriptors: &super::super::gxtb_resident_response::PeriodicDescriptors,
+        bounds: &wgpu::Buffer,
+        repulsion: &wgpu::Buffer,
+    ) -> Result<([Self; 2], Step)> {
+        let nat = structure.natoms;
+        let table = crate::xtb::qvszp::shared_gxtb_basis_table();
+        for b in [basis, h0] {
+            if b.nsh_at.len() != nat || b.ish_at.len() != nat || b.nsh != b.sh2at.len()
+                || b.nsh != b.nao_sh.len() || b.atomic_numbers.len() != nat
+                || !(b.intcut as f32).is_finite() || b.intcut as f32 <= 0.0 || b.nsh == 0
+            {
+                return Err(Error::InvalidInput("invalid finite q-vSZP layout or cutoff".into()));
+            }
+        }
+        if basis.iao_sh != h0.iao_sh || basis.nsh != h0.nsh {
+            return Err(Error::InvalidInput("inconsistent finite dual-basis AO layout".into()));
+        }
+        let mut species = BTreeMap::new();
+        let mut raw = Vec::new();
+        let mut unique = Vec::new();
+        let mut layout = Vec::with_capacity(basis.nsh);
+        let mut indices = Vec::with_capacity(basis.nsh);
+        let mut reverse = Vec::with_capacity(basis.nsh);
+        let mut nprim = 0usize;
+        for (atom, element) in structure.elements.iter().enumerate() {
+            let z = usize::from(element.atomic_number());
+            let element = table.element(z)
+                .ok_or_else(|| Error::InvalidInput("missing finite q-vSZP template".into()))?;
+            let count = xtb_table::NSHELL[z - 1];
+            if count == 0 || count > 4 || count != element.shells.len()
+                || [basis, h0].iter().any(|b| b.nsh_at[atom] != count
+                    || b.ish_at[atom] != layout.len() || b.atomic_numbers[atom] != z)
+            {
+                return Err(Error::InvalidInput("inconsistent finite q-vSZP shell count".into()));
+            }
+            let first = *species.entry(z).or_insert(unique.len());
+            for (l, shell) in element.shells.iter().enumerate() {
+                let index = layout.len();
+                if shell.angular != l || shell.primitives.is_empty()
+                    || [basis, h0].iter().any(|b| b.sh2at.get(index) != Some(&atom)
+                        || b.nao_sh.get(index) != Some(&(2 * l + 1)))
+                {
+                    return Err(Error::InvalidInput("invalid finite q-vSZP shell ownership".into()));
+                }
+                let length = to_u32(shell.primitives.len(), "finite primitive count")?;
+                if first + l == unique.len() {
+                    unique.push([to_u32(raw.len(), "template offset")?, length, l as u32,
+                        (h0.intcut as f32).to_bits()]);
+                    let scale = xtb_table::H0_QVSZP_EXP_SCALE[z - 1][l];
+                    for p in &shell.primitives {
+                        let words = [p.exponent, p.coefficient, p.charge_coefficient, scale].map(packed_words);
+                        raw.push([words.map(|v| v[0]), words.map(|v| v[1])]);
+                    }
+                }
+                indices.push([unique[first + l][0], to_u32(first + l, "template index")?]);
+                let offset = to_u32(nprim, "primitive offset")?;
+                layout.push([offset, length, l as u32, atom as u32]);
+                reverse.push([atom as u32, offset, length, l as u32]);
+                nprim = nprim.checked_add(shell.primitives.len())
+                    .ok_or_else(|| Error::InvalidInput("finite primitive extent overflow".into()))?;
+            }
+        }
+        if layout.len() != basis.nsh {
+            return Err(Error::InvalidInput("incomplete finite q-vSZP layout".into()));
+        }
+        let count = to_u32(unique.len(), "finite template count")?;
+        let shape = context.create_uniform("finite template dimensions",
+            &[count, to_u32(raw.len(), "finite template primitives")?, (basis.intcut as f32).to_bits(), 0]);
+        let unique_shells = context.create_storage("finite template shells", &unique)?;
+        let source = context.create_storage("finite unnormalized primitives", &raw)?;
+        let grams = context.create_output::<[[f32; 4]; 2]>("finite shared Gram matrices", unique.len())?;
+        let normal = context.create_output::<[[f32; 4]; 2]>("finite normal templates", raw.len())?;
+        let scaled = context.create_output::<[[f32; 4]; 2]>("finite H0 templates", raw.len())?;
+        let init = Step::new(context, "gxtb_finite_basis_templates_main", &[
+            (0, &shape), (2, &unique_shells), (5, &source), (8, &descriptors.status),
+            (9, &normal), (10, &scaled), (11, &grams), (12, bounds), (13, repulsion),
+        ], linear_workgroups_2d(div_ceil(count, 64)))?;
+        let shells = context.create_storage("finite integral shells", &layout)?;
+        let response_shells = context.create_storage("finite response shells", &reverse)?;
+        let templates = context.create_storage("finite basis template indices", &indices)?;
+        let count = to_u32(layout.len(), "finite shell count")?;
+        let params = context.create_uniform("finite basis dimensions", &[count, 1, 0, 0]);
+        let nprojectors: usize = basis.atomic_numbers.iter().map(|&z| xtb_table::ACP_NCHANNELS[z - 1]).sum();
+        let make = |atoms: &wgpu::Buffer, raw: &wgpu::Buffer, extra: usize| -> Result<Self> {
+            let forward = context.create_output::<[f32; 4]>("finite forward primitives", nprim)?;
+            let response = context.create_output::<[f32; 4]>("finite response primitives", nprim + extra)?;
+            let prepare = Step::new(context, "gxtb_periodic_basis_main", &[
+                (0, &params), (1, atoms), (2, &shells), (3, &templates), (4, &grams),
+                (5, raw), (6, &forward), (7, &response), (8, &descriptors.status),
+            ], linear_workgroups_2d(div_ceil(count, 64)))?;
+            Ok(Self {
+                layout: layout.clone(), shells: shells.clone(), response_shells: response_shells.clone(),
+                forward, response, minimum: Vec::new(), nprim, prepare,
+            })
+        };
+        Ok(([
+            make(descriptors.normal_atoms(), &normal, nprojectors)?,
+            make(descriptors.h0_atoms(), &scaled, 0)?,
+        ], init))
+    }
+
     pub(super) fn new(
         context: &WebGpuContext,
         structure: &mctc::io::Structure,

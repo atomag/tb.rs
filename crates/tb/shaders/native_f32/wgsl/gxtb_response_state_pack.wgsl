@@ -505,6 +505,12 @@ fn gxtb_d4_geometry_neutral_main( _S43 : computeInput_2, @builtin(global_invocat
     atom_0.position_0 = vec4<f32>(_S45.position_internal_0.xyz, 0.0f);
     atom_0.descriptor_0 = vec4<f32>(_S45.rep1_0.y, 0.0f, _S45.rep1_0.z, 0.0f);
     atom_0.coefficients_0 = _S45.d4_charge_0;
+    if((params_0.counts_0.z) != u32(0))
+    {
+        atom_0.position_0[i32(3)] = _S45.position_internal_0.w;
+        atom_0.adjoint_0 = _S45.rep0_0;
+        atom_0.descriptor_0[i32(3)] = _S45.rep1_0.w;
+    }
     d4_atoms_0[_S44].position_0 = atom_0.position_0;
     d4_atoms_0[_S44].descriptor_0 = atom_0.descriptor_0;
     d4_atoms_0[_S44].coefficients_0 = atom_0.coefficients_0;

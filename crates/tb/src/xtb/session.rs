@@ -139,6 +139,17 @@ fn run_raw(
     work: &mut SinglepointExecutionRuntime,
     options: ScfOptions,
 ) -> Result<crate::xtb::singlepoint::SinglepointOutput> {
+    #[cfg(feature = "webgpu")]
+    if state.is_none() && structure.periodic == mctc::io::PeriodicBoundary::None
+        && calculator.h0.is_gxtb() && options.gxtb_execution.scf.uses_resident_scf()
+    {
+        // The driver allocates the destinations once it knows the spin layout.
+        // Only an existing state can contain external edits that need validation.
+        let mut cold = ElectronicState::default();
+        let result = xtb_singlepoint_with_runtime(structure, calculator, &mut cold, options, work)?;
+        *state = Some(cold);
+        return Ok(result);
+    }
     if state.is_none() {
         *state = Some(ElectronicState::new(calculator.basis(), structure)?);
     }

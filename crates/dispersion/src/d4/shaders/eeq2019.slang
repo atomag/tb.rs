@@ -199,22 +199,20 @@ void eeq_matvec(uint3 id : SV_DispatchThreadID, uint3 grid : NUM_WORKGROUPS)
     vecs[i].w = ap;
 }
 
-[shader("compute")]
-[numthreads(1, 1, 1)]
-void eeq_step()
+// Keep the projected residual and norm in atom order. A negative value
+// stops the search direction update after convergence or a curvature error.
+float projected_step()
 {
     if (control[0].y != 0.0)
     {
-        return;
+        return -1.0;
     }
     let n = config.dims.x;
     var p_ap = 0.0;
-    var p_sum = 0.0;
     var ap_sum = 0.0;
     for (var i = 0u; i < n; i += 1u)
     {
         p_ap += vecs[i].z * vecs[i].w;
-        p_sum += vecs[i].z;
         ap_sum += vecs[i].w;
     }
     let old = control[0].x;
@@ -223,7 +221,7 @@ void eeq_step()
         control[0].y = -1.0;
         control[0].w = 2.0;
         set_active_dispatch(false);
-        return;
+        return -1.0;
     }
     let alpha = old / p_ap;
     let ap_mean = ap_sum / float(n);
@@ -247,12 +245,45 @@ void eeq_step()
     let tolerance = config.values.y;
     let done = sqrt(norm) <= tolerance;
     let beta = norm / old;
-    for (var i = 0u; i < n; i += 1u)
+    control[0] = float4(norm, select(done, 1.0, 0.0), control[0].z + 1.0, 0.0);
+    set_active_dispatch(!done);
+    return select(done, -1.0, beta);
+}
+
+// Slang also emits a texture barrier for DeviceMemoryBarrierWithGroupSync.
+void storage_barrier()
+{
+    __target_switch
+    {
+    case wgsl:
+        __intrinsic_asm "storageBarrier()";
+    default:
+        DeviceMemoryBarrierWithGroupSync();
+    }
+}
+
+groupshared float step_beta;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void eeq_step(uint lane : SV_GroupIndex)
+{
+    if (lane == 0u)
+    {
+        step_beta = projected_step();
+    }
+    // Publish the residual in storage and beta in shared memory.
+    storage_barrier();
+    GroupMemoryBarrierWithGroupSync();
+    let beta = step_beta;
+    if (beta < 0.0)
+    {
+        return;
+    }
+    for (var i = lane; i < config.dims.x; i += 64u)
     {
         vecs[i].z = vecs[i].y + beta * vecs[i].z;
     }
-    control[0] = float4(norm, select(done, 1.0, 0.0), control[0].z + 1.0, 0.0);
-    set_active_dispatch(!done);
 }
 
 [shader("compute")]

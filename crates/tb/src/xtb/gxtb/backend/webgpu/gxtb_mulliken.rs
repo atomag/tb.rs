@@ -1,4 +1,6 @@
-use super::super::{GxtbMullikenInputF32, GxtbMullikenReferenceF32, GxtbMullikenStateF32};
+#[cfg(test)]
+use super::super::GxtbMullikenInputF32;
+use super::super::{GxtbMullikenReferenceF32, GxtbMullikenStateF32};
 use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
@@ -105,6 +107,7 @@ impl GxtbMullikenGraph {
         &self.atom_output
     }
 
+    #[cfg(test)]
     pub(super) fn encode(
         &self,
         context: &WebGpuContext,
@@ -114,7 +117,7 @@ impl GxtbMullikenGraph {
     ) -> Result<()> {
         context.encode_dispatch(
             encoder,
-            find_kernel("gxtb_resident_mulliken_main")?,
+            find_kernel("gxtb_resident_mulliken_indexed_main")?,
             &[
                 (0, &self.params),
                 (1, density0),
@@ -132,6 +135,7 @@ impl GxtbMullikenGraph {
     }
 }
 
+#[cfg(test)]
 fn packed_integrals(
     overlap: &[f32],
     dipole: &[f32],
@@ -225,7 +229,66 @@ pub(super) fn decode_mulliken_state(
     })
 }
 
+// Binding 4 packs shell and atom lists in the two columns of a uint2 array.
+// The first max(shells, atoms) + 1 rows hold absolute offsets into the array.
+fn mulliken_owners(input: GxtbMullikenReferenceF32<'_>) -> Result<Vec<[u32; 2]>> {
+    let n = input.ao_to_shell.len();
+    let groups = input.reference_shell.len().max(input.reference_atom.len());
+    let rows = n
+        .checked_add(groups)
+        .and_then(|count| count.checked_add(1))
+        .ok_or_else(|| Error::InvalidInput("Mulliken ownership extent overflows usize".into()))?;
+    to_u32(rows, "Mulliken ownership extent")?;
+    let first_ao = groups + 1;
+    let mut table = vec![[0u32; 2]; rows];
+    for (column, mapping) in [input.ao_to_shell, input.ao_to_atom].into_iter().enumerate() {
+        for &owner in mapping {
+            table[owner as usize][column] += 1;
+        }
+        let mut end = first_ao as u32;
+        for row in &mut table[..first_ao] {
+            end += row[column];
+            row[column] = end;
+        }
+        // Fill each list backwards from its exclusive end. This leaves its
+        // start in the offset table and preserves increasing AO order.
+        for (mu, &owner) in mapping.iter().enumerate().rev() {
+            let cursor = &mut table[owner as usize][column];
+            *cursor -= 1;
+            let slot = *cursor as usize;
+            table[slot][column] = mu as u32;
+        }
+    }
+    Ok(table)
+}
+
+#[test]
+fn mulliken_lists_preserve_interleaved_ao_order_and_empty_owners() {
+    let input = GxtbMullikenReferenceF32 {
+        ao_to_shell: &[2, 0, 2, 3, 0, 2],
+        ao_to_atom: &[1, 2, 1, 0, 2, 1],
+        reference_shell: &[0.0; 4],
+        reference_atom: &[0.0; 3],
+    };
+    let table = mulliken_owners(input).unwrap();
+    let n = input.ao_to_shell.len();
+    let groups = input.reference_shell.len().max(input.reference_atom.len());
+    assert_eq!(table.len(), groups + 1 + n);
+    assert_eq!(table[0], [(groups + 1) as u32; 2]);
+    assert_eq!(table[groups], [table.len() as u32; 2]);
+    // Compare each shader range with the original ascending AO scan.
+    for (column, mapping) in [input.ao_to_shell, input.ao_to_atom].into_iter().enumerate() {
+        for owner in 0..groups {
+            let begin = table[owner][column] as usize;
+            let end = table[owner + 1][column] as usize;
+            let indices = table[begin..end].iter().map(|row| row[column] as usize);
+            assert!(indices.eq((0..n).filter(|&mu| mapping[mu] as usize == owner)));
+        }
+    }
+}
+
 impl WebGpuContext {
+    #[cfg(test)]
     pub(super) fn prepare_gxtb_mulliken_graph(
         &self,
         input: GxtbMullikenInputF32<'_>,
@@ -321,12 +384,7 @@ impl WebGpuContext {
             nspin: to_u32(nspin, "g-xTB Mulliken spin count")?,
             rounding: [0; 4],
         };
-        let owners = input
-            .ao_to_shell
-            .iter()
-            .zip(input.ao_to_atom)
-            .map(|(&shell, &atom)| [shell, atom])
-            .collect::<Vec<_>>();
+        let owners = mulliken_owners(input)?;
         Ok(GxtbMullikenGraph {
             params: self.create_uniform("g-xTB Mulliken params", &params_value),
             integrals,
@@ -349,6 +407,7 @@ impl WebGpuContext {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn encode_gxtb_mulliken_graph(
         &self,
         encoder: &mut wgpu::CommandEncoder,

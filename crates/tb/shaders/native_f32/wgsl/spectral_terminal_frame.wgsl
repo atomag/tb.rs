@@ -1,6 +1,6 @@
-// Stable terminal orbital coordinates C=XQ. Q is polar-normalized in its
-// orthonormal frame; all physical density/Fock/certificates use materialized C.
-// Polar map and twofold arithmetic follow spectral_metric_repair.wgsl.
+// Terminal orbital coordinates C=BQ use the incoming SCF basis B.
+// Density, Fock and certificate kernels use the materialized C.
+// Twofold arithmetic follows spectral_metric_repair.wgsl.
 struct Params {n:u32,m:u32,inner:u32,cols:u32,floor:f32,zero:f32,r1:f32,r2:f32};
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(1) var<storage,read> a:array<f32>;
@@ -25,27 +25,6 @@ fn advance(s:mat4x2<f32>,l:vec3<u32>,k:u32)->mat4x2<f32>{
 }
 fn store(row:u32,col:u32,value:vec2<f32>){
     if row<params.n && col<params.n{output[row*params.n+col]=rounded(value.x+value.y);}
-}
-@compute @workgroup_size(8,8,1)
-fn spectral_terminal_frame_metric_main(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id) l:vec3<u32>){
-    let row=g.y*16u+l.y*2u;let col=g.x*16u+l.x*2u;let lane=l.y*8u+l.x;
-    var sum=mat4x2<f32>(vec2<f32>(select(0.0,-1.0,row==col),0.0),
-        vec2<f32>(select(0.0,-1.0,row==col+1u),0.0),
-        vec2<f32>(select(0.0,-1.0,row+1u==col),0.0),
-        vec2<f32>(select(0.0,-1.0,row==col),0.0));
-    for(var start=0u;start<params.n;start+=16u){
-        for(var slot=0u;slot<4u;slot+=1u){
-            let index=lane+slot*64u;let r=index/16u;let c=index%16u;
-            var x=0.0;var y=0.0;
-            if g.y*16u+r<params.n && start+c<params.n{x=a[(start+c)*params.n+g.y*16u+r];}
-            if g.x*16u+c<params.n && start+r<params.n{y=a[(start+r)*params.n+g.x*16u+c];}
-            left[index]=x;right[index]=y;
-        }
-        workgroupBarrier();
-        for(var k=0u;k<16u;k+=1u){sum=advance(sum,l,k);}
-        workgroupBarrier();
-    }
-    store(row,col,sum[0]);store(row,col+1u,sum[1]);store(row+1u,col,sum[2]);store(row+1u,col+1u,sum[3]);
 }
 @compute @workgroup_size(8,8,1)
 fn spectral_terminal_frame_materialize_main(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id) l:vec3<u32>){

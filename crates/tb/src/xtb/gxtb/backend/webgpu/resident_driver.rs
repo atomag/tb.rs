@@ -76,6 +76,7 @@ mod electric_field_tests;
 #[cfg(feature = "webgpu")]
 pub(super) struct ResidentScfRunInput<'a> {
     pub(super) structure: &'a Structure,
+    pub(super) target_electrons: usize,
     pub(super) basis: &'a BasisSet,
     pub(super) hamiltonian: &'a CoreHamiltonian,
     pub(super) coulomb: Option<&'a EffectiveCoulomb>,
@@ -128,10 +129,57 @@ fn array2_from_f32(values: &[f32], n: usize, label: &str) -> Result<Array2<Real>
 }
 
 #[cfg(feature = "webgpu")]
-fn symmetric_array2_from_f32(values: &[f32], n: usize, label: &str) -> Result<Array2<Real>> {
+fn density_from_f32(values: &[f32], n: usize, molecular: bool, label: &str) -> Result<Array2<Real>> {
     let mut matrix = array2_from_f32(values, n, label)?;
-    crate::scf::f32_native::symmetrize_device_matrix(&mut matrix);
+    // The molecular density kernel stores the same value in both orientations.
+    if !molecular {
+        crate::scf::f32_native::symmetrize_device_matrix(&mut matrix);
+    }
     Ok(matrix)
+}
+
+#[cfg(feature = "webgpu")]
+fn molecular_state(
+    basis: &BasisSet,
+    structure: &Structure,
+    spin: crate::scf::spin::SpinOccupation,
+    electrons: usize,
+) -> Result<crate::electronic::ElectronicState> {
+    use crate::xtb::gxtb::scf::webgpu::ATOMIC_REFERENCE;
+    use crate::xtb::gxtb_xtb_param_data::{H0_REFERENCE_OCC, NSHELL};
+    let n = basis.nao();
+    let nat = structure.natoms;
+    let channels = spin.nspin;
+    if spin.nalpha > n || spin.nbeta > n || structure.elements.len() != nat
+        || basis.nsh_at.len() != nat
+    {
+        return Err(Error::InvalidInput("invalid molecular occupation layout".into()));
+    }
+    let mut atoms = Vec::with_capacity(nat);
+    let mut shells = Vec::with_capacity(basis.nsh);
+    for (i, element) in structure.elements.iter().enumerate() {
+        let z = usize::from(element.atomic_number()).wrapping_sub(1);
+        if NSHELL.get(z) != Some(&basis.nsh_at[i]) {
+            return Err(Error::InvalidInput("missing molecular shell references".into()));
+        }
+        atoms.push(ATOMIC_REFERENCE[z]);
+        shells.extend_from_slice(&H0_REFERENCE_OCC[z][..NSHELL[z]]);
+    }
+    // These destinations receive the accepted state. The device owns the initial density.
+    Ok(crate::electronic::ElectronicState::from_loaded_channels(
+        basis, structure, 0.0, electrons as Real, spin.nuhf as Real, channels,
+        vec![spin.nalpha as Real, spin.nbeta as Real], atoms, shells,
+        vec![Array2::zeros((n, n)); channels], vec![Array2::zeros((n, n)); channels],
+        vec![Array1::zeros(n); channels], vec![Array1::zeros(n); 2],
+        vec![Array1::zeros(nat); channels], vec![Array1::zeros(basis.nsh); channels],
+        vec![Array2::zeros((3, nat)); channels], vec![Array2::zeros((6, nat)); channels],
+    ))
+}
+
+#[cfg(feature = "webgpu")]
+fn magnetic_dipole_potential(records: &[[f32; 4]], atom: usize) -> &[f32; 4] {
+    // AtomPotentialGpu stores six vectors per atom. The second holds the magnetic dipole.
+    &records[atom * 6 + 1]
 }
 
 #[cfg(feature = "webgpu")]
@@ -178,6 +226,7 @@ fn resident_repulsion_charge_parameters(model: &crate::xtb::gxtb::Model) -> Resu
 pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<ScfResult> {
     let ResidentScfRunInput {
         structure,
+        target_electrons,
         basis,
         hamiltonian,
         coulomb,
@@ -191,6 +240,15 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         dcache,
         icache,
     } = input;
+    let molecular = structure.periodic == PeriodicBoundary::None;
+    if molecular && runtime.resident_restart && settings.restart_wfn.is_none() {
+        return Err(Error::InvalidInput("molecular device restart requires its saved state metadata".into()));
+    }
+    if molecular && interactions.is_some() {
+        return Err(Error::InvalidInput(
+            "molecular resident SCF requires device contributions for installed interactions".into(),
+        ));
+    }
     if coulomb.is_some()
         || interactions.is_some_and(|terms| !terms.supports_quadratic_charge_for_scf(settings.include_stabilizers))
         || dispersion.is_some()
@@ -221,25 +279,27 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         (None, 0.0)
     };
 
-    let convergence_spec = crate::scf::convergence::ScfConvergenceSpec::from_criteria_with(
-        &settings.convergence,
-        |energy, density| {
-            <super::GxtbIterationPolicy as super::ScfIterationPolicy>::convergence_thresholds(
-                energy, density,
-            )
-        },
-    );
-    let max_cycles = convergence_spec.max_iter;
-    let energy_threshold = convergence_spec.energy_tolerance;
-    let density_threshold = convergence_spec.density_tolerance;
+    let max_cycles = settings.convergence.max_iter;
+    let energy = settings.convergence.energy_tolerance;
+    let density = settings.convergence.density_tolerance;
+    let (energy_threshold, density_threshold) = if molecular {
+        // Test the original binary64 default intervals before packing the controls.
+        const ENERGY: std::ops::RangeInclusive<f64> = (1e-6 - f64::EPSILON)..=(1e-6 + f64::EPSILON);
+        const DENSITY: std::ops::RangeInclusive<f64> = (1e-5 - f64::EPSILON)..=(1e-5 + f64::EPSILON);
+        (
+            if ENERGY.contains(&energy) { super::GXTB_DEFAULT_ENERGY_CONVERGENCE } else { energy },
+            if DENSITY.contains(&density) { super::GXTB_DEFAULT_DENSITY_CONVERGENCE } else { density },
+        )
+    } else {
+        <super::GxtbIterationPolicy as super::ScfIterationPolicy>::convergence_thresholds(energy, density)
+    };
     let initial_guess = settings.initial_guess.clone();
     let eigensolver = settings.eigensolver;
     let force_stationarity = settings.build_xmat;
-    let build_xmat = force_stationarity && !runtime.defer_gradient;
     let collect_info = settings.collect_info;
     let include_stabilizers = settings.include_stabilizers;
-    let materialize_host_state = !runtime.defer_resident_state
-        || build_xmat || collect_info || crate::diagnostics::flag("TB_DEBUG_RESIDENT_PARITY");
+    let parity_diagnostics = diagnostic_env_var_os!("TB_DEBUG_RESIDENT_PARITY").is_some();
+    let materialize_host_state = !runtime.defer_resident_state || collect_info || parity_diagnostics;
     let restart_device_state = runtime.resident_restart;
     let restart_spectral_basis = restart_device_state || settings.restart_wfn.is_some()
         || matches!(&initial_guess, InitialGuess::Restart { .. });
@@ -261,22 +321,24 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         model_cache,
         dense_fock,
         resident_state_pending,
+        resident_atom_energies,
         #[cfg(feature = "webgpu")]
         webgpu,
         ..
     } = runtime;
-    let target_electrons = super::reference_electron_count(hamiltonian, basis, structure);
-    let target_occupation = super::reference_electron_occupation(hamiltonian, basis, structure);
     let has_moments = settings
         .initial_magnetic_moments
         .as_deref()
-        .is_some_and(|moments| moments.iter().any(|moment| moment.abs() > 1.0e-14));
+        .is_some_and(|moments| moments.iter().any(|&m| m < -1.0e-14 || m > 1.0e-14));
     let spin = super::validate_spin_occupation_model(
         structure,
         target_electrons,
-        spin_polarization.is_some() || has_moments,
+        spin_polarization.is_some() || has_moments || molecular && (
+            structure.num_unpaired != 0 || target_electrons % 2 != 0
+                || settings.restart_wfn.as_ref().is_some_and(|w| w.nspin == 2)
+        ),
     )?;
-    if aes.term_weights() != aes.fock_term_weights() {
+    if !molecular && aes.term_weights() != aes.fock_term_weights() {
         return Err(Error::InvalidInput(
             "resident AES energy requires matching energy and potential rank weights".into(),
         ));
@@ -289,13 +351,11 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     let prepared = pre_scf_components.as_deref().ok_or_else(|| {
         Error::InvalidInput("resident SCF requires the prepared one-electron model".into())
     })?;
-    let initial_charge_seed = Some(prepared.state.eeqbc_charges());
-    let parity_diagnostics = diagnostic_env_var_os!("TB_DEBUG_RESIDENT_PARITY").is_some();
+    let one = prepared.device_one_electron.as_ref().ok_or_else(|| {
+        Error::InvalidInput("resident SCF requires the device-prepared Hamiltonian".into())
+    })?;
     let host_geometry_storage = if (collect_info || parity_diagnostics) && geometry.is_none() {
-        let device = prepared.device_one_electron.as_ref().ok_or_else(|| {
-            Error::InvalidInput("resident host diagnostics require one-electron buffers".into())
-        })?;
-        let (h0, integrals) = context.materialize_gxtb_one_electron(basis, device)?;
+        let (h0, integrals) = context.materialize_gxtb_one_electron(basis, one)?;
         let sparse = crate::electronic::integrals::SparseIntegralKernelCache::from_integrals(&integrals);
         let projection = crate::electronic::integrals::MullikenProjectionCache::from_basis(basis, basis.nsh, nat);
         Some((h0, integrals, sparse, projection))
@@ -311,10 +371,23 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         }
     }));
     let reused_restart = settings.restart_wfn.is_some();
+    let mut molecular_seed = None;
     let mut initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
         restart_wfn
     } else {
         match &initial_guess {
+            InitialGuess::Zero | InitialGuess::Sad | InitialGuess::Eeq if molecular => {
+                molecular_seed = Some(crate::scf::f32_native::MolecularSeed {
+                    one,
+                    eeqbc: !matches!(&initial_guess, InitialGuess::Zero),
+                    moments: if spin.nspin == 2 {
+                        settings.initial_magnetic_moments.as_deref()
+                    } else {
+                        None
+                    },
+                });
+                molecular_state(basis, structure, spin, target_electrons)?
+            }
             InitialGuess::Zero => {
                 super::initial_guess_zero(hamiltonian, basis, structure, spin, target_electrons)?
             }
@@ -325,7 +398,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
                     structure,
                     spin,
                     target_electrons,
-                    initial_charge_seed,
+                    Some(prepared.state.eeqbc_charges()),
                 )?
             }
             InitialGuess::Eeq => {
@@ -338,6 +411,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
                     prepared.state.eeqbc_charges(),
                 )?
             }
+            // CEH is a separate calculation requested explicitly by the caller.
+            // No default guess or device restart enters this branch.
             InitialGuess::Ceh => super::initial_guess_ceh(
                 hamiltonian,
                 basis,
@@ -356,13 +431,22 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             )?,
         }
     };
-    if super::should_apply_initial_magnetic_moment_seed(reused_restart, &initial_guess) {
+    if molecular_seed.is_none()
+        && super::should_apply_initial_magnetic_moment_seed(reused_restart, &initial_guess)
+    {
         if let Some(moments) = settings.initial_magnetic_moments.as_deref() {
             super::apply_atom_resolved_initial_magnetic_moments(&mut initial_wfn, basis, moments)?;
         }
     }
     let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);
-    wfn.set_fractional_electron_occupation(target_occupation);
+    if molecular {
+        if wfn.nspin != spin.nspin || wfn.density.len() != spin.nspin {
+            return Err(Error::InvalidInput("molecular restart spin channels do not match the SCF request".into()));
+        }
+        wfn.nuhf = spin.nuhf as Real;
+    } else {
+        wfn.set_fractional_electron_occupation(super::reference_electron_occupation(hamiltonian, basis, structure));
+    }
 
     let mut owned_dcache =
         (dcache.is_none() && dispersion_cache.is_none() && prepared_dispersion.is_some())
@@ -372,7 +456,9 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         .or_else(|| owned_dcache.as_mut());
     let dispersion_ref = prepared_dispersion.as_ref();
 
-    let kfock_prepared: GxtbKfockDirectPreparedF32 = {
+    let kfock_prepared = if molecular {
+        GxtbKfockDirectPreparedF32::molecular(structure, basis)?
+    } else {
         let contribution = dense_fock.as_deref_mut().ok_or_else(|| {
             Error::InvalidInput("resident g-xTB SCF requires the released dense KFOCK owner".into())
         })?;
@@ -407,34 +493,38 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         .collect::<Vec<_>>();
 
     let ao_to_atom = checked_u32_vec(basis_layout.ao_to_atom.iter().copied(), "AO-to-atom")?;
-    let ao_to_shell = checked_u32_vec(basis_layout.ao_to_shell.iter().copied(), "AO-to-shell")?;
+    let bulk_ao_to_shell;
+    let ao_to_shell = if molecular {
+        &kfock_prepared.resident_ao_shell
+    } else {
+        bulk_ao_to_shell = checked_u32_vec(basis_layout.ao_to_shell.iter().copied(), "AO-to-shell")?;
+        &bulk_ao_to_shell
+    };
     let reference_shell = checked_f32_vec(wfn.n0sh.iter().copied(), "shell reference")?;
     let reference_atom = checked_f32_vec(wfn.n0at.iter().copied(), "atom reference")?;
 
-    crate::xtb::gxtb::scf::webgpu::ensure_potential_resident_with_quadratic(
-        context,
-        aes,
-        shell_tb_runtime,
-        gxtb_spin,
-        ScfMethodInput {
-            structure,
-            basis,
-            wavefunction: &wfn,
-        },
-        prepared.device_one_electron.as_ref(),
-        quadratic_charge_kernel.as_ref(),
-    )?;
-    let initial_density = if restart_device_state {
+    let method = ScfMethodInput { structure, basis, wavefunction: &wfn };
+    if molecular {
+        gxtb::scf::webgpu::ensure_finite_potential_resident(
+            context, method, one, quadratic_charge_kernel.as_ref(),
+        )?;
+    } else {
+        gxtb::scf::webgpu::ensure_potential_resident_with_quadratic(
+            context, aes, shell_tb_runtime, gxtb_spin, method, Some(one), quadratic_charge_kernel.as_ref(),
+        )?;
+    }
+    let device_seed = restart_device_state || molecular_seed.is_some();
+    let initial_density = if device_seed {
         Vec::new()
     } else {
         checked_f32_vec(wfn.density[0].iter().copied(), "initial density")?
     };
-    let initial_density_beta = if restart_device_state || spin.nspin < 2 {
+    let initial_density_beta = if device_seed || spin.nspin < 2 {
         Vec::new()
     } else {
         checked_f32_vec(wfn.density[1].iter().copied(), "initial beta density")?
     };
-    let initial_populations = if restart_device_state {
+    let initial_populations = if device_seed {
         None
     } else {
         let mut multipole_input = MultipoleInputScratch::default();
@@ -502,56 +592,48 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         })
     };
     if !context.gxtb_scf_fock_resident_matches(0, n, spin.nspin, basis_layout.nshell, nat) {
-        let prepared = pre_scf_components.as_deref().ok_or_else(|| {
-            Error::InvalidInput("resident SCF requires the prepared one-electron model".into())
-        })?;
-        let one_electron = if let Some(buffers) = prepared.device_one_electron.as_ref() {
-            buffers.clone()
-        } else if structure.periodic == PeriodicBoundary::Bulk {
-            return Err(Error::InvalidInput("resident bulk g-xTB SCF requires the device-prepared periodic Hamiltonian".into()));
-        } else {
-            context.gxtb_prepared_one_electron_buffers_f32(
-                structure, &prepared.state, &prepared.h0_basis, &prepared.acp_basis,
-            )?
-        };
         context.prepare_gxtb_scf_fock_from_buffers_f32(
-            one_electron, &ao_to_atom, &ao_to_shell, 0, spin.nspin, basis_layout.nshell, nat,
+            one.clone(), &ao_to_atom, ao_to_shell, 0, spin.nspin, basis_layout.nshell, nat,
         )?;
     }
 
     let repulsion_charge_parameters = resident_repulsion_charge_parameters(model)?;
-    if resident_d4.is_none() {
-        let dispersion = prepared_dispersion.as_ref().ok_or_else(|| {
-            Error::InvalidInput("resident final energy requires native D4S-rev".into())
-        })?;
-        use crate::scf::f32_native::{PeriodicD4, ScfDispersion};
-        *resident_d4 = Some(if structure.periodic == PeriodicBoundary::Bulk {
-            ScfDispersion::Bulk(PeriodicD4::new(context, model, prepared, structure, dispersion)?)
-        } else {
-            let cache = dcache.as_deref_mut().ok_or_else(|| Error::InvalidInput("finite D4 requires its geometry cache".into()))?;
-            context.finite_scf_dispersion(dispersion.prepare_d4srev_resident_f32(structure, cache)?)?
-        });
+    // Geometry preparation selects the device and upgrades energy-only plans for forces.
+    let d4_prepared = resident_d4.as_ref().ok_or_else(|| {
+        Error::InvalidInput("resident SCF requires a prepared revD4 plan".into())
+    })?;
+    if force_stationarity && matches!(d4_prepared,
+        crate::scf::f32_native::ScfDispersion::Finite { derivatives: None, .. })
+    {
+        return Err(Error::InvalidInput("missing resident revD4 derivatives".into()));
     }
-    let d4_prepared = resident_d4.as_ref().expect("prepared geometry-static resident D4");
-    let half_electrons = 0.5 * target_electrons as f32;
-    let electron_counts = if spin.nspin == 2 {
+    let electron_counts = if spin.nspin == 2 || molecular {
         [spin.nalpha as f32, spin.nbeta as f32]
     } else {
-        [half_electrons, half_electrons]
+        [0.5 * target_electrons as f32; 2]
     };
 
+    let external_field = if let Some(field) = settings.external_electric_field {
+        // The conserved charge follows the integer occupation used by this solve.
+        let neutral = gxtb::scf::webgpu::molecular_valence(structure)?;
+        let charge = neutral as i64 - target_electrons as i64;
+        Some(GxtbResidentScfExecutionInputF32::pack_field(field, charge))
+    } else {
+        None
+    };
     let resident = context.run_gxtb_resident_scf_f32(GxtbResidentScfExecutionInputF32 {
         progress_callback: settings.progress_callback.as_ref(),
-        external_field: settings.external_electric_field.map(|field| field.map(|value| value as f32)),
+        external_field,
         nspin: spin.nspin,
         initial_density: &initial_density,
         initial_density_beta: &initial_density_beta,
         materialize_host_state,
+        atomwise: resident_atom_energies.take().is_some(),
         restart_device_state,
         restart_spectral_basis,
         initial_populations: initial_populations.as_ref(),
+        molecular_seed,
         force_stationarity,
-        build_xmat,
         electron_counts,
         // Cold-cycle budget; warm cycles use a short budget and stop at a
         // fraction of the DIIS residual. Periodic band degeneracies keep 16.
@@ -562,7 +644,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         },
         jacobi_tolerance: 1.0e-6,
         mulliken: crate::scf::f32_native::GxtbMullikenReferenceF32 {
-            ao_to_shell: &ao_to_shell,
+            ao_to_shell,
             ao_to_atom: &ao_to_atom,
             reference_shell: &reference_shell,
             reference_atom: &reference_atom,
@@ -580,59 +662,45 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         energy_threshold: energy_threshold as f32,
         density_threshold: density_threshold as f32,
         repulsion_model: model,
-        pre_scf: pre_scf_components.as_deref().ok_or_else(|| {
-            Error::InvalidInput("resident repulsion requires the prepared geometry".into())
-        })?,
+        pre_scf: prepared,
         repulsion_charge_parameters: &repulsion_charge_parameters,
         d4: d4_prepared,
     })?;
 
     if materialize_host_state {
         wfn.coeff[0] = array2_from_f32(&resident.coefficients, n, "coefficient matrix")?;
-        wfn.density[0] = symmetric_array2_from_f32(&resident.density, n, "density matrix")?;
+        wfn.density[0] = density_from_f32(&resident.density, n, molecular, "density matrix")?;
         if spin.nspin == 2 {
             wfn.coeff[1] = array2_from_f32(&resident.coefficients_beta, n, "beta coefficient matrix")?;
-            wfn.density[1] = symmetric_array2_from_f32(&resident.density_beta, n, "beta density matrix")?;
+            wfn.density[1] = density_from_f32(&resident.density_beta, n, molecular, "beta density matrix")?;
         }
     }
-    wfn.emo[0] = Array1::from_iter(resident.orbital_energies.iter().copied().map(Real::from));
+    // Decode the common potential word from the first atom's unused quadrupole lanes.
+    // F = H - V S gives the opposite sign for the orbital energies.
+    let offset = if settings.external_electric_field.is_some() {
+        let [_, _, hi, lo] = resident.atom_potential[5];
+        Real::from(hi) + Real::from(lo)
+    } else {
+        0.0
+    };
+    let orbital = |&value: &f32| Real::from(value) - offset;
+    wfn.emo[0] = Array1::from_iter(resident.orbital_energies.iter().map(orbital));
     if spin.nspin == 2 && !resident.orbital_energies_beta.is_empty() {
-        wfn.emo[1] = Array1::from_iter(resident.orbital_energies_beta.iter().copied().map(Real::from));
+        wfn.emo[1] = Array1::from_iter(resident.orbital_energies_beta.iter().map(orbital));
     }
     wfn.focc[0] = Array1::from_iter(resident.alpha_occupations.iter().copied().map(Real::from));
     wfn.focc[1] = Array1::from_iter(resident.beta_occupations.iter().copied().map(Real::from));
     wfn.nel = vec![spin.nalpha as Real, spin.nbeta as Real];
-    if build_xmat {
-        // The resident executor bypasses host add_fock. Transfer its real final
-        // exchange source to the existing derivative owner with the same state.
-        let owner = dense_fock.as_deref_mut()
-            .and_then(|owner| owner.as_any_mut().downcast_mut::<gxtb::exchange::Fock>())
-            .ok_or_else(|| Error::InvalidInput("resident derivative exchange owner is missing".into()))?;
-        owner.retain_resident_derivative_handoff(&resident.derivative_exchange_handoff, basis.nsh)?;
-        wfn.xmat[0] = symmetric_array2_from_f32(
-            &resident.weighted_density,
-            n,
-            "energy-weighted density matrix",
-        )?;
-        if spin.nspin == 2 {
-            wfn.xmat[1] = symmetric_array2_from_f32(
-                &resident.weighted_density_beta,
-                n,
-                "beta energy-weighted density matrix",
-            )?;
-        }
-    } else {
-        // A restart can carry the previous geometry's weighted density.
-        for channel in &mut wfn.xmat {
-            *channel = Array2::default((0, 0));
-        }
+    // Device derivatives own W. Discard stale matrices from an external restart.
+    for channel in &mut wfn.xmat {
+        *channel = Array2::default((0, 0));
     }
     // The device populations and potential have the same accepted density
     // generation. Preserve the tblite vat/vsh and Fortran multipole layout.
     let mut final_potential = crate::scf::potential::ScfPotentialScratch::new(structure, basis, spin.nspin);
     for shell in 0..basis.nsh {
         wfn.qsh[0][shell] = Real::from(resident.mulliken.shell[shell][0]);
-        final_potential.vsh[[shell, 0]] = Real::from(resident.shell_potential[shell][0]);
+        final_potential.vsh[[shell, 0]] = Real::from(resident.shell_potential[shell][0]) + offset;
         if spin.nspin == 2 {
             wfn.qsh[1][shell] = Real::from(resident.mulliken.shell[shell][1]);
             final_potential.vsh[[shell, 1]] = Real::from(resident.shell_potential[shell][1]);
@@ -640,7 +708,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     }
     for atom in 0..nat {
         wfn.qat[0][atom] = Real::from(resident.mulliken.atom[atom][0]);
-        final_potential.vat[[atom, 0]] = Real::from(resident.atom_scalar_potential[atom]);
+        final_potential.vat[[atom, 0]] = Real::from(resident.atom_scalar_potential[atom]) + offset;
         if spin.nspin == 2 {
             wfn.qat[1][atom] = Real::from(resident.mulliken.atom[atom][1]);
             final_potential.vat[[atom, 1]] = 0.0;
@@ -650,7 +718,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             final_potential.vdp[[axis, atom, 0]] = Real::from(resident.atom_potential[atom * 6][axis]);
             if spin.nspin == 2 {
                 wfn.dpat[1][[axis, atom]] = Real::from(resident.mulliken.dipole[atom][1][axis]);
-                final_potential.vdp[[axis, atom, 1]] = Real::from(resident.atom_potential[atom * 6 + 3][axis]);
+                final_potential.vdp[[axis, atom, 1]] =
+                    Real::from(magnetic_dipole_potential(&resident.atom_potential, atom)[axis]);
             }
         }
         for axis in 0..6 {
@@ -678,6 +747,41 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
 
     #[cfg(feature = "runtime-diagnostics")]
     if parity_diagnostics {
+        // Only the explicit CPU comparison owns a host molecular model.
+        // Its geometry and caches cannot become inputs to a later device restart.
+        let mut reference_state = super::PreparedSinglepointScfState::default();
+        let reference_h0;
+        let (hamiltonian, aes, shell_tb_runtime, gxtb_spin, model, model_cache, dense_fock,
+            pre_scf_components, coordination_numbers) = if molecular {
+            let components = std::sync::Arc::new(
+                model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
+                    structure, structure.total_charge, gxtb::ResponseLevel::Energy,
+                )?,
+            );
+            let reference_basis = &components.acp_basis;
+            reference_h0 = CoreHamiltonian::new_gxtb(structure, reference_basis)?;
+            reference_state.set_cn(Some(components.state.coordination_numbers().internal().to_vec()));
+            reference_state.set_gxtb_pre_scf_components(Some(components.clone()));
+            reference_state.prepare_with_dispersion(
+                structure, reference_basis, &reference_h0, coulomb, || None,
+            )?;
+            let view = reference_state.runtime_view_mut()?;
+            let super::PreparedMethodScfRuntimeMut::Gxtb(host) = view.method else {
+                return Err(Error::InvalidInput("missing molecular comparison model".into()));
+            };
+            if let (Some(d4), Some(cache)) = (dispersion_ref, dcache.as_deref_mut()) {
+                d4.update(structure, cache)?;
+            }
+            (&reference_h0, &mut host.aes, &mut host.shell_tb_runtime,
+             &mut host.spin_polarization, &mut host.model, &mut host.model_cache, &mut host.dense_fock,
+             &mut host.pre_scf_components, view.cn)
+        } else {
+            (hamiltonian, aes, shell_tb_runtime, gxtb_spin, model, model_cache, dense_fock,
+             pre_scf_components, coordination_numbers)
+        };
+        let prepared = pre_scf_components.as_deref()
+            .ok_or_else(|| Error::InvalidInput("missing diagnostic geometry".into()))?;
+        let basis = &prepared.acp_basis;
         let geometry = host_geometry.expect("requested resident diagnostic geometry");
         let integrals = geometry.integrals;
         let overlap = &integrals.overlap;
@@ -697,7 +801,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             let mut ao = 0.0_f64;
             for i in 0..n { for j in 0..n {
                 if (i<nocc)!=(j<nocc) { ov=ov.max(h[[i,j]].abs()); }
-                ao=ao.max((fc[[i,j]]-sc[[i,j]]*wfn.emo[0][j]).abs());
+                ao=ao.max((fc[[i,j]]-sc[[i,j]]*f64::from(resident.orbital_energies[j])).abs());
             }}
             eprintln!("RETURNED_CONTRACT {}", serde_json::json!({
                 "n":n, "periodic":structure.periodic==PeriodicBoundary::Bulk,
@@ -800,6 +904,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         let mut hooks = GxtbScfHooks::new(aes, shell_tb_runtime, gxtb_spin,
             pre_scf_components.as_deref(), model, model_cache,);
         let mut reference = super::build_raw_focks_for_wavefunction_with_method_hooks(
+            super::BaseFockLayout::Symmetric,
             &wfn, hamiltonian, false, true, structure, basis, h0_matrix, overlap, integrals,
             &geometry.sparse_kernel_cache, coulomb, None, None, &mut hooks,
             coordination_numbers, None, None, interactions, include_stabilizers,
@@ -830,7 +935,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         for shell in 0..basis.nsh {
             let atom = basis_layout.ao_to_atom[basis.iao_sh[shell]];
             let host = final_scratch.scc_potential.vsh[[shell,0]];
-            let gpu = f64::from(resident.shell_potential[shell][0]);
+            let gpu = f64::from(resident.shell_potential[shell][0]) + offset;
             if (host-gpu).abs() > 1.0e-5 {
                 eprintln!("RESIDENT_SHELL shell={shell} atom={atom} cpu={host:.10} gpu={gpu:.10} diff={:.7e} exchange_response={:.7e}",host-gpu,resident.exchange_scalar_response[shell]);
             }
@@ -1005,7 +1110,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         let mut projector_error = 0.0_f64;
         for col in 0..n {
             for row in 0..n {
-                let mixed_error = (mixed_full[[row, col]] - wfn.emo[0][col] * sc_full[[row, col]]).abs();
+                let mixed_error = (mixed_full[[row, col]]
+                    - f64::from(resident.orbital_energies[col]) * sc_full[[row, col]]).abs();
                 full_mixed_residual = full_mixed_residual.max(mixed_error);
                 projector_error = projector_error.max((wfn.density[0][[row, col]] - 2.0 * projector[[row, col]]).abs());
                 if col < target_electrons / 2 {
@@ -1046,12 +1152,19 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     }
 
     *resident_state_pending = !materialize_host_state;
+    *resident_atom_energies = resident.atom_energies;
+    let (classical_energy, total_energy) = if molecular {
+        (resident.classical_energy, resident.total_energy)
+    } else {
+        (resident.classical_energy + interaction_classical_energy,
+         resident.total_energy + interaction_classical_energy)
+    };
     Ok(ScfResult {
         status,
         iterations: resident.cycles,
         energy,
-        classical_energy: Some(resident.classical_energy + interaction_classical_energy),
-        total_energy: Some(resident.total_energy + interaction_classical_energy),
+        classical_energy: Some(classical_energy),
+        total_energy: Some(total_energy),
         wavefunction: wfn.into_inner(),
         final_potential,
         delta_e,
@@ -1471,6 +1584,12 @@ mod tests {
         use mctc::io::Element;
         use nalgebra::Point3;
 
+        // Distinguish the second atom's magnetic dipole from its charge quadrupole.
+        let mut records = [[0.0_f32; 4]; 12];
+        records[7] = [1.0, -2.0, 3.0, 0.0];
+        records[9] = [4.0, 5.0, 0.0, 0.0];
+        assert_eq!(&magnetic_dipole_potential(&records, 1)[..3], &[1.0, -2.0, 3.0]);
+
         // 1. Open-shell triplet O2 (num_unpaired = 2): energy, spin populations, and gradient
         let mut o2 = Structure::new(
             vec![Element::Oxygen, Element::Oxygen],
@@ -1562,6 +1681,30 @@ mod tests {
             oh_grad_diff < 5.0e-5,
             "doublet OH max gradient diff: {oh_grad_diff:e}"
         );
+
+        // A fresh property solve must replace the immediate D4 result. Repeated
+        // requests for that state must preserve all gradient and strain rows.
+        assert!(gpu_oh.energy_for_properties(&options).unwrap().convergence.converged);
+        let deferred = gpu_oh.retained_derivatives().unwrap();
+        let repeated = gpu_oh.retained_derivatives().unwrap();
+        assert_eq!(repeated, deferred);
+        let expected_sigma = cpu_oh_grad.deformation_derivative.as_ref().unwrap();
+        for (actual, expected) in deferred.0.iter().chain(&deferred.1)
+            .zip(cpu_oh_grad.gradient.iter().chain(expected_sigma))
+        {
+            assert!((actual - expected).abs() < 5.0e-5);
+        }
+        let mut moved = gpu_oh.structure().clone();
+        moved.positions[1].z += 0.1;
+        gpu_oh.replace_structure(moved.clone(), crate::xtb::StateReuse::Preserve).unwrap();
+        assert!(gpu_oh.retained_derivatives().is_err());
+        cpu_oh.replace_structure(moved, crate::xtb::StateReuse::Preserve).unwrap();
+        let reference = cpu_oh.gradient(&options).unwrap();
+        let updated = gpu_oh.gradient(&options).unwrap();
+        assert!(updated.energy.convergence.converged && reference.energy.convergence.converged);
+        for (actual, expected) in updated.gradient.iter().zip(&reference.gradient) {
+            assert!((actual - expected).abs() < 5.0e-5);
+        }
 
         // 3. Stretched H2 with antiferromagnetic initial_magnetic_moments [1.0, -1.0] (broken symmetry)
         let h2_stretched = Structure::new(

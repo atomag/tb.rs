@@ -127,31 +127,15 @@ impl QvszpShellDescriptor {
             normalization_derivative: 0.0,
         };
         let cgto = self.materialized_cgto(unit_state)?;
-        let overlap = overlap_cgto(&cgto, &cgto, 0.0, &[0.0, 0.0, 0.0], 1.0e12);
-        let self_overlap = overlap[[0, 0]];
+        let derivative: Vec<_> = self.primitives.iter().map(|p| p.charge_coefficient).collect();
+        let (self_overlap, derivative_overlap) =
+            ::integral::tblite::overlap::shell_norm_and_derivative(&cgto, &derivative);
         if self_overlap <= 0.0 || !self_overlap.is_finite() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB q-vSZP descriptor normalization produced invalid self-overlap {self_overlap}"
             )));
         }
 
-        let derivative_cgto = Cgto {
-            angular: self.angular,
-            nprim: self.primitives.len(),
-            exponents: self
-                .primitives
-                .iter()
-                .map(|primitive| primitive.exponent)
-                .collect(),
-            coefficients: self
-                .primitives
-                .iter()
-                .map(|primitive| primitive.charge_coefficient)
-                .collect(),
-            gamma: 0.0,
-        };
-        let derivative_overlap =
-            2.0 * overlap_cgto(&derivative_cgto, &cgto, 0.0, &[0.0, 0.0, 0.0], 1.0e12)[[0, 0]];
         if !derivative_overlap.is_finite() {
             return Err(Error::InvalidInput(
                 "g-xTB q-vSZP descriptor normalization derivative is non-finite".to_string(),
@@ -754,6 +738,13 @@ pub fn gxtb_qvszp_basis_table() -> QvszpBasisTable {
     table
 }
 
+/// Only the primitive parameters are immutable. Each calculation still builds
+/// the normalized shells from its own effective charges.
+pub(crate) fn shared_gxtb_basis_table() -> &'static QvszpBasisTable {
+    static TABLE: std::sync::OnceLock<QvszpBasisTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(gxtb_qvszp_basis_table)
+}
+
 /// Materialize derivatives of every normalized q-vSZP contraction coefficient
 /// with respect to its atom-local effective-charge descriptor.
 ///
@@ -774,7 +765,7 @@ pub(crate) fn qvszp_descriptor_derivative_cgtos(
     }
     const ATOM_CHUNKS: usize = 128;
     const ATOMS_PER_WORKER: usize = 32;
-    let table = gxtb_qvszp_basis_table();
+    let table = shared_gxtb_basis_table();
     let natoms = structure.natoms;
     let chunks = natoms.clamp(1, ATOM_CHUNKS);
     let workers = crate::parallel::thread_count(chunks, natoms, ATOMS_PER_WORKER);

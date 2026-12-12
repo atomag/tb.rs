@@ -23,7 +23,7 @@ pub fn tblite_shell_rotation(l: usize, rotation: [[f64; 3]; 3]) -> Result<Array2
 fn rotation_block(
     l: usize,
     powers: &[[usize; 3]],
-    transform: Option<ArrayView2<f64>>,
+    transform: Option<ArrayView2<'_, f64>>,
     rotation: [[f64; 3]; 3],
 ) -> Array2<f64> {
     let n = powers.len();

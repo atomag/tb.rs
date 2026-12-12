@@ -13,6 +13,7 @@ pub(super) fn prepare_classical_prescf(
         .unwrap_or(true);
     if needs_refresh {
         let ctx = Context::default();
+        let dispersion = calc.dispersion.host(mol)?;
         if calc.family() == XtbFamily::Gxtb {
             let components = runtime
                 .scf
@@ -38,9 +39,9 @@ pub(super) fn prepare_classical_prescf(
             // point rebuilt the same state again.
             let (dispersion_energy, dispersion_energies) = if compute_derivatives {
                 let (energy, energies, gradient, sigma) =
-                    match calc.dispersion.scf_d4() {
+                    match dispersion.scf_d4() {
                         Some(d4) => d4.non_scf_full_atomwise_prepared(mol, &mut runtime.dispersion_cache)?,
-                        None => calc.dispersion.non_scf_full_atomwise(mol, &mut runtime.dispersion_cache)?,
+                        None => dispersion.non_scf_full_atomwise(mol, &mut runtime.dispersion_cache)?,
                     };
                 debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
                 if let Some(total_grad) = total_grad.as_mut() {
@@ -52,9 +53,9 @@ pub(super) fn prepare_classical_prescf(
                 (energy, energies)
             } else {
                 let (energy, energies) =
-                    match calc.dispersion.scf_d4() {
+                    match dispersion.scf_d4() {
                         Some(d4) => d4.non_scf_energy_atomwise_prepared(mol, &mut runtime.dispersion_cache)?,
-                        None => calc.dispersion.non_scf_energy_atomwise(mol, &mut runtime.dispersion_cache)?,
+                        None => dispersion.non_scf_energy_atomwise(mol, &mut runtime.dispersion_cache)?,
                     };
                 debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
                 (energy, energies)
@@ -103,14 +104,13 @@ pub(super) fn prepare_classical_prescf(
             (repulsion.get_potential(mol), None)
         };
         let (dispersion_energies, dispersion_derivatives) = if compute_derivatives {
-            let (energy, energies, gradient, sigma) = calc
-                .dispersion
+            let (energy, energies, gradient, sigma) = dispersion
                 .non_scf_full_atomwise(mol, &mut runtime.dispersion_cache)?;
             debug_assert!((energies.sum() - energy).abs() <= 1.0e-8);
             (energies, Some((gradient, sigma)))
         } else {
             (
-                calc.dispersion
+                dispersion
                     .non_scf_energies(mol, &mut runtime.dispersion_cache)?,
                 None,
             )
@@ -300,6 +300,7 @@ pub(super) fn compute_singlepoint_energies_fortran(
     let ctx = Context::default();
     eelec += &calc
         .dispersion
+        .host(mol)?
         .scf_energies(mol, &mut runtime.dispersion_cache, wfn)?;
     eelec += &calc.interactions.get_energy_energies_for_scf(
         &ctx,

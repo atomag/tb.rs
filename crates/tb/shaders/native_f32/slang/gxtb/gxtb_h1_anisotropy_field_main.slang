@@ -1,5 +1,4 @@
-// Separately named released-binary g-xTB static-H1 field kernel.
-// Host-prepared CSR adjacency preserves pair/image ownership and reduction order.
+// The H1 field and its gradient share species parameters and lattice shifts.
 
 static const float ERF_P = 0.3275911;
 static const float ERF_A1 = 0.254829592;
@@ -28,7 +27,6 @@ struct H1FieldPair
 
 [[vk::binding(0, 0)]] ConstantBuffer<H1FieldParams> params;
 [[vk::binding(1, 0)]] StructuredBuffer<uint> offsets;
-[[vk::binding(2, 0)]] StructuredBuffer<uint> term_pairs;
 [[vk::binding(3, 0)]] StructuredBuffer<H1FieldPair> pairs;
 [[vk::binding(4, 0)]] StructuredBuffer<float4> pair_geometry;
 [[vk::binding(5, 0)]] RWStructuredBuffer<float4> field;
@@ -96,34 +94,6 @@ void gxtb_periodic_h1_anisotropy_field_main(uint3 id : SV_DispatchThreadID, uint
         }
     }
     field[1u + atom] = float4(sum, 0.0);
-}
-
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void gxtb_h1_anisotropy_field_main(uint3 invocation : SV_DispatchThreadID)
-{
-    let atom = invocation.x;
-    if (atom >= params.atom_count)
-    {
-        return;
-    }
-    var value = float3(0.0);
-    var term_index = offsets[atom];
-    let end = offsets[atom + 1u];
-    while (term_index < end)
-    {
-        let pair_index = term_pairs[term_index];
-        let pair = pairs[pair_index];
-        let displacement = pair_geometry[pair_index].xyz;
-        let distance = sqrt(dot(displacement, displacement));
-        let argument = -params.steepness * (distance - pair.scale_reference.y);
-        let count = 0.5 * (1.0 + portable_erf(argument));
-        let sign = select(pair.atoms.x == atom, -1.0, 1.0);
-        let signed_prefactor = sign * pair.scale_reference.x * count;
-        value = fma(float3(signed_prefactor), displacement, value);
-        term_index += 1u;
-    }
-    field[atom] = float4(value, 0.0);
 }
 
 struct Response
@@ -197,7 +167,8 @@ void gxtb_periodic_h1_field_gradient_main(uint3 group : SV_GroupID, uint3 grid :
             let slope = -params.steepness * exp(-argument * argument) / 1.772453850905516;
             let grad = coeff.x * (count * adj + slope * dot(adj, delta) / distance * delta);
             result.grad += float4(select(owner == first, grad, -grad), 0.0);
-            if (owner == first)
+            // Only periodic strain includes the change of the field itself.
+            if (layout_offset.y == 0u && owner == first)
             {
                 for (var axis = 0u; axis < 3u; axis++)
                 {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Resident molecular and periodic D3 in Slang with generated f32 WGSL.
+//! Resident molecular and periodic D3 in Slang with f32 arithmetic.
 //!
 //! [`GpuD3::encode`] records five device stages into the caller's encoder. All
 //! geometry-dependent CN, interpolation, C6, pair damping, ATM and analytical derivatives
@@ -273,15 +273,7 @@ impl GpuD3Context {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("D3 f32 WGSL"),
-            #[cfg(not(feature = "precompiled-shaders"))]
-            source: wgpu::ShaderSource::Wgsl(WGSL.into()),
-            #[cfg(feature = "precompiled-shaders")]
-            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(
-                crate::webgpu::precompiled_spv("d3_molecular"),
-            )),
-        });
+        let module = crate::webgpu::shader_module!(device, "d3_molecular", WGSL);
         let pipelines = ENTRIES
             .iter()
             .map(|&entry| {

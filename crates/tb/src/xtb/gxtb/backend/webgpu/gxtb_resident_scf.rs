@@ -1,5 +1,5 @@
 use super::diis::ResidentFockDiisGraph;
-use super::eigensolver::ScfSpectralResident;
+use super::eigensolver::{ScfSpectralResident, TerminalFrame};
 use super::gxtb_kfock::{
     GxtbKfockCoefficientResident, GxtbKfockResident, GxtbKfockResidentCoefficientInputF32,
     GxtbKfockShellMetaF32,
@@ -22,6 +22,25 @@ use crate::scf::fock_diis::{
 };
 use bytemuck::{Pod, Zeroable};
 
+// Device restarts have no host density. Both spin channels must be zero
+// because the exchange response couples their shell potentials.
+fn zero_exchange_seed(nspin: usize, alpha: Option<&[f32]>, beta: Option<&[f32]>) -> bool {
+    let zero = |p: &[f32]| !p.is_empty() && p.iter().all(|&x| x == 0.0);
+    alpha.is_some_and(zero) && (nspin == 1 || beta.is_some_and(zero))
+}
+
+#[test]
+fn exchange_bootstrap_requires_explicit_zero_densities() {
+    let zero = Some([0.0, -0.0].as_slice());
+    let occupied = Some([0.0, 1.0].as_slice());
+    assert!(zero_exchange_seed(1, zero, None));
+    assert!(zero_exchange_seed(2, zero, zero));
+    assert!(!zero_exchange_seed(1, None, None));
+    assert!(!zero_exchange_seed(2, zero, None));
+    assert!(!zero_exchange_seed(2, zero, occupied));
+    assert!(!zero_exchange_seed(2, occupied, zero));
+}
+
 // A scheduling hint controls only checkpoint spacing. A missed prediction
 // continues through the complete unchanged SCF iteration budget.
 fn resident_command_batch_cycles(trace: bool, restart: bool, previous: usize, n: usize) -> usize {
@@ -38,25 +57,80 @@ fn resident_command_batch_cycles(trace: bool, restart: bool, previous: usize, n:
     }
 }
 
+struct ResidentSchedule<'a> {
+    max_cycles: usize,
+    batch_cycles: usize,
+    batches_per_submission: usize,
+    restart_checkpoint_end: usize,
+    progress: Option<&'a crate::scf::ScfProgressCallback>,
+    trace_clock: Option<std::time::Instant>,
+}
+
+impl<'a> ResidentSchedule<'a> {
+    fn new(
+        max_cycles: usize,
+        batch_cycles: usize,
+        certified: bool,
+        energy_restart: bool,
+        trace: bool,
+        progress: Option<&'a crate::scf::ScfProgressCallback>,
+    ) -> Self {
+        // Keep the public sample interval even when two batches can share
+        // one stop read. The budget-ending group has no intermediate sample.
+        let sample_batches = if certified { 2 } else { 1 };
+        let interval = sample_batches * batch_cycles;
+        let restart_checkpoint_end = if energy_restart && !trace {
+            (max_cycles - 1) / interval * interval
+        } else {
+            0
+        };
+        Self {
+            max_cycles,
+            batch_cycles,
+            batches_per_submission: if progress.is_some() { sample_batches } else { 2 },
+            restart_checkpoint_end,
+            progress,
+            trace_clock: trace.then(std::time::Instant::now),
+        }
+    }
+
+    fn finish_batch(
+        &mut self,
+        context: &WebGpuContext,
+        graph: &GxtbResidentCanonicalMacrocycle,
+        commands: &mut Vec<wgpu::CommandBuffer>,
+        batch: wgpu::CommandEncoder,
+        end: usize,
+    ) -> Result<bool> {
+        if let Some(clock) = &mut self.trace_clock {
+            return context.trace_resident_cycle(graph, batch, self.progress, self.max_cycles, clock);
+        }
+        // A diagnostic fence may have drained the previous command buffer.
+        // Use the cycle index to preserve the window and callback cadence.
+        if end == self.max_cycles || end % (self.batch_cycles * self.batches_per_submission) != 0 {
+            commands.push(batch.finish());
+            return Ok(false);
+        }
+        context.resident_scf_stopped(commands, batch, graph.final_control(), self)
+    }
+
+    // A molecular checkpoint already submits both batches together. Record
+    // the same window in one pass when no intermediate observation is needed.
+    fn recording_cycles(&self, combine_batches: bool) -> usize {
+        if combine_batches && self.trace_clock.is_none() {
+            self.batch_cycles * self.batches_per_submission
+        } else {
+            self.batch_cycles
+        }
+    }
+}
+
 /// Zero-based SCF cycle covered by diagnostic stage timestamps.
 fn resident_timed_cycle() -> usize {
     std::env::var("TB_DEBUG_WEBGPU_STAGE_TIMESTAMPS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .map_or(0, |cycle| cycle.saturating_sub(1))
-}
-
-#[derive(Clone, Copy)]
-struct ResidentEnergyCheckpointLayout {
-    n: usize,
-    shell_count: usize,
-    atom_count: usize,
-}
-
-/// A submitted scheduling checkpoint that the host has not joined yet.
-enum ResidentCheckpointTicket {
-    Control(ReadbackTicket),
-    Fused(ReadbackTicket, ResidentEnergyCheckpointLayout),
 }
 
 const RESIDENT_EXTRA_ENERGY_SLOTS: usize = 4;
@@ -110,15 +184,19 @@ pub(super) struct GxtbResidentScfControlGpu {
     pub(super) diagnostics: [f32; 4],
 }
 
-fn emit_resident_progress(callback: Option<&crate::scf::ScfProgressCallback>, control: GxtbResidentScfControlGpu, max_iterations: usize) {
+fn emit_resident_progress(
+    callback: Option<&crate::scf::ScfProgressCallback>,
+    iteration: u32,
+    diagnostics: [f32; 4],
+    max_iterations: usize,
+) {
     if let Some(callback) = callback {
-        // These scalars already belong to the scheduling readback. Matrix
-        // materialization and the terminal orbital certificate remain separate.
+        // The callback ABI represents the device energy pair as one scalar.
         callback.emit(crate::scf::ScfProgress {
-            iteration: control.flags[1] as usize, max_iterations,
+            iteration: iteration as usize, max_iterations,
             electronic_temperature: 0.0,
-            energy: f64::from(control.diagnostics[2]) + f64::from(control.diagnostics[3]),
-            delta_e: f64::from(control.diagnostics[0]), density_rmsd: f64::from(control.diagnostics[1]),
+            energy: f64::from(diagnostics[2]) + f64::from(diagnostics[3]),
+            delta_e: f64::from(diagnostics[0]), density_rmsd: f64::from(diagnostics[1]),
             orbital_gradient: 0.0, status: crate::scf::ConvergenceStatus::NotConverged,
         });
     }
@@ -145,6 +223,7 @@ fn decode_resident_scf_diagnostics(
     control: GxtbResidentScfControlGpu,
     certificate: Option<TerminalCertificateGpu>,
     canonical_valid: bool,
+    stationarity_limit: f32,
     convergence: GxtbResidentConvergenceSettings,
     solve_generation: u64,
 ) -> crate::xtb::gxtb::GxtbResidentScfDiagnostics {
@@ -157,11 +236,11 @@ fn decode_resident_scf_diagnostics(
         GxtbTerminalScfDiagnostics {
             corrections: c.flags[1] as usize,
             passed: c.flags[3] == 0 && c.residuals[1].is_finite() && c.residuals[1] >= 0.0
-                && c.residuals[1] <= TerminalRefinementGraph::RESIDUAL_LIMIT
+                && c.residuals[1] <= stationarity_limit
                 && (c.flags[1] == 0 || (c.quality[0].is_finite()
                     && c.quality[0] >= 0.0 && c.quality[0] <= 1e-6
                     && c.quality[3].is_finite() && c.quality[3] >= 0.0 && c.quality[3] <= 5e-5)),
-            stationarity: check(c.residuals[1], TerminalRefinementGraph::RESIDUAL_LIMIT,
+            stationarity: check(c.residuals[1], stationarity_limit,
                 "hartree", "maximum AO-row occupation-block 2-norm of S C H_off"),
             metric: (c.flags[1] > 0).then(|| check(c.quality[0], 1e-6,
                 "dimensionless", "maximum absolute entry of C^T S C - I")),
@@ -195,7 +274,7 @@ fn resident_diagnostics_distinguish_latched_and_unevaluated_checks() {
     let settings = GxtbResidentConvergenceSettings::default();
     let mut certificate = TerminalCertificateGpu::zeroed();
     let decode = |c, canonical| decode_resident_scf_diagnostics(
-        control, c, canonical, settings, 7);
+        control, c, canonical, TerminalRefinementGraph::RESIDUAL_LIMIT, settings, 7);
     let absent = decode(None, false);
     assert_eq!(absent.solve_generation, 7);
     assert!(absent.historical_fock_passed);
@@ -225,10 +304,8 @@ fn resident_diagnostics_distinguish_latched_and_unevaluated_checks() {
 }
 
 struct GxtbResidentScfControl {
-    _energy_params: wgpu::Buffer,
-    _potential_energy_params: wgpu::Buffer,
-    _control_params: wgpu::Buffer,
-    control_params: GxtbResidentControlParamsGpu,
+    energy_params: wgpu::Buffer,
+    potential_energy_params: wgpu::Buffer,
     extra_energy: wgpu::Buffer,
     external_status: wgpu::Buffer,
     potential_energy: wgpu::Buffer,
@@ -245,6 +322,7 @@ struct GxtbResidentScfControl {
     energy_stages: [super::resident_dispatch::ResidentDispatch; 2],
     control_pipeline: wgpu::ComputePipeline,
     control_bind_group: wgpu::BindGroup,
+    alternate_control: Option<wgpu::BindGroup>,
 }
 
 impl GxtbResidentScfControl {
@@ -330,8 +408,6 @@ impl GxtbResidentScfControl {
             "resident SCF potential energy params",
             &potential_energy_params,
         );
-        let control_params_buffer =
-            context.create_uniform("resident SCF control params", &control_params);
         let external_status =
             context.create_mutable_readback_storage("resident SCF external status", &[0_u32; 4])?;
         let potential_groups = Self::potential_energy_groups(potential.shell_count)?;
@@ -418,9 +494,11 @@ impl GxtbResidentScfControl {
 
         let control_pipeline = context.pipeline(find_kernel("gxtb_resident_scf_control_main")?);
         let control_layout = control_pipeline.get_bind_group_layout(0);
-        let control_bind_group = context
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
+        // Keep both thresholds immutable. A geometry rewind can reuse the
+        // original uniform without consulting any later mode switches.
+        let bind_control = |params: &GxtbResidentControlParamsGpu| {
+            let control_params_buffer = context.create_uniform("resident SCF control params", params);
+            context.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("resident SCF convergence control"),
                 layout: &control_layout,
                 entries: &[
@@ -457,13 +535,18 @@ impl GxtbResidentScfControl {
                         resource: eigensolve_states[1].as_entire_binding(),
                     },
                 ],
-            });
+            })
+        };
+        let control_bind_group = bind_control(&control_params);
+        let alternate_control = occupied_force.then(|| {
+            let mut energy = control_params;
+            energy.thresholds[2] = 0.0;
+            bind_control(&energy)
+        });
 
         Ok(Self {
-            _energy_params: energy_params,
-            _potential_energy_params: potential_energy_params_buffer,
-            _control_params: control_params_buffer,
-            control_params,
+            energy_params,
+            potential_energy_params: potential_energy_params_buffer,
             extra_energy: extra_energy.clone(),
             external_status,
             potential_energy,
@@ -481,6 +564,7 @@ impl GxtbResidentScfControl {
             energy_stages,
             control_pipeline,
             control_bind_group,
+            alternate_control,
         })
     }
 
@@ -520,14 +604,6 @@ impl GxtbResidentScfControl {
     /// residual is at most this bound (the CPU molecular force gate).
     fn occupied_force_threshold(occupied_force: bool) -> f32 {
         if occupied_force { 1e-6 } else { 0.0 }
-    }
-
-    fn set_occupied_force(&mut self, context: &WebGpuContext, occupied_force: bool) {
-        let target = Self::occupied_force_threshold(occupied_force);
-        if self.control_params.thresholds[2] != target {
-            self.control_params.thresholds[2] = target;
-            context.write_buffer(&self._control_params, 0, bytemuck::bytes_of(&self.control_params));
-        }
     }
 
     fn append_reduction_dispatches(
@@ -659,7 +735,7 @@ pub(super) struct TerminalRefinementGraph {
     params: [wgpu::Buffer; 2],
     state: wgpu::Buffer,
     secant: wgpu::Buffer,
-    orbital_frame: Option<wgpu::Buffer>,
+    orbital_frame: Option<TerminalFrame>,
     partials: wgpu::Buffer,
     template: wgpu::Buffer,
     work: wgpu::Buffer,
@@ -669,6 +745,7 @@ pub(super) struct TerminalRefinementGraph {
     max_steps: usize,
     multisecant: bool,
     schedule: Vec<ResidentDispatchIndirectArgs>,
+    stationarity_limit: f32,
 }
 
 impl TerminalRefinementGraph {
@@ -680,6 +757,17 @@ impl TerminalRefinementGraph {
     // within-block rotations and bounds every corresponding output component.
     // Reserve rounding margin below the independent full AO residual gate.
     const RESIDUAL_LIMIT: f32 = 1.8e-5;
+
+    // Energy errors are second order in the orbital error. Derivatives are
+    // first order and require the same physical bound as molecular forces.
+    fn residual_limit(forces: bool) -> f32 {
+        if forces {
+            GxtbResidentScfControl::occupied_force_threshold(true)
+        } else {
+            Self::RESIDUAL_LIMIT
+        }
+    }
+
     fn new(
         context: &WebGpuContext,
         n: usize,
@@ -688,6 +776,7 @@ impl TerminalRefinementGraph {
         schedule: &[ResidentDispatchIndirectArgs],
         max_steps: usize,
         multisecant: bool,
+        stationarity_limit: f32,
     ) -> Result<Self> {
         let matrix_tiles = n.div_ceil(16);
         let full_tiles = matrix_tiles.pow(2);
@@ -701,7 +790,7 @@ impl TerminalRefinementGraph {
                         max_steps as u32,
                         0,
                     ],
-                    thresholds: [Self::RESIDUAL_LIMIT, 2e-5, occupied as f32, 0.0],
+                    thresholds: [stationarity_limit, 2e-5, occupied as f32, 0.0],
                 },
             ),
             context.create_uniform(
@@ -713,10 +802,12 @@ impl TerminalRefinementGraph {
                         max_steps as u32,
                         0,
                     ],
-                    thresholds: [Self::RESIDUAL_LIMIT, 2e-5, occupied as f32, 1.0],
+                    thresholds: [stationarity_limit, 2e-5, occupied as f32, 1.0],
                 },
             ),
         ];
+        let partials = context
+            .create_output::<f32>("terminal residual and invariant tiles", 4 * full_tiles)?;
         Ok(Self {
             params,
             state: context.create_mutable_readback_storage(
@@ -731,10 +822,9 @@ impl TerminalRefinementGraph {
                     &[[1.0_f32, 0.0, 0.0, 0.0]])?
             },
             orbital_frame: if multisecant {
-                Some(context.create_output::<f32>("terminal orthonormal Q", n * n)?)
+                Some(TerminalFrame::new(context, n, occupied, &partials)?)
             } else { None },
-            partials: context
-                .create_output::<f32>("terminal residual and invariant tiles", 4 * full_tiles)?,
+            partials,
             template: context.create_storage("terminal immutable dispatch template", schedule)?,
             work: context.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("terminal guarded dispatches"),
@@ -749,6 +839,7 @@ impl TerminalRefinementGraph {
             max_steps,
             multisecant,
             schedule: schedule.to_vec(),
+            stationarity_limit,
         })
     }
     fn rebind(
@@ -847,6 +938,7 @@ pub(super) struct GxtbResidentCanonicalMacrocycle {
     handoff_bind_group: wgpu::BindGroup,
     control: GxtbResidentScfControl,
     indirect_dispatches: wgpu::Buffer,
+    cycle_bindings: Option<super::resident_dispatch::CycleBindings>,
     cycle_dispatch_template: wgpu::Buffer,
     dispatches_per_cycle: usize,
     max_cycles: usize,
@@ -854,7 +946,7 @@ pub(super) struct GxtbResidentCanonicalMacrocycle {
     electron_counts: [f32; 2],
     max_jacobi_sweeps: usize,
     jacobi_tolerance: f32,
-    has_d4: bool,
+    d4_matrix: Option<wgpu::Buffer>,
     classical: Option<GxtbResidentClassicalGraph>,
     terminal: Option<TerminalRefinementGraph>,
     canonical_orbitals_valid: bool,
@@ -863,6 +955,10 @@ pub(super) struct GxtbResidentCanonicalMacrocycle {
 }
 
 impl GxtbResidentCanonicalMacrocycle {
+    fn requires_metric_repair(n: usize, periodic: bool, force_stationarity: bool) -> bool {
+        force_stationarity || periodic || n > 32 || ScfSpectralResident::precision_aware_dimension(n)
+    }
+
     #[cfg(test)]
     pub(super) fn new_with_repulsion(
         context: &WebGpuContext,
@@ -877,7 +973,7 @@ impl GxtbResidentCanonicalMacrocycle {
         input: GxtbResidentCanonicalMacrocycleInput<'_>,
         repulsion: Option<GxtbResidentRepulsionInputF32<'_>>,
         d4: Option<GxtbResidentD4InputF32<'_>>,
-        external_field: Option<[f32; 3]>,
+        external_field: Option<[[f32; 2]; 4]>,
     ) -> Result<Self> {
         let n = input.mulliken.ao_to_shell.len();
         let square = n.checked_mul(n).ok_or_else(|| {
@@ -936,16 +1032,6 @@ impl GxtbResidentCanonicalMacrocycle {
                     .to_string(),
             ));
         }
-        let orbital_state_bytes = square
-            .checked_mul(2 * nspin * size_of::<f32>())
-            .ok_or_else(|| {
-                Error::InvalidInput("resident orbital staging extent overflows usize".into())
-            })?;
-        context.ensure_readback_staging_capacity(
-            orbital_state_bytes,
-            "resident orbital state staging",
-        );
-
         let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::production_defaults());
         let cached_diis = context
             .resident_fock_diis
@@ -989,12 +1075,9 @@ impl GxtbResidentCanonicalMacrocycle {
         } else {
             vec![diis.current_fock()]
         };
-        // Molecular forces and production resident SCF runs require the
-        // same physical metric repair as periodic and large-system execution.
-        let metric_repair_required = input.force_stationarity
-            || n > 32
-            || ScfSpectralResident::precision_aware_dimension(n)
-            || potential.periodic_aes.is_some();
+        let metric_repair_required = Self::requires_metric_repair(
+            n, potential.periodic_aes.is_some(), input.force_stationarity,
+        );
         let mut cached_spectral = context
             .spectral_resident
             .lock()
@@ -1081,16 +1164,20 @@ impl GxtbResidentCanonicalMacrocycle {
             input.kfock_coefficients,
         )?;
 
-        let occupied = if nspin == 1 && input.force_stationarity && potential.periodic_aes.is_none() {
+        let rank = input.electron_counts[0] as usize;
+        let occupied = if nspin == 1 && input.force_stationarity
+            && potential.periodic_aes.is_none() && (1..n).contains(&rank)
+        {
             Some(super::occupied::OccupiedGraph::new(
                 context,
                 n,
-                input.electron_counts[0] as usize,
+                rank,
                 spectral.coefficients(0).unwrap(),
                 diis.current_fock(),
                 &fock.overlap_buffer,
                 diis.state(),
                 input.convergence.density_threshold,
+                input.convergence.max_cycles,
             )?)
         } else {
             None
@@ -1264,31 +1351,13 @@ impl GxtbResidentCanonicalMacrocycle {
                     [div_ceil(square as u32, 256), 1, 1],
                     [1, 1, 1],
                     square_groups,
-                    matrix,
-                    matrix,
-                    matrix,
-                    matrix,
                 ]
                 .map(ResidentDispatchIndirectArgs::from),
             );
-            if multisecant {
-                stages.extend(
-                    [
-                        matrix,
-                        matrix,
-                        matrix,
-                        matrix,
-                        square_groups,
-                        matrix,
-                        matrix,
-                        matrix,
-                        square_groups,
-                        matrix,
-                        square_groups,
-                    ]
-                    .map(ResidentDispatchIndirectArgs::from),
-                );
-            }
+            // Local frame: rotate Q, form B Q, then repair C and Q twice.
+            // Scalar secant: rotate C and repair C once.
+            let update_stages = if multisecant { 2 + 2 * 4 } else { 1 + 3 };
+            stages.extend((0..update_stages).map(|_| ResidentDispatchIndirectArgs::from(matrix)));
             stages.push(matrix.into()); // density from the final physical C
             density_fock.append_dispatches(fock, &mut stages)?;
             kfock_coefficients.append_dispatches(&mut stages);
@@ -1320,7 +1389,9 @@ impl GxtbResidentCanonicalMacrocycle {
             } else {
                 TerminalRefinementGraph::MAX_STEPS
             };
-            let mut cached = spectral.terminal_scratch.take();
+            let stationarity_limit = TerminalRefinementGraph::residual_limit(input.force_stationarity);
+            let mut cached = spectral.terminal_scratch.take()
+                .filter(|t| t.stationarity_limit == stationarity_limit);
             if cached.as_mut().is_some_and(|t| {
                 t.rebind(
                     n,
@@ -1341,6 +1412,7 @@ impl GxtbResidentCanonicalMacrocycle {
                     &stages,
                     max_steps,
                     multisecant,
+                    stationarity_limit,
                 )?)
             }
         } else {
@@ -1365,6 +1437,7 @@ impl GxtbResidentCanonicalMacrocycle {
             handoff_bind_group,
             control,
             indirect_dispatches,
+            cycle_bindings: potential.periodic_aes.is_none().then(Default::default),
             cycle_dispatch_template,
             dispatches_per_cycle,
             max_cycles,
@@ -1372,7 +1445,7 @@ impl GxtbResidentCanonicalMacrocycle {
             electron_counts: input.electron_counts,
             max_jacobi_sweeps: input.max_jacobi_sweeps,
             jacobi_tolerance: input.jacobi_tolerance,
-            has_d4: d4.is_some(),
+            d4_matrix: d4.map(|input| input.kernel_matrix.clone()),
             classical: None,
             terminal,
             canonical_orbitals_valid: false,
@@ -1399,10 +1472,16 @@ impl GxtbResidentCanonicalMacrocycle {
     fn matches_request(&self, input: &GxtbResidentScfExecutionInputF32<'_>) -> bool {
         self.n == input.mulliken.ao_to_shell.len()
             && self.nspin == input.nspin
+            && self.spectral.precision_reconditioned() == Self::requires_metric_repair(
+                self.n, matches!(input.d4, ScfDispersion::Bulk(_)), input.force_stationarity,
+            )
             && (self.nspin > 1
                 || !input.force_stationarity
                 || self.occupied.is_some()
                 || self.force_stationarity)
+            && self.terminal.as_ref().is_none_or(|t| {
+                t.stationarity_limit == TerminalRefinementGraph::residual_limit(input.force_stationarity)
+            })
             && self.convergence.max_cycles == input.max_cycles
             && self.convergence.energy_threshold == input.energy_threshold
             && self.convergence.density_threshold == input.density_threshold
@@ -1410,7 +1489,7 @@ impl GxtbResidentCanonicalMacrocycle {
             && self.max_jacobi_sweeps == input.max_jacobi_sweeps
             && self.jacobi_tolerance == input.jacobi_tolerance
             && self.density_fock.has_external_field() == input.external_field.is_some()
-            && self.has_d4
+            && self.d4_matrix.as_ref() == Some(input.d4.input().kernel_matrix)
             && self.classical.is_some()
     }
 
@@ -1437,7 +1516,17 @@ impl GxtbResidentCanonicalMacrocycle {
         density: Option<&[f32]>,
         density_beta: Option<&[f32]>,
         populations: Option<&super::super::GxtbMullikenStateF32>,
+        molecular_seed: Option<MolecularSeed<'_>>,
     ) -> Result<()> {
+        if let Some(seed) = molecular_seed {
+            // Reused spectral buffers can still contain the preceding density.
+            // The zero-exchange bootstrap reads the primary plane for both spins.
+            encoder.clear_buffer(self.density(), 0, None);
+            if let Some(beta) = self.final_density_beta() {
+                encoder.clear_buffer(beta, 0, None);
+            }
+            seed.encode(context, encoder, self.density_fock.mulliken())?;
+        }
         if let Some(density) = density {
             if density.len() != self.square || !density.iter().all(|x| x.is_finite()) {
                 return Err(Error::InvalidInput(
@@ -1477,14 +1566,18 @@ impl GxtbResidentCanonicalMacrocycle {
                 label: Some("resident initial population-to-Fock"),
                 ..Default::default()
             });
-            if populations.is_some() {
+            if populations.is_some() || molecular_seed.is_some() {
                 self.density_fock.encode_potential_in_pass_with_cursor(context, fock, &mut pass, &mut cursor)?;
             } else {
                 self.density_fock.encode_in_pass_with_cursor(context, fock, &mut pass, &mut cursor)?;
             }
-            self.kfock_coefficients
-                .encode_in_pass_with_cursor(context, &mut pass, &mut cursor);
-            self.kfock.encode_bootstrap_fock_passes(context, &mut pass);
+            if molecular_seed.is_some() || zero_exchange_seed(self.nspin, density, density_beta) {
+                self.kfock.encode_zero_density_fock(context, &mut pass);
+            } else {
+                self.kfock_coefficients
+                    .encode_in_pass_with_cursor(context, &mut pass, &mut cursor);
+                self.kfock.encode_bootstrap_fock_passes(context, &mut pass);
+            }
         }
         let fock_bytes = (self.square * size_of::<f32>()) as u64;
         encoder.copy_buffer_to_buffer(
@@ -1510,6 +1603,7 @@ impl GxtbResidentCanonicalMacrocycle {
         &self,
         context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder,
+        preceding: &mut Vec<wgpu::CommandBuffer>,
         cursor: &mut ResidentDispatchCursor<'_>,
         stage_timestamps: Option<&GpuStageTimestampQueries>,
         warm_basis: bool,
@@ -1534,7 +1628,7 @@ impl GxtbResidentCanonicalMacrocycle {
 
         let fenced = crate::diagnostics::flag("TB_DEBUG_WEBGPU_STAGE_FENCES");
         if fenced {
-            Self::diagnostic_stage_fence(context, encoder, "initialization")?;
+            Self::diagnostic_stage_fence(context, encoder, preceding, "initialization")?;
         }
         if let Some(timestamps) = stage_timestamps {
             timestamps.write_start(encoder, 0)?;
@@ -1552,7 +1646,7 @@ impl GxtbResidentCanonicalMacrocycle {
             );
         }
         if fenced {
-            Self::diagnostic_stage_fence(context, encoder, "diis")?;
+            Self::diagnostic_stage_fence(context, encoder, preceding, "diis")?;
         }
         if let Some(timestamps) = stage_timestamps {
             timestamps.write_end(encoder, 0)?;
@@ -1573,7 +1667,7 @@ impl GxtbResidentCanonicalMacrocycle {
         // first two independently of finite density and energy values.
         encoder.copy_buffer_to_buffer(spectral_state, 0, &self.control.external_status, 8, 8);
         if fenced {
-            Self::diagnostic_stage_fence(context, encoder, "spectral_and_density")?;
+            Self::diagnostic_stage_fence(context, encoder, preceding, "spectral_and_density")?;
         }
         if let Some(timestamps) = stage_timestamps {
             timestamps.write_end(encoder, 1)?;
@@ -1600,10 +1694,10 @@ impl GxtbResidentCanonicalMacrocycle {
             if fenced {
                 self.density_fock
                     .encode_with_cursor(context, fock, encoder, cursor)?;
-                Self::diagnostic_stage_fence(context, encoder, "mulliken_potential_base_fock")?;
+                Self::diagnostic_stage_fence(context, encoder, preceding, "mulliken_potential_base_fock")?;
                 self.kfock_coefficients
                     .encode_with_cursor(context, encoder, cursor);
-                Self::diagnostic_stage_fence(context, encoder, "kfock_coefficients")?;
+                Self::diagnostic_stage_fence(context, encoder, preceding, "kfock_coefficients")?;
                 self.kfock.encode_with_cursor(context, encoder, cursor);
             } else if let Some(timestamps) = stage_timestamps {
                 timestamps.write_start(encoder, 2)?;
@@ -1656,7 +1750,7 @@ impl GxtbResidentCanonicalMacrocycle {
             cursor,
         );
         if fenced {
-            Self::diagnostic_stage_fence(context, encoder, "kfock_and_handoff")?;
+            Self::diagnostic_stage_fence(context, encoder, preceding, "kfock_and_handoff")?;
         }
         if let Some(timestamps) = stage_timestamps {
             timestamps.write_end(encoder, 4)?;
@@ -1667,6 +1761,7 @@ impl GxtbResidentCanonicalMacrocycle {
     fn diagnostic_stage_fence(
         context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder,
+        preceding: &mut Vec<wgpu::CommandBuffer>,
         label: &str,
     ) -> Result<()> {
         let replacement = context
@@ -1674,7 +1769,10 @@ impl GxtbResidentCanonicalMacrocycle {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let commands = std::mem::replace(encoder, replacement).finish();
         let started = crate::time::Instant::now();
-        let submission = context.queue.submit([commands]);
+        // The timed cycle can be in the second batch. Its first fence
+        // must include all earlier cycles in the same scheduling window.
+        context.telemetry.record_submission();
+        let submission = context.queue.submit(preceding.drain(..).chain([commands]));
         context.wait_submission(submission)
             .map_err(|error| Error::External(format!("diagnostic GPU stage fence: {error}")))?;
         eprintln!(
@@ -1687,7 +1785,7 @@ impl GxtbResidentCanonicalMacrocycle {
     /// Standalone full-budget encoding retained for direct graph tests.
     #[cfg(test)]
     pub(super) fn encode_iteration_budget(
-        &self,
+        &mut self,
         context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder,
         stage_timestamps: Option<&GpuStageTimestampQueries>,
@@ -1695,6 +1793,7 @@ impl GxtbResidentCanonicalMacrocycle {
         self.encode_iteration_range(
             context,
             encoder,
+            &mut Vec::new(),
             0..self.max_cycles,
             stage_timestamps,
             false,
@@ -1706,9 +1805,10 @@ impl GxtbResidentCanonicalMacrocycle {
     /// Bound native command-buffer resources without bringing electronic state
     /// back to the host between macrocycles.
     fn encode_iteration_range(
-        &self,
+        &mut self,
         context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder,
+        preceding: &mut Vec<wgpu::CommandBuffer>,
         cycles: std::ops::Range<usize>,
         stage_timestamps: Option<&GpuStageTimestampQueries>,
         warm_start_spectral: bool,
@@ -1750,6 +1850,7 @@ impl GxtbResidentCanonicalMacrocycle {
             self.encode_cycle_with_cursor(
                 context,
                 encoder,
+                preceding,
                 &mut cursor,
                 stage_timestamps,
                 if timed == 0 { reuse_initial_basis && warm_start_spectral } else { warm_start_spectral },
@@ -1759,7 +1860,7 @@ impl GxtbResidentCanonicalMacrocycle {
             }
             self.control
                 .encode_reductions_with_cursor(context, encoder, &mut cursor);
-            if let Some(graph) = &self.occupied {
+            if let Some(graph) = self.occupied.as_ref().filter(|_| self.force_stationarity) {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 graph.encode_cycle(context, &mut pass, &mut cursor);
             }
@@ -1779,8 +1880,10 @@ impl GxtbResidentCanonicalMacrocycle {
                 reuse_initial_basis,
             )?;
         }
-        let expected = self
-            .dispatches_per_cycle
+        // The occupied stages are the last records of the indirect schedule.
+        let skipped = self.occupied.as_ref().filter(|_| !self.force_stationarity)
+            .map_or(0, |graph| graph.cycle_dispatch_count());
+        let expected = (self.dispatches_per_cycle - skipped)
             .checked_mul(cycle_count)
             .ok_or_else(|| {
                 Error::InvalidInput(
@@ -1795,10 +1898,9 @@ impl GxtbResidentCanonicalMacrocycle {
         Ok(())
     }
 
-    /// Encode consecutive macrocycles into one compute pass; returns the
-    /// number of indirect parent dispatches.
+    /// Return the number of consumed indirect records, including fixed occupations.
     fn encode_cycles_in_pass(
-        &self,
+        &mut self,
         context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder,
         cycles: std::ops::Range<usize>,
@@ -1841,7 +1943,9 @@ impl GxtbResidentCanonicalMacrocycle {
                 ..Default::default()
             });
             for cycle in cycles {
-                let mut cursor = ResidentDispatchCursor::indirect(&self.indirect_dispatches);
+                let mut cursor = ResidentDispatchCursor::for_cycle(
+                    &self.indirect_dispatches, self.cycle_bindings.as_mut(), cycle,
+                );
                 self.diis
                     .encode_in_pass_with_cursor(context, &mut pass, &mut cursor);
                 if let Some(beta_unpack) = self.beta_unpack_bind_group.as_ref() {
@@ -1876,7 +1980,7 @@ impl GxtbResidentCanonicalMacrocycle {
                 context.telemetry.record_dispatch();
                 self.control
                     .encode_reductions_in_pass(context, &mut pass, &mut cursor);
-                if let Some(graph) = &self.occupied {
+                if let Some(graph) = self.occupied.as_ref().filter(|_| self.force_stationarity) {
                     graph.encode_cycle(context, &mut pass, &mut cursor);
                 }
                 pass.set_pipeline(&self.control.control_pipeline);
@@ -1934,10 +2038,13 @@ impl GxtbResidentCanonicalMacrocycle {
         let Some(terminal) = &self.terminal else {
             return Ok(());
         };
-        // Reconstruct Q from the current generation on every solve, including
-        // continuation, restart and cached geometry. No previous Q is reused.
+        // Density rollover left B = C. Reset Q to I for C = B Q on every solve.
         if let Some(frame) = &terminal.orbital_frame {
-            self.spectral.encode_terminal_frame_start(context, encoder, frame)?;
+            let init = &frame.identity;
+            GxtbResidentScfControl::encode_dispatch(
+                context, encoder, "terminal identity rotation",
+                &init.pipeline, &init.bind_group, init.workgroups,
+            );
         }
         terminal.dispatch(
             context,
@@ -2079,9 +2186,11 @@ impl GxtbResidentCanonicalMacrocycle {
             "spectral_terminal_accept_main",
             1,
         )?;
-        // Density rollover already copied the corrected coefficient frame into
-        // the warm basis. Equal-occupation ordering is gauge only; explicit
-        // state materialization performs its own block Rayleigh-Ritz ordering.
+        // The local rotation used the incoming warm basis throughout refinement.
+        // Publish the final coefficients before any canonical gauge change.
+        if terminal.orbital_frame.is_some() {
+            self.spectral.encode_terminal_frame_finish(encoder);
+        }
         Ok(())
     }
 
@@ -2097,12 +2206,9 @@ impl GxtbResidentCanonicalMacrocycle {
 
     fn encode_force_weighted_density(&mut self, ctx: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
         if let Some(occupied) = &self.occupied {
-            // The occupied projection is evaluated once, for the final state.
-            {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                occupied.encode_cycle(ctx, &mut pass, &mut ResidentDispatchCursor::direct());
-            }
-            occupied.encode_weighted(ctx, encoder);
+            // Only molecular graphs own this projection. They have no
+            // terminal orbital correction that could change its basis.
+            occupied.encode_weighted_from_projection(ctx, encoder);
         } else {
             self.spectral.prepare_weighted_density(ctx)?;
             self.spectral.encode_weighted_density(ctx, encoder)?;
@@ -2225,6 +2331,78 @@ impl GxtbResidentCanonicalMacrocycle {
         self.control.total_energy()
     }
 
+    fn encode_atom_energies(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        classical: &GxtbResidentClassicalGraph,
+    ) -> Result<wgpu::Buffer> {
+        let potential_guard = context.gxtb_potential.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let potential = potential_guard.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident atom energies require the accepted potential".into())
+        })?;
+        let fock_guard = context.gxtb_scf_fock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fock = fock_guard.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident atom energies require the accepted Fock buffers".into())
+        })?;
+        let atoms = to_u32(potential.atom_count, "resident atom energy count")?;
+        let output = context.create_output::<[f32; 2]>("SCF atom energies", potential.atom_count)?;
+        let zero_field;
+        let field = match self.density_fock.field_uniform() {
+            Some(field) => field,
+            None => {
+                zero_field = context.create_uniform("SCF zero field", &[0.0_f32; 4]);
+                &zero_field
+            }
+        };
+        context.encode_dispatch(
+            encoder, find_kernel("gxtb_resident_atom_potential_energy_main")?,
+            &[
+                (0, &self.control.potential_energy_params),
+                (2, self.final_shell_state()),
+                (3, self.final_atom_state()),
+                (5, &potential.fused_shell_static),
+                (6, &output),
+                (7, &potential.aes_scalar_output),
+                (8, &fock.atom_buffer),
+                (9, &fock.shell_buffer),
+                (10, self.density_fock.final_atom_scalar()),
+                (12, field),
+                (13, &self.kfock.shell_metadata),
+            ],
+            [atoms.div_ceil(64), 1, 1],
+        );
+        // The restricted shader reads only the primary channel.
+        let density = self.final_density();
+        let exchange = &self.kfock.raw_fock;
+        let (density_beta, exchange_beta) = match (
+            self.nspin, self.final_density_beta(), self.kfock.raw_fock_beta.as_ref(),
+        ) {
+            (1, None, None) => (density, exchange),
+            (2, Some(p), Some(k)) => (p, k),
+            _ => return Err(Error::InvalidInput("inconsistent atom energy spin channels".into())),
+        };
+        context.encode_dispatch(
+            encoder, find_kernel("gxtb_resident_atom_total_energy_main")?,
+            &[
+                (0, &self.control.energy_params),
+                (2, density),
+                (3, &fock._h0_buffer),
+                (7, &output),
+                (8, density_beta),
+                (10, &self.kfock.shell_metadata),
+                (11, exchange),
+                (12, exchange_beta),
+                (13, &classical.atom_energy),
+                (14, &self.density_fock.repulsion_atom),
+            ],
+            [atoms, 1, 1],
+        );
+        Ok(output)
+    }
+
     pub(super) fn final_control(&self) -> &wgpu::Buffer {
         self.control.control()
     }
@@ -2233,21 +2411,22 @@ impl GxtbResidentCanonicalMacrocycle {
 /// Complete borrowed input for one production resident g-xTB SCF run.
 ///
 /// Geometry-static potential and AO-Fock resources must already be prepared in
-/// the [`WebGpuContext`]. This boundary owns graph composition, the complete
-/// indirect macrocycle budget, one submission, and one terminal readback.
+/// the [`WebGpuContext`]. This boundary owns graph composition, bounded
+/// macrocycle submissions and one terminal readback.
 #[derive(Clone, Copy)]
 pub(crate) struct GxtbResidentScfExecutionInputF32<'a> {
     pub(crate) progress_callback: Option<&'a crate::scf::ScfProgressCallback>,
-    pub(crate) external_field: Option<[f32; 3]>,
+    pub(crate) external_field: Option<[[f32; 2]; 4]>,
     pub(crate) nspin: usize,
     pub(crate) initial_density: &'a [f32],
     pub(crate) initial_density_beta: &'a [f32],
     pub(crate) materialize_host_state: bool,
+    pub(crate) atomwise: bool,
     pub(crate) restart_device_state: bool,
     /// Explicit restart request; usable only while the geometry-owned graph survives.
     pub(crate) restart_spectral_basis: bool,
     pub(crate) initial_populations: Option<&'a super::super::GxtbMullikenStateF32>,
-    pub(crate) build_xmat: bool,
+    pub(crate) molecular_seed: Option<MolecularSeed<'a>>,
     /// Apply the force convergence criterion even when the caller defers derivatives.
     pub(crate) force_stationarity: bool,
     pub(crate) electron_counts: [f32; 2],
@@ -2272,15 +2451,18 @@ pub(crate) struct GxtbResidentScfExecutionInputF32<'a> {
     pub(crate) d4: &'a ScfDispersion,
 }
 
-/// Terminal state decoded from one resident g-xTB SCF submission.
+impl GxtbResidentScfExecutionInputF32<'_> {
+    pub(crate) fn pack_field([x, y, z]: [f64; 3], charge: i64) -> [[f32; 2]; 4] {
+        [x, y, z, charge as f64].map(super::gxtb_periodic::packed_words)
+    }
+}
+
+/// Terminal state decoded from one resident g-xTB SCF run.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbResidentScfExecutionOutputF32 {
+    pub(crate) atom_energies: Option<ndarray::Array1<f64>>,
     pub(crate) density: Vec<f32>,
     pub(crate) density_beta: Vec<f32>,
-    pub(crate) weighted_density: Vec<f32>,
-    pub(crate) weighted_density_beta: Vec<f32>,
-    /// Final device exchange source required by the H0/q-vSZP derivative writers.
-    pub(crate) derivative_exchange_handoff: Vec<f32>,
     pub(crate) coefficients: Vec<f32>,
     pub(crate) coefficients_beta: Vec<f32>,
     pub(crate) orbital_energies: Vec<f32>,
@@ -2318,10 +2500,11 @@ impl WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let graph = retained.as_ref()?;
         let response = graph.nuclear_response.as_ref()?;
-        Some(response.storage_bytes + graph.final_weighted_density().size())
+        Some(response.storage_bytes + graph.final_weighted_density().size()
+            + graph.final_weighted_density_beta().map_or(0, wgpu::Buffer::size))
     }
 
-    /// Evaluate the complete periodic response without mapping electronic matrices.
+    /// Evaluate the complete nuclear response without mapping electronic matrices.
     /// The cached graph dies with its SCF owner, including geometry replacement.
     pub(crate) fn gxtb_resident_nuclear_response(
         &self,
@@ -2329,11 +2512,11 @@ impl WebGpuContext {
         prepared: &crate::xtb::gxtb::PreparedSystem,
         structure: &mctc::io::Structure,
         cutoff: f64,
-        d4: &PeriodicD4,
+        d4: &ScfDispersion,
     ) -> Result<(ndarray::Array2<f64>, ndarray::Array2<f64>)> {
         let count = 1 + 3 * structure.natoms + 9;
         self.finish_nuclear_response(model, prepared, structure, cutoff, d4, true, |encoder, buffers| {
-            self.begin_readback_many(encoder, buffers, "periodic gradient and sigma observables")?.wait_decode(|slices| {
+            self.begin_readback_many(encoder, buffers, "resident gradient and sigma observables")?.wait_decode(|slices| {
                 let control = pod_slice_from_bytes::<GxtbResidentScfControlGpu>(slices[3], 1, "response SCF control")?[0];
                 let exchange_status = pod_slice_from_bytes::<u32>(slices[1], 1, "response exchange status")?[0];
                 let source_status = pod_slice_from_bytes::<u32>(slices[2], 1, "response source status")?[0];
@@ -2361,7 +2544,7 @@ impl WebGpuContext {
         prepared: &crate::xtb::gxtb::PreparedSystem,
         structure: &mctc::io::Structure,
         cutoff: f64,
-        d4: &PeriodicD4,
+        d4: &ScfDispersion,
     ) -> Result<crate::xtb::gxtb::ResidentNuclearGradient> {
         self.finish_nuclear_response(model, prepared, structure, cutoff, d4, false, |mut encoder, buffers| {
             let rows = self.create_output::<[f32; 2]>("nuclear gradient snapshot", 1 + 3 * structure.natoms + 9)?;
@@ -2426,10 +2609,10 @@ impl WebGpuContext {
         if let Some(reference) = reference {
             encoder.copy_buffer_to_buffer(reference,0,graph.density_fock.density(),0,reference.size());
         }
-        graph.encode_initial_fock(self,&mut encoder,None,None,None)?;
+        graph.encode_initial_fock(self,&mut encoder,None,None,None,None)?;
         for first in (0..graph.max_cycles).step_by(4) {
             let end=(first+4).min(graph.max_cycles);
-            graph.encode_iteration_range(self,&mut encoder,first..end,None,true,false)?;
+            graph.encode_iteration_range(self,&mut encoder,&mut Vec::new(),first..end,None,true,false)?;
             self.submit(encoder.finish());
             encoder=self.device.create_command_encoder(&Default::default());
         }
@@ -2459,39 +2642,54 @@ impl WebGpuContext {
         prepared: &crate::xtb::gxtb::PreparedSystem,
         structure: &mctc::io::Structure,
         cutoff: f64,
-        d4: &PeriodicD4,
+        d4: &ScfDispersion,
         validates_output: bool,
         finish: impl FnOnce(wgpu::CommandEncoder, &[(&wgpu::Buffer, usize)]) -> Result<T>,
     ) -> Result<T> {
         use super::gxtb_resident_response::{
             ResidentExchangeResponse, ResidentNuclearResponse, ResidentSourceInputs, ResidentSources,
         };
-        if structure.periodic != mctc::io::PeriodicBoundary::Bulk {
-            return Err(Error::InvalidInput("resident nuclear response requires bulk Gamma-point geometry".into()));
-        }
+        use mctc::io::PeriodicBoundary;
+        let finite = match (structure.periodic, d4) {
+            (PeriodicBoundary::None, ScfDispersion::Finite { .. }) => true,
+            (PeriodicBoundary::Bulk, ScfDispersion::Bulk(_)) => false,
+            _ => return Err(Error::InvalidInput("resident response and dispersion boundaries differ".into())),
+        };
         let mut retained = self.gxtb_resident_scf.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let graph = retained.as_mut().ok_or_else(|| Error::InvalidInput(
             "resident nuclear response has no accepted SCF graph".into()))?;
-        if graph.nspin != 1 || structure.num_unpaired != 0 {
-            return Err(Error::InvalidInput("resident nuclear response requires a restricted state".into()));
+        let dispersion = d4.input();
+        let forward = prepared.device_one_electron.as_ref()
+            .and_then(|one| one.periodic_geometry.as_deref())
+            .ok_or_else(|| Error::InvalidInput("resident response lost its geometry".into()))?;
+        if graph.d4_matrix.as_ref() != Some(dispersion.kernel_matrix) || dispersion.atom_count != structure.natoms
+            || forward.finite_ranges.is_some() != finite
+            || finite != graph.kfock_coefficients.molecular.is_some()
+            || graph.kfock_coefficients.molecular.as_ref().is_some_and(|m| m.positions != forward.data)
+            || (finite && !graph.force_stationarity)
+            || (!finite && (graph.nspin != 1 || structure.num_unpaired != 0))
+        {
+            return Err(Error::InvalidInput("resident response requires a matching accepted force state".into()));
         }
-        graph.spectral.prepare_weighted_density(self)?;
+        if graph.occupied.is_none() {
+            graph.spectral.prepare_weighted_density(self)?;
+        }
         if graph.nuclear_response.as_ref().is_none_or(|r| r.cutoff != cutoff) {
             let geometry = crate::xtb::gxtb::response::geometry::GeometryResponse::prepare(
-                model, prepared, structure, cutoff,
+                model, prepared, structure, cutoff, graph.nspin,
             )?;
             if geometry.sources.nao != graph.n {
                 return Err(Error::InvalidInput("resident response and accepted AO layouts differ".into()));
             }
-            let fock_guard = self.gxtb_scf_fock.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let fock = fock_guard.as_ref().ok_or_else(|| Error::InvalidInput(
-                "resident response lost its geometry Fock buffers".into()))?;
             let switch = self.gxtb_potential.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref().ok_or_else(|| Error::InvalidInput(
                     "resident response lost its potential parameters".into()))?.first_order_switch;
+            let fock_guard = self.gxtb_scf_fock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let fock = fock_guard.as_ref().ok_or_else(|| Error::InvalidInput(
+                "resident response lost its geometry Fock buffers".into()))?;
             let repulsion = &model.repulsion().element;
             let charge_laws = model.atomic_numbers().iter().map(|&z| {
                 let i = z - 1;
@@ -2499,25 +2697,33 @@ impl WebGpuContext {
             }).collect::<Vec<_>>();
             let owners = prepared.acp_basis.sh2at.iter().map(|&a| to_u32(a, "response shell owner"))
                 .collect::<Result<Vec<_>>>()?;
-            let exchange = ResidentExchangeResponse::new(self, graph.n, graph.final_density(),
-                &fock.overlap_buffer, &graph.kfock.shell_scales,
-                graph.kfock.shell_count, &graph.kfock.ao_to_shell, 1.0)?;
-            let sources = ResidentSources::new(self, geometry.sources, &owners, &charge_laws,
-                &d4.charge_parameters, switch, ResidentSourceInputs {
+            let exchange = if finite {
+                ResidentExchangeResponse::new_molecular(self, &graph.kfock, &graph.kfock_coefficients,
+                    graph.final_density(), graph.final_density_beta(), &fock.overlap_buffer, 1.0)?
+            } else {
+                ResidentExchangeResponse::new(self, graph.n, graph.final_density(),
+                    &fock.overlap_buffer, &graph.kfock.shell_scales,
+                    graph.kfock.shell_count, &graph.kfock.ao_to_shell, 1.0)?
+            };
+            let beta = graph.final_density_beta().zip(graph.final_weighted_density_beta());
+            let sources = ResidentSources::new_with_spin(self, geometry.sources, &owners, &charge_laws,
+                dispersion.charge_parameters, switch, ResidentSourceInputs {
                     density: graph.final_density(), weighted_density: graph.final_weighted_density(),
                     overlap_adjoint: &exchange.adjoint,
                     shell_state: graph.final_shell_state(), atom_state: graph.final_atom_state(),
                     shell_potential: &fock.shell_buffer, atom_potential: &fock.atom_buffer,
                     exchange_scalar: graph.final_exchange_scalar_response(),
-                })?;
+                }, beta)?;
+            // The molecular potential recorder takes its own potential lock.
+            drop(fock_guard);
             graph.nuclear_response = Some(ResidentNuclearResponse::new(self, &geometry, cutoff, exchange, sources,
-                model, prepared, structure, d4)?);
+                model, prepared, structure, d4, graph.final_atom_state(), graph.density_fock.field_uniform())?);
         }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("periodic resident nuclear response"),
+            label: Some("resident nuclear response"),
         });
         if !graph.canonical_orbitals_valid { graph.encode_canonical_orbitals(self, &mut encoder)?; }
-        graph.spectral.encode_weighted_density(self, &mut encoder)?;
+        graph.encode_force_weighted_density(self, &mut encoder)?;
         let response = graph.nuclear_response.as_ref().expect("prepared response graph");
         let encoder = response.encode(self, encoder);
         let count = 1 + 3 * structure.natoms + 9;
@@ -2554,6 +2760,7 @@ impl WebGpuContext {
             } else { None };
             Ok(Some(decode_resident_scf_diagnostics(
                 control, certificate, graph.canonical_orbitals_valid,
+                graph.terminal.as_ref().map_or(TerminalRefinementGraph::RESIDUAL_LIMIT, |t| t.stationarity_limit),
                 graph.convergence, solve_generation,
             )))
         })
@@ -2738,37 +2945,30 @@ impl WebGpuContext {
             adapter: self.adapter_info.clone(), device_local_bytes: self.device_local_bytes(), matrices, nao, interleaved: true })
     }
 
-    pub(crate) fn read_force_sources(
-        &self, xmat: &mut [ndarray::Array2<f64>], shells: usize,
-    ) -> Result<ndarray::Array1<f64>> {
-        let mut retained = self.gxtb_resident_scf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let graph = retained.as_mut().ok_or_else(|| Error::InvalidInput("missing resident SCF state".into()))?;
-        if graph.nspin != xmat.len() || !graph.force_stationarity {
-            return Err(Error::InvalidInput("resident force state does not match the requested spin channels".into()));
+
+    fn read_molecular_orbitals<R>(
+        &self,
+        spectral: &ScfSpectralResident,
+        decode: impl FnOnce(&[&[u8]], &[&[u8]], Option<&[&[u8]]>) -> Result<R>,
+    ) -> Result<R> {
+        let channel = |spin| -> Result<_> {
+            let (Some(p), Some(c)) = (spectral.density(spin), spectral.coefficients(spin)) else {
+                return Err(Error::InvalidInput("missing resident orbital channel".into()));
+            };
+            let bytes = p.size() as usize;
+            Ok([(p, bytes), (c, bytes)])
+        };
+        let [p, c] = channel(0)?;
+        if spectral.density(1).is_some() {
+            let [pb, cb] = channel(1)?;
+            self.readback_many(&[p, c, pb, cb], "resident orbital state materialization", |s| {
+                decode(&[s[0], s[2]], &[s[1], s[3]], None)
+            })
+        } else {
+            self.readback_many(&[p, c], "resident orbital state materialization", |s| {
+                decode(&[s[0]], &[s[1]], None)
+            })
         }
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        graph.encode_force_weighted_density(self, &mut encoder)?;
-        let bytes = graph.square * size_of::<f32>();
-        let mut sources = vec![(graph.final_weighted_density(), bytes)];
-        if let Some(beta) = graph.final_weighted_density_beta() {
-            sources.push((beta, bytes));
-        }
-        sources.push((graph.final_exchange_scalar_response(), shells * size_of::<f32>()));
-        self.begin_readback_many(encoder, &sources, "accepted force sources")?.wait_decode(|slices| {
-            let handoff = pod_slice_from_bytes::<f32>(slices[xmat.len()], shells, "exchange shell potential")?;
-            if handoff.iter().any(|v| !v.is_finite()) {
-                return Err(Error::Numerical("nonfinite resident exchange shell potential".into()));
-            }
-            for (channel, slice) in xmat.iter_mut().zip(slices) {
-                let values = pod_slice_from_bytes::<f32>(slice, graph.square, "weighted density")?;
-                if values.iter().any(|v| !v.is_finite()) {
-                    return Err(Error::Numerical("nonfinite resident weighted density".into()));
-                }
-                *channel = ndarray::Array2::from_shape_fn((graph.n, graph.n), |(i, j)| f64::from(values[i * graph.n + j]));
-                crate::scf::f32_native::symmetrize_device_matrix(channel);
-            }
-            Ok(ndarray::Array1::from_iter(handoff.iter().copied().map(f64::from)))
-        })
     }
 
     pub(crate) fn read_gxtb_resident_orbitals<R>(
@@ -2779,34 +2979,26 @@ impl WebGpuContext {
             .gxtb_resident_scf
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let graph = retained.as_mut().ok_or_else(|| {
-            Error::InvalidInput("resident orbital state was invalidated before readback".into())
-        })?;
-        let bytes = graph.square * size_of::<f32>();
+        let Some(graph) = retained.as_mut() else {
+            // Geometry replacement moves both matrices into the retained spectral owner.
+            // Require the same restart buffers. Bulk canonicalization needs a live graph.
+            let cached = self.spectral_resident.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let spectral = cached.as_ref().filter(|s| {
+                s.terminal_scratch.is_none() && self.gxtb_restart_density.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref().is_some_and(|(alpha, beta)| {
+                        s.density(0) == Some(alpha) && s.density(1) == beta.as_ref()
+                    })
+            }).ok_or_else(|| Error::InvalidInput(
+                "resident orbital state was invalidated before readback".into(),
+            ))?;
+            return self.read_molecular_orbitals(spectral, decode);
+        };
         if graph.terminal.is_none() {
-            let mut sources = vec![
-                (graph.final_density(), bytes),
-                (graph.final_coefficients(), bytes),
-            ];
-            if let (Some(density_beta), Some(coeff_beta)) = (
-                graph.final_density_beta(),
-                graph.final_coefficients_beta(),
-            ) {
-                sources.push((density_beta, bytes));
-                sources.push((coeff_beta, bytes));
-            }
-            return self.readback_many(
-                &sources,
-                "resident orbital state materialization",
-                |s| {
-                    if s.len() == 4 {
-                        decode(&[s[0], s[2]], &[s[1], s[3]], None)
-                    } else {
-                        decode(&[s[0]], &[s[1]], None)
-                    }
-                },
-            );
+            return self.read_molecular_orbitals(&graph.spectral, decode);
         }
+        let bytes = graph.square * size_of::<f32>();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -2847,207 +3039,143 @@ impl WebGpuContext {
         result
     }
 
-    /// Submit queued SCF batches with a terminal-energy checkpoint. The
-    /// returned ticket is decoded by [`Self::decode_gxtb_resident_energy_checkpoint`].
-    fn begin_gxtb_resident_energy_checkpoint(
+    /// Read the active word before allocating another group of command buffers.
+    /// Progress also needs the cycle and diagnostics, which are not contiguous.
+    fn resident_scf_stopped(
+        &self,
+        commands: &mut Vec<wgpu::CommandBuffer>,
+        batch: wgpu::CommandEncoder,
+        control: &wgpu::Buffer,
+        schedule: &ResidentSchedule<'_>,
+    ) -> Result<bool> {
+        let progress = schedule.progress;
+        let flag_words = if progress.is_some() { 2 } else { 1 };
+        let sources = [
+            (control, 0, flag_words * size_of::<u32>()),
+            (
+                control,
+                std::mem::offset_of!(GxtbResidentScfControlGpu, diagnostics) as u64,
+                size_of::<[f32; 4]>(),
+            ),
+        ];
+        let ranges = if progress.is_some() { &sources[..] } else { &sources[..1] };
+        let ticket = self.begin_readback_ranges(
+            Some(batch),
+            ranges.iter().copied(),
+            commands.drain(..),
+            Cow::Borrowed("resident SCF scheduling checkpoint"),
+        )?;
+        let (active, sample) = ticket.wait_decode(|slices| {
+            let flags = pod_slice_from_bytes::<u32>(slices[0], flag_words, "resident SCF flags")?;
+            let sample = if progress.is_some() {
+                let diagnostics = pod_slice_from_bytes::<[f32; 4]>(
+                    slices[1], 1, "resident SCF progress",
+                )?[0];
+                Some((flags[1], diagnostics))
+            } else {
+                None
+            };
+            Ok((flags[0], sample))
+        })?;
+        if let Some((cycle, diagnostics)) = sample {
+            if active != 0 || schedule.restart_checkpoint_end == 0 {
+                emit_resident_progress(progress, cycle, diagnostics, schedule.max_cycles);
+            }
+        }
+        Ok(active == 0)
+    }
+
+    fn trace_resident_cycle(
         &self,
         graph: &GxtbResidentCanonicalMacrocycle,
-        classical: &GxtbResidentClassicalGraph,
-        mut encoder: wgpu::CommandEncoder,
-        commands: Vec<wgpu::CommandBuffer>,
-        encode_static: bool,
-        layout: ResidentEnergyCheckpointLayout,
-    ) -> Result<ReadbackTicket> {
-        if graph.terminal.is_some() {
-            graph.encode_certified_terminal(self, &mut encoder)?;
-        }
-        graph
-            .density_fock
-            .encode_final_atom_scalar(self, &mut encoder);
-        if encode_static {
-            classical.encode_static(self, &mut encoder);
-        }
-        classical.encode_total(self, &mut encoder);
-        let ResidentEnergyCheckpointLayout { n, shell_count, atom_count } = layout;
-        let mut sources = vec![
-            (graph.final_orbital_energies(), n * size_of::<f32>()),
-            (graph.final_alpha_occupations(), n * size_of::<f32>()),
-            (graph.final_beta_occupations(), n * size_of::<f32>()),
-            (
-                graph.final_shell_state(),
-                shell_count * size_of::<[f32; 4]>(),
-            ),
-            (
-                graph.final_atom_state(),
-                atom_count * size_of::<AtomMullikenStateGpu>(),
-            ),
-            (graph.final_total_energy(), size_of::<[f32; 2]>()),
-            (
-                graph.final_control(),
-                size_of::<GxtbResidentScfControlGpu>(),
-            ),
-            (&classical.energy, size_of::<[f32; 4]>()),
-        ];
-        let fock_guard = self
-            .gxtb_scf_fock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fock = fock_guard.as_ref().expect("resident Fock lifetime");
-        sources.push((&fock.shell_buffer, shell_count * size_of::<[f32; 4]>()));
-        sources.push((&fock.atom_buffer, atom_count * 6 * size_of::<[f32; 4]>()));
-        sources.push((
-            graph.density_fock.final_atom_scalar(),
-            atom_count * size_of::<f32>(),
-        ));
-        if let Some(buffer) = graph.final_orbital_energies_beta() {
-            sources.push((buffer, n * size_of::<f32>()));
-        }
-        self.begin_readback_many_impl(
-            encoder,
-            &sources,
-            commands,
-            Cow::Borrowed("resident g-xTB fused terminal checkpoint"),
-        )
-    }
-
-    fn decode_gxtb_resident_energy_checkpoint(
-        ticket: ReadbackTicket,
-        layout: ResidentEnergyCheckpointLayout,
-    ) -> Result<GxtbResidentScfExecutionOutputF32> {
-        let ResidentEnergyCheckpointLayout { n, shell_count, atom_count } = layout;
-        ticket.wait_decode(|slices| {
-            let classical_total = pod_slice_from_bytes::<[f32; 4]>(
-                slices[7],
-                1,
-                "resident checkpoint classical and total energy",
-            )?[0];
-            if !classical_total.iter().all(|value| value.is_finite()) {
-                return Err(Error::Numerical(
-                    "resident final energy is non-finite".into(),
-                ));
-            }
-            let total_energy =
-                pod_slice_from_bytes::<[f32; 2]>(slices[5], 1, "resident checkpoint total energy")?
-                    [0];
-            let control = pod_slice_from_bytes::<GxtbResidentScfControlGpu>(
-                slices[6],
-                1,
-                "resident checkpoint convergence control",
-            )?[0];
-            Ok(GxtbResidentScfExecutionOutputF32 {
-                density: Vec::new(),
-                density_beta: Vec::new(),
-                weighted_density: Vec::new(),
-                weighted_density_beta: Vec::new(),
-                derivative_exchange_handoff: Vec::new(),
-                coefficients: Vec::new(),
-                coefficients_beta: Vec::new(),
-                orbital_energies: pod_vec_from_bytes::<f32>(
-                    slices[0],
-                    n,
-                    "resident checkpoint orbital energies",
-                )?,
-                orbital_energies_beta: match slices.get(11) {
-                    Some(beta) => pod_vec_from_bytes::<f32>(
-                        beta,
-                        n,
-                        "resident checkpoint beta orbital energies",
-                    )?,
-                    None => Vec::new(),
-                },
-                alpha_occupations: pod_vec_from_bytes::<f32>(
-                    slices[1],
-                    n,
-                    "resident checkpoint alpha occupations",
-                )?,
-                beta_occupations: pod_vec_from_bytes::<f32>(
-                    slices[2],
-                    n,
-                    "resident checkpoint beta occupations",
-                )?,
-                #[cfg(feature = "runtime-diagnostics")]
-                mixed_fock: Vec::new(),
-                #[cfg(feature = "runtime-diagnostics")]
-                next_raw_fock: Vec::new(),
-                mulliken: super::gxtb_mulliken::decode_mulliken_state(
-                    slices[3],
-                    slices[4],
-                    shell_count,
-                    atom_count,
-                )?,
-                #[cfg(feature = "runtime-diagnostics")]
-                exchange_scalar_response: Vec::new(),
-                #[cfg(feature = "runtime-diagnostics")]
-                diagnostic_base_fock: Vec::new(),
-                shell_potential: pod_vec_from_bytes::<[f32; 4]>(
-                    slices[8],
-                    shell_count,
-                    "resident checkpoint shell potential",
-                )?,
-                #[cfg(feature = "runtime-diagnostics")]
-                diagnostic_energy_terms: Vec::new(),
-                atom_potential: pod_vec_from_bytes::<[f32; 4]>(
-                    slices[9],
-                    atom_count * 6,
-                    "resident checkpoint atom potential",
-                )?,
-                atom_scalar_potential: pod_vec_from_bytes::<f32>(
-                    slices[10],
-                    atom_count,
-                    "resident checkpoint atom scalar potential",
-                )?,
-                device_energy: f64::from(total_energy[0]) + f64::from(total_energy[1]),
-                classical_energy: f64::from(classical_total[0]) + f64::from(classical_total[1]),
-                total_energy: f64::from(classical_total[2]) + f64::from(classical_total[3]),
-                previous_device_energy: f64::from(control.energy[2]) + f64::from(control.energy[3]),
-                delta_energy: control.diagnostics[0],
-                density_rmsd: control.diagnostics[1],
-                cycles: control.flags[1] as usize,
-                converged: control.flags[2] != 0,
-                error_code: control.flags[3],
-            })
-        })
-    }
-
-    /// Join one scheduling checkpoint. Returns whether the SCF controller has
-    /// stopped; a stopping fused checkpoint is retained as the final output.
-    fn finish_gxtb_resident_checkpoint(
-        ticket: ResidentCheckpointTicket,
-        progress_callback: Option<&crate::scf::ScfProgressCallback>,
+        batch: wgpu::CommandEncoder,
+        progress: Option<&crate::scf::ScfProgressCallback>,
         max_cycles: usize,
-        checkpoint_output: &mut Option<GxtbResidentScfExecutionOutputF32>,
+        clock: &mut std::time::Instant,
     ) -> Result<bool> {
-        match ticket {
-            ResidentCheckpointTicket::Control(ticket) => {
-                let control = ticket.wait_decode(|slices| {
-                    Ok(pod_slice_from_bytes::<GxtbResidentScfControlGpu>(
-                        slices[0],
-                        1,
-                        "resident scheduling control",
-                    )?[0])
-                })?;
-                emit_resident_progress(progress_callback, control, max_cycles);
-                Ok(control.flags[0] == 0)
-            }
-            ResidentCheckpointTicket::Fused(ticket, layout) => {
-                let output = Self::decode_gxtb_resident_energy_checkpoint(ticket, layout)?;
-                if let Some(callback) = progress_callback {
-                    callback.emit(crate::scf::ScfProgress {
-                        iteration: output.cycles, max_iterations: max_cycles,
-                        electronic_temperature: 0.0, energy: output.device_energy,
-                        delta_e: f64::from(output.delta_energy), density_rmsd: f64::from(output.density_rmsd),
-                        orbital_gradient: 0.0, status: crate::scf::ConvergenceStatus::NotConverged,
-                    });
-                }
-                // A failing checkpoint already produced its terminal certificate.
-                // Starting it again would erase that evidence.
-                let stopped = output.error_code != 0 || output.converged;
-                if stopped {
-                    *checkpoint_output = Some(output);
-                }
-                Ok(stopped)
-            }
+        let coefficient_bytes = graph.diis.coefficients().size() as usize;
+        let sources = [
+            (graph.final_control(), size_of::<GxtbResidentScfControlGpu>()),
+            (graph.diis.coefficients(), coefficient_bytes),
+            (
+                graph.spectral.decomposition_state(0).expect("primary spectral state"),
+                size_of::<super::block_jacobi::BlockJacobiState>(),
+            ),
+        ];
+        let (control, coefficients, jacobi) = self
+            .begin_readback_many(batch, &sources, "resident g-xTB SCF batch control")?
+            .wait_decode(|slices| {
+                Ok((
+                    pod_slice_from_bytes::<GxtbResidentScfControlGpu>(
+                        slices[0], 1, "resident batch control",
+                    )?[0],
+                    pod_vec_from_bytes::<f32>(
+                        slices[1], coefficient_bytes / size_of::<f32>(), "resident DIIS coefficients",
+                    )?,
+                    pod_slice_from_bytes::<super::block_jacobi::BlockJacobiState>(
+                        slices[2], 1, "resident Jacobi state",
+                    )?[0],
+                ))
+            })?;
+        emit_resident_progress(progress, control.flags[1], control.diagnostics, max_cycles);
+        eprintln!(
+            "DBG_RESIDENT_JACOBI iter={} wall_ms={:.3} sweeps={} converged={} error={} off={:.3e} diagonal={:.3e} tolerance={:.3e}",
+            control.flags[1], clock.elapsed().as_secs_f64() * 1e3,
+            jacobi.flags[2], jacobi.flags[3], jacobi.flags[0],
+            jacobi.norms[0], jacobi.norms[1], jacobi.norms[3],
+        );
+        *clock = std::time::Instant::now();
+        eprintln!(
+            "DBG_RESIDENT_SCF_CONV iter={} energy={:.16e} delta_e={:.16e} delta_p={:.16e} energy_latch={} density_latch={} active={} error={} coefficients={:?}",
+            control.flags[1],
+            f64::from(control.diagnostics[2]) + f64::from(control.diagnostics[3]),
+            control.diagnostics[0], control.diagnostics[1],
+            control.latch[0], control.latch[1], control.flags[0], control.flags[3], coefficients,
+        );
+        Ok(control.flags[0] == 0)
+    }
+
+    // Energy-only restarts report the stopping sample after any orbital
+    // correction. Use the terminal result so certification runs only once.
+    fn report_resident_restart_stop(
+        &self,
+        graph: &GxtbResidentCanonicalMacrocycle,
+        input: &GxtbResidentScfExecutionInputF32<'_>,
+        output: &GxtbResidentScfExecutionOutputF32,
+    ) -> Result<()> {
+        if let Some(callback) = input.progress_callback {
+            callback.emit(crate::scf::ScfProgress {
+                iteration: output.cycles,
+                max_iterations: input.max_cycles,
+                electronic_temperature: 0.0,
+                energy: output.device_energy,
+                delta_e: f64::from(output.delta_energy),
+                density_rmsd: f64::from(output.density_rmsd),
+                orbital_gradient: 0.0,
+                status: crate::scf::ConvergenceStatus::NotConverged,
+            });
         }
+        // A geometry error disables terminal refinement. The control word
+        // already reports the failure, so no certificate readback is needed.
+        if output.error_code == 6 && input.d4.finite_status().is_some() {
+            return Err(Error::Numerical("resident finite D4 geometry failed (code 6)".into()));
+        }
+        if output.error_code != 0 {
+            let certificate = if let Some(terminal) = graph.terminal.as_ref() {
+                Some(self.readback_many(
+                    &[(&terminal.state, size_of::<TerminalCertificateGpu>())],
+                    "failed fused resident terminal certificate",
+                    |s| Ok(pod_slice_from_bytes::<TerminalCertificateGpu>(s[0], 1, "certificate")?[0]),
+                )?)
+            } else {
+                None
+            };
+            return Err(Error::Numerical(format!(
+                "resident g-xTB fused checkpoint failed: code={} cycles={} delta_energy={:e} fock_rms={:e} certificate={certificate:?}",
+                output.error_code, output.cycles, output.delta_energy, output.density_rmsd,
+            )));
+        }
+        Ok(())
     }
 
     /// Potential replacement changes storage buffers captured by the SCF graph.
@@ -3065,13 +3193,19 @@ impl WebGpuContext {
         }
     }
 
-    /// Submit the full device-controlled budget and terminal state together.
+    /// Submit bounded groups until the device stops or the cycle budget ends.
     /// Warm eigensolves that exhaust their sweep budget are refined by the
     /// next cycle; the device controller never accepts such a cycle.
     pub(crate) fn run_gxtb_resident_scf_f32(
         &self,
-        input: GxtbResidentScfExecutionInputF32<'_>,
+        mut input: GxtbResidentScfExecutionInputF32<'_>,
     ) -> Result<GxtbResidentScfExecutionOutputF32> {
+        // Bulk SCF has no occupied residual check inside the DIIS loop.
+        // Reduce the Fock error before the local orbital correction.
+        if input.force_stationarity && matches!(input.d4, ScfDispersion::Bulk(_)) {
+            input.density_threshold = input.density_threshold
+                .min(TerminalRefinementGraph::residual_limit(true));
+        }
         let result = self.run_gxtb_resident_scf_once_f32(input);
         if let Ok(output) = result.as_ref() {
             if let Some(callback) = input.progress_callback {
@@ -3096,6 +3230,24 @@ impl WebGpuContext {
         &self,
         input: GxtbResidentScfExecutionInputF32<'_>,
     ) -> Result<GxtbResidentScfExecutionOutputF32> {
+        let geometry = input.pre_scf.device_one_electron.as_ref()
+            .and_then(|one| one.periodic_geometry.as_deref());
+        let finite = matches!(input.d4, ScfDispersion::Finite { .. });
+        let field = input.external_field;
+        if field.is_some_and(|words| !finite || words.iter().flatten().any(|v| !v.is_finite())) {
+            return Err(Error::InvalidInput("invalid molecular field or charge".into()));
+        }
+        if input.molecular_seed.is_some() && (!finite || input.restart_device_state
+            || input.initial_populations.is_some() || !input.initial_density.is_empty()
+            || !input.initial_density_beta.is_empty())
+        {
+            return Err(Error::InvalidInput("molecular guess and restart sources conflict".into()));
+        }
+        if finite != geometry.is_some_and(|g| g.finite_ranges.is_some())
+            || (finite && geometry.is_some_and(|g| g.gamma.is_some() || g.descriptor_images.count != 1))
+        {
+            return Err(Error::InvalidInput("SCF dispersion and integral boundaries differ".into()));
+        }
         let internal_scope = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let memory_scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -3106,7 +3258,12 @@ impl WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let reuse = retained
             .as_ref()
-            .is_some_and(|graph| graph.matches_request(&input));
+            .is_some_and(|graph| graph.matches_request(&input)
+                && match (&graph.kfock_coefficients.molecular, geometry) {
+                    (Some(m), Some(g)) => finite && m.positions == g.data,
+                    (None, _) => !finite,
+                    _ => false,
+                });
         let independent_density = self.gxtb_independent_density.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner).take();
         let independent_restart = independent_density.is_some();
@@ -3167,7 +3324,8 @@ impl WebGpuContext {
             let (orthogonalizer, orthogonalizer_status) = match cached_orthogonalizer {
                 Some(pair) => pair,
                 None => {
-                    let pair = if let Some(geometry)=input.pre_scf.device_one_electron.as_ref().and_then(|one|one.periodic_geometry.as_ref()) {
+                    // Only bulk trajectories replay the metric on new coordinates.
+                    let pair = if let Some(geometry) = geometry.filter(|_| !finite) {
                         let metric=geometry.metric(self,&overlap_buffer,n)?;
                         (metric.result.clone(),metric.status.clone())
                     } else {self.lowdin_from_overlap_f32(&overlap_buffer,n)?};
@@ -3182,16 +3340,12 @@ impl WebGpuContext {
                     pair
                 }
             };
-            let occupied_count = input.electron_counts[0] as usize;
-            // The occupied factor supplies the gauge-invariant force source only.
-            let attach_occupied =
-                input.force_stationarity && occupied_count > 0 && occupied_count < n;
             let repulsion_kernel =
                 self.gxtb_prepared_repulsion_kernel_f32(input.repulsion_model, input.pre_scf)?;
             *retained = Some(GxtbResidentCanonicalMacrocycle::new_with_physics(
                 self,
                 GxtbResidentCanonicalMacrocycleInput {
-                    force_stationarity: attach_occupied,
+                    force_stationarity: input.force_stationarity,
                     orthogonalizer: &orthogonalizer,
                     orthogonalizer_status: &orthogonalizer_status,
                     electron_counts: input.electron_counts,
@@ -3202,9 +3356,12 @@ impl WebGpuContext {
                     atom_count: input.atom_count,
                     max_local_shells: input.max_local_shells,
                     kfock_coefficients: GxtbKfockResidentCoefficientInputF32 {
-                        pair_base_sp: match input.pre_scf.device_one_electron.as_ref().and_then(|one|one.periodic_geometry.as_ref()).and_then(|geometry|geometry.gamma.as_ref()) {
-                            Some(gamma)=>KfockPairBase::Device(&gamma.matrix),
-                            None=>KfockPairBase::Host(input.kfock_pair_base_sp),
+                        pair_base_sp: if finite {
+                            KfockPairBase::molecular(input.repulsion_model, input.pre_scf)?
+                        } else if let Some(gamma) = geometry.and_then(|g| g.gamma.as_ref()) {
+                            KfockPairBase::Device(&gamma.matrix)
+                        } else {
+                            KfockPairBase::Host(input.kfock_pair_base_sp)
                         },
                         pair_prefactor: input.kfock_pair_prefactor,
                         ao_shell: input.kfock_ao_shell,
@@ -3224,22 +3381,25 @@ impl WebGpuContext {
                     atom_count: input.atom_count,
                 }),
                 d4,
-                input.external_field,
+                field,
             )?);
         }
         let graph = retained
             .as_mut()
             .expect("resident SCF graph prepared above");
-        graph.force_stationarity = input.force_stationarity;
-        graph
-            .control
-            .set_occupied_force(self, input.force_stationarity && graph.occupied.is_some());
-        graph.density_fock.update_external_field(self, input.external_field);
+        if graph.force_stationarity != input.force_stationarity {
+            if let Some(alternate) = &mut graph.control.alternate_control {
+                std::mem::swap(&mut graph.control.control_bind_group, alternate);
+            }
+            graph.force_stationarity = input.force_stationarity;
+        }
+        graph.density_fock.update_external_field(self, field);
         graph.canonical_orbitals_valid = false;
         if !reuse {
             graph.classical = Some(input.d4.classical(
                 self,
                 graph.final_total_energy(),
+                input.pre_scf.state.atomic_numbers(),
                 input
                     .pre_scf
                     .atomic_increment_energies
@@ -3266,26 +3426,8 @@ impl WebGpuContext {
         let trace_cycles = std::env::var_os("TB_DEBUG_RESIDENT_CYCLE_TRACE").is_some();
         #[cfg(not(feature = "runtime-diagnostics"))]
         let trace_cycles = false;
-        #[cfg(feature = "runtime-diagnostics")]
-        let parity_diagnostic = std::env::var_os("TB_DEBUG_RESIDENT_PARITY").is_some();
-        #[cfg(not(feature = "runtime-diagnostics"))]
-        let parity_diagnostic = false;
         let certified_terminal = graph.terminal.is_some();
-        let fused_terminal_checkpoint = input.restart_device_state
-            && !trace_cycles
-            && !input.build_xmat
-            && !input.materialize_host_state
-            && !parity_diagnostic
-            && stage_timestamps.is_none();
-        let classical = graph
-            .classical
-            .as_ref()
-            .expect("resident classical graph prepared above");
-        let mut classical_static_pending = !reuse || matches!(input.d4, ScfDispersion::Bulk(_));
-        let mut checkpoint_output = None;
-        // Bound native command residency as well as individual command buffers.
-        // Scalar checkpoints avoid encoding the unused remainder of the SCF budget;
-        // all density, Fock, eigensystem and convergence decisions stay on device.
+        let classical_static_pending = !reuse || matches!(input.d4, ScfDispersion::Bulk(_));
         let previous_cycles = self
             .gxtb_last_resident_cycles
             .lock()
@@ -3297,19 +3439,30 @@ impl WebGpuContext {
             previous_cycles,
             n,
         );
-        const COMMAND_BATCHES_PER_SUBMISSION: usize = 2;
-        let mut trace_clock = std::time::Instant::now();
-        let mut commands = Vec::with_capacity(COMMAND_BATCHES_PER_SUBMISSION);
-        // Without a terminal refinement nothing can reactivate the device
-        // controller, so cycles after convergence are gated no-op dispatches.
-        // Each batch is then submitted with its scalar checkpoint as soon as it
-        // is encoded, and the host joins the previous checkpoint only after the
-        // next batch is queued: the device never waits for host encoding.
-        let pipelined = !trace_cycles && graph.terminal.is_none();
-        let checkpoint_layout = ResidentEnergyCheckpointLayout { n, shell_count, atom_count };
-        let mut pending: Option<ResidentCheckpointTicket> = None;
-        for first in (0..graph.max_cycles).step_by(batch_cycles) {
-            let end = (first + batch_cycles).min(graph.max_cycles);
+        let energy_restart = input.restart_device_state
+            && !input.force_stationarity
+            && !input.materialize_host_state
+            && !(cfg!(feature = "runtime-diagnostics")
+                && std::env::var_os("TB_DEBUG_RESIDENT_PARITY").is_some())
+            && stage_timestamps.is_none();
+        let mut schedule = ResidentSchedule::new(
+            graph.max_cycles, batch_cycles, certified_terminal, energy_restart,
+            trace_cycles, input.progress_callback,
+        );
+        let recording_cycles = schedule.recording_cycles(
+            matches!(input.d4, ScfDispersion::Finite { .. })
+                && stage_timestamps.is_none()
+                && !crate::diagnostics::flag("TB_DEBUG_WEBGPU_STAGE_FENCES"),
+        );
+        let mut commands = if recording_cycles == batch_cycles * schedule.batches_per_submission
+            || trace_cycles
+        {
+            Vec::new()
+        } else {
+            Vec::with_capacity(schedule.batches_per_submission)
+        };
+        for first in (0..graph.max_cycles).step_by(recording_cycles) {
+            let end = first.saturating_add(recording_cycles).min(graph.max_cycles);
             let mut batch = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -3321,9 +3474,22 @@ impl WebGpuContext {
                     plan.encode(self, &mut batch);
                     let guard=self.gxtb_potential.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard.as_ref().and_then(|p|p.periodic_plan.as_ref()).ok_or_else(||Error::InvalidInput("bulk SCF requires resident electrostatics".into()))?.encode(self,&mut batch);
+                } else if !reuse {
+                    // Geometry preparation precedes this batch in queue order.
+                    // These operators survive restarts of the same SCF graph.
+                    let guard = self.gxtb_potential.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let plan = guard.as_ref().and_then(|p| p.finite_plan.as_ref())
+                        .filter(|plan| geometry.is_some_and(|g| std::ptr::eq(plan.geometry.as_ptr(), g)))
+                        .ok_or_else(|| Error::InvalidInput("missing isolated SCF potential".into()))?;
+                    plan.encode(self, &mut batch);
+                    graph.kfock_coefficients.encode_geometry(self, &mut batch);
                 }
-                if let Some(geometry) = input.pre_scf.device_one_electron.as_ref()
-                    .and_then(|owner| owner.periodic_geometry.as_ref()) {
+                // Reset clears the control words on cold and warm starts. The finite
+                // D4 status belongs to the prepared geometry and survives both.
+                if let Some(status) = input.d4.finite_status() {
+                    batch.copy_buffer_to_buffer(status, 0, &graph.control.external_status, 4, 4);
+                } else if let Some(geometry) = geometry {
                     batch.copy_buffer_to_buffer(&geometry.descriptors.status, 0, &graph.control.external_status, 4, 4);
                 }
                 if let Some((density, density_beta)) = restart_density.as_ref() {
@@ -3350,18 +3516,20 @@ impl WebGpuContext {
                         }
                     }
                 }
+                let upload = !input.restart_device_state && input.molecular_seed.is_none();
                 graph.encode_initial_fock(
                     self,
                     &mut batch,
-                    (!input.restart_device_state).then_some(input.initial_density),
-                    (!input.restart_device_state && input.nspin > 1)
-                        .then_some(input.initial_density_beta),
+                    upload.then_some(input.initial_density),
+                    (upload && input.nspin > 1).then_some(input.initial_density_beta),
                     input.initial_populations,
+                    input.molecular_seed,
                 )?;
             }
             graph.encode_iteration_range(
                 self,
                 &mut batch,
+                &mut commands,
                 first..end,
                 stage_timestamps.as_ref(),
                 input.restart_device_state,
@@ -3370,167 +3538,9 @@ impl WebGpuContext {
                 input.restart_spectral_basis && !independent_restart && reuse && graph.warm_basis_valid,
             )?;
             graph.warm_basis_valid = true;
-            if !trace_cycles {
-                // The final group shares its submission with terminal materialization.
-                let joined = if end == graph.max_cycles
-                    || (!pipelined && commands.len() + 1 < COMMAND_BATCHES_PER_SUBMISSION)
-                {
-                    commands.push(batch.finish());
-                    if !pipelined {
-                        continue;
-                    }
-                    pending.take()
-                } else {
-                    let ticket = if fused_terminal_checkpoint {
-                        let ticket = self.begin_gxtb_resident_energy_checkpoint(
-                            graph,
-                            classical,
-                            batch,
-                            std::mem::take(&mut commands),
-                            classical_static_pending,
-                            checkpoint_layout,
-                        )?;
-                        classical_static_pending = false;
-                        ResidentCheckpointTicket::Fused(ticket, checkpoint_layout)
-                    } else {
-                        ResidentCheckpointTicket::Control(self.begin_readback_many_impl(
-                            batch,
-                            &[(
-                                graph.final_control(),
-                                size_of::<GxtbResidentScfControlGpu>(),
-                            )],
-                            std::mem::take(&mut commands),
-                            Cow::Borrowed("resident SCF scheduling checkpoint"),
-                        )?)
-                    };
-                    if pipelined {
-                        pending.replace(ticket)
-                    } else {
-                        Some(ticket)
-                    }
-                };
-                if let Some(ticket) = joined {
-                    if Self::finish_gxtb_resident_checkpoint(
-                        ticket,
-                        input.progress_callback,
-                        input.max_cycles,
-                        &mut checkpoint_output,
-                    )? {
-                        // Queued batches past convergence are device-gated no-ops.
-                        commands.clear();
-                        break;
-                    }
-                }
-                continue;
-            }
-            let coefficient_bytes = graph.diis.coefficients().size() as usize;
-            let jacobi_bytes = size_of::<super::block_jacobi::BlockJacobiState>();
-            let sources = if trace_cycles {
-                vec![
-                    (
-                        graph.final_control(),
-                        size_of::<GxtbResidentScfControlGpu>(),
-                    ),
-                    (graph.diis.coefficients(), coefficient_bytes),
-                    (
-                        graph.spectral.decomposition_state(0).expect("primary spectral state"),
-                        jacobi_bytes,
-                    ),
-                ]
-            } else {
-                vec![(
-                    graph.final_control(),
-                    size_of::<GxtbResidentScfControlGpu>(),
-                )]
-            };
-            let (control, coefficients, jacobi) = self
-                .begin_readback_many(batch, &sources, "resident g-xTB SCF batch control")?
-                .wait_decode(|slices| {
-                    let control = pod_slice_from_bytes::<GxtbResidentScfControlGpu>(
-                        slices[0],
-                        1,
-                        "resident batch control",
-                    )?[0];
-                    let (coefficients, jacobi) = if trace_cycles {
-                        (
-                            pod_vec_from_bytes::<f32>(
-                                slices[1],
-                                coefficient_bytes / size_of::<f32>(),
-                                "resident DIIS coefficients",
-                            )?,
-                            Some(pod_slice_from_bytes::<super::block_jacobi::BlockJacobiState>(
-                                slices[2],
-                                1,
-                                "resident Jacobi state",
-                            )?[0]),
-                        )
-                    } else {
-                        (Vec::new(), None)
-                    };
-                    Ok((control, coefficients, jacobi))
-                })?;
-            emit_resident_progress(input.progress_callback, control, input.max_cycles);
-            if let Some(jacobi) = jacobi {
-                eprintln!(
-                    "DBG_RESIDENT_JACOBI iter={} wall_ms={:.3} sweeps={} converged={} error={} off={:.3e} diagonal={:.3e} tolerance={:.3e}",
-                    control.flags[1],
-                    trace_clock.elapsed().as_secs_f64() * 1e3,
-                    jacobi.flags[2], jacobi.flags[3], jacobi.flags[0],
-                    jacobi.norms[0], jacobi.norms[1], jacobi.norms[3],
-                );
-                trace_clock = std::time::Instant::now();
-            }
-            if trace_cycles {
-                eprintln!(
-                    "DBG_RESIDENT_SCF_CONV iter={} energy={:.16e} delta_e={:.16e} delta_p={:.16e} energy_latch={} density_latch={} active={} error={} coefficients={:?}",
-                    control.flags[1],
-                    f64::from(control.diagnostics[2]) + f64::from(control.diagnostics[3]),
-                    control.diagnostics[0],
-                    control.diagnostics[1],
-                    control.latch[0],
-                    control.latch[1],
-                    control.flags[0],
-                    control.flags[3],
-                    coefficients,
-                );
-            }
-            if control.flags[0] == 0 {
+            if schedule.finish_batch(self, graph, &mut commands, batch, end)? {
                 break;
             }
-        }
-        if let Some(output) = checkpoint_output {
-            let validation = super::block_on(validation_scope.pop());
-            let memory = super::block_on(memory_scope.pop());
-            let internal = super::block_on(internal_scope.pop());
-            if let Some(error) = validation.or(memory).or(internal) {
-                return Err(Error::External(format!(
-                    "resident g-xTB SCF command submission failed: {error}"
-                )));
-            }
-            if output.error_code != 0 {
-                let certificate = if let Some(terminal) = graph.terminal.as_ref() {
-                    Some(self.readback_many(
-                        &[(&terminal.state, size_of::<TerminalCertificateGpu>())],
-                        "failed fused resident terminal certificate",
-                        |s| Ok(pod_slice_from_bytes::<TerminalCertificateGpu>(s[0],1,"certificate")?[0]),
-                    )?)
-                } else { None };
-                return Err(Error::Numerical(format!(
-                    "resident g-xTB fused checkpoint failed: code={} cycles={} delta_energy={:e} fock_rms={:e} certificate={certificate:?}",
-                    output.error_code, output.cycles, output.delta_energy, output.density_rmsd,
-                )));
-            }
-            if output.cycles == 0
-                || !output.device_energy.is_finite()
-                || !output.previous_device_energy.is_finite()
-                || !output.delta_energy.is_finite()
-                || !output.density_rmsd.is_finite()
-            {
-                return Err(Error::Numerical(
-                    "resident g-xTB SCF returned an invalid terminal control state".to_string(),
-                ));
-            }
-            return Ok(output);
         }
         let mut encoder = self
             .device
@@ -3546,9 +3556,6 @@ impl WebGpuContext {
         graph
             .density_fock
             .encode_final_atom_scalar(self, &mut encoder);
-        if input.build_xmat {
-            graph.encode_force_weighted_density(self, &mut encoder)?;
-        }
         let classical = graph
             .classical
             .as_ref()
@@ -3557,6 +3564,9 @@ impl WebGpuContext {
             classical.encode_static(self, &mut encoder);
         }
         classical.encode_total(self, &mut encoder);
+        let atom_energies = input.atomwise
+            .then(|| graph.encode_atom_energies(self, &mut encoder, classical))
+            .transpose()?;
         if let Some(timestamps) = stage_timestamps.as_ref() {
             timestamps.resolve(&mut encoder);
         }
@@ -3580,6 +3590,18 @@ impl WebGpuContext {
         ];
         let classical_index = sources.len();
         sources.push((&classical.energy, size_of::<[f32; 4]>()));
+        // D4 occupies external_status[1]. Retain the independent descriptor,
+        // potential and KFOCK status in the same terminal transfer.
+        let geometry_status = geometry.filter(|_| finite).map(|g| {
+            let index = sources.len();
+            sources.push((&g.descriptors.status, size_of::<u32>()));
+            index
+        });
+        let atom_energies_index = atom_energies.as_ref().map(|buffer| {
+            let index = sources.len();
+            sources.push((buffer, atom_count * size_of::<[f32; 2]>()));
+            index
+        });
         let fock_guard = self
             .gxtb_scf_fock
             .lock()
@@ -3602,25 +3624,6 @@ impl WebGpuContext {
             sources.push((timestamps.resolve_buffer(), timestamps.result_bytes()));
             index
         });
-        let weighted_index = if input.build_xmat {
-            let index = sources.len();
-            sources.push((graph.final_weighted_density(), square * size_of::<f32>()));
-            if let Some(beta) = graph.final_weighted_density_beta() {
-                sources.push((beta, square * size_of::<f32>()));
-            }
-            Some(index)
-        } else {
-            None
-        };
-        // Join the O(nshell) derivative source to the existing terminal readback.
-        // Scalar energy requests keep their original transfer contract.
-        let derivative_handoff_index = if input.build_xmat {
-            let index = sources.len();
-            sources.push((graph.final_exchange_scalar_response(), shell_count * size_of::<f32>()));
-            Some(index)
-        } else {
-            None
-        };
         #[cfg(feature = "runtime-diagnostics")]
         let diagnostic_start = sources.len();
         #[cfg(feature = "runtime-diagnostics")]
@@ -3686,6 +3689,12 @@ impl WebGpuContext {
         }
         let has_beta = graph.nspin > 1;
         let output = ticket.wait_decode(|slices| {
+                if let Some(index) = geometry_status {
+                    let status = pod_slice_from_bytes::<u32>(slices[index], 1, "finite geometry status")?[0];
+                    if status != 0 {
+                        return Err(Error::Numerical(format!("resident finite geometry status {status}")));
+                    }
+                }
                 if let Some(index) = certificate_index {
                     let cert = pod_slice_from_bytes::<TerminalCertificateGpu>(slices[index],1,"terminal certificate")?[0];
                     eprintln!("RESIDENT_TERMINAL n={n} corrections={} enabled={} failed={} initial_stationarity={:e} final_stationarity={:e} metric={:e} electron_error={:e} secant_alpha={:e} canonical_residual={:e}",
@@ -3715,6 +3724,20 @@ impl WebGpuContext {
                     timestamps.emit_bytes(slices[index])?;
                 }
                 Ok(GxtbResidentScfExecutionOutputF32 {
+                    atom_energies: if let Some(index) = atom_energies_index {
+                        let pairs = pod_slice_from_bytes::<[f32; 2]>(
+                            slices[index], atom_count, "resident atom energies",
+                        )?;
+                        if !pairs.iter().flatten().all(|word| word.is_finite()) {
+                            return Err(Error::Numerical("non-finite resident atom energy".into()));
+                        }
+                        // Decode the same compensated scalar ABI as the total energy.
+                        Some(ndarray::Array1::from_iter(pairs.iter().map(|&[hi, lo]| {
+                            f64::from(hi) + f64::from(lo)
+                        })))
+                    } else {
+                        None
+                    },
                     density: match orbital_state_index {
                         Some(index) => pod_vec_from_bytes::<f32>(slices[index], square, "resident final density")?,
                         None => Vec::new(),
@@ -3722,18 +3745,6 @@ impl WebGpuContext {
                     density_beta: match (orbital_state_index, has_beta) {
                         (Some(index), true) => pod_vec_from_bytes::<f32>(slices[index + 2], square, "resident final beta density")?,
                         _ => Vec::new(),
-                    },
-                    weighted_density: match weighted_index {
-                        Some(index) => pod_vec_from_bytes::<f32>(slices[index], square, "resident final weighted density")?,
-                        None => Vec::new(),
-                    },
-                    weighted_density_beta: match (weighted_index, has_beta) {
-                        (Some(index), true) => pod_vec_from_bytes::<f32>(slices[index + 1], square, "resident final beta weighted density")?,
-                        _ => Vec::new(),
-                    },
-                    derivative_exchange_handoff: match derivative_handoff_index {
-                        Some(index) => pod_vec_from_bytes::<f32>(slices[index], shell_count, "resident derivative exchange handoff")?,
-                        None => Vec::new(),
                     },
                     coefficients: match orbital_state_index {
                         Some(index) => pod_vec_from_bytes::<f32>(slices[index + 1], square, "resident final coefficients")?,
@@ -3822,6 +3833,9 @@ impl WebGpuContext {
                 })
             })?;
 
+        if output.cycles != 0 && output.cycles <= schedule.restart_checkpoint_end {
+            self.report_resident_restart_stop(graph, &input, &output)?;
+        }
         if output.error_code == 4 {
             let mut jacobi_sources = vec![(
                 graph
@@ -3937,6 +3951,302 @@ mod tests {
     const TINY_INITIAL_FOCK: [f32; 1] = [-0.25];
     const TINY_REFERENCE_SHELL: [f32; 1] = [1.0];
     const TINY_REFERENCE_ATOM: [f32; 1] = [1.0];
+
+    #[test]
+    fn public_progress_tracks_restarts_force_transitions_and_exhaustion() {
+        use crate::scf::{ConvergenceStatus, ScfProgressCallback};
+        use crate::xtb::{Gxtb, ScfOptions};
+        use mctc::io::{Element, Structure};
+        use nalgebra::Point3;
+
+        for (first, spin, distance) in [(Element::Hydrogen, 0, 1.4), (Element::Oxygen, 1, 1.83)] {
+            let mut structure = Structure::new(
+                vec![first, Element::Hydrogen],
+                vec![Point3::origin(), Point3::new(0.0, 0.0, distance)],
+            ).unwrap();
+            structure.num_unpaired = spin;
+            let mut method = Gxtb::default()
+                .with_execution(gxtb::scf::ExecutionPolicy::resident_webgpu_required());
+            if spin != 0 {
+                method = method.with_spin_polarization();
+            }
+            let mut calc = method.prepare(structure).unwrap();
+            assert!(calc.basis().nao() <= 32);
+            let rows = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&rows);
+            let mut options = ScfOptions {
+                scf_progress: Some(ScfProgressCallback::scalars(move |r| {
+                    sink.lock().unwrap().push((r.iteration, r.status));
+                })),
+                ..ScfOptions::default()
+            };
+            // Scalar requests leave a device restart. Immediate gradients
+            // materialize both spin channels and leave a host restart.
+            let mut previous = usize::MAX;
+            for (force, restart) in [(false, false), (false, true), (true, true), (false, false)] {
+                let result = if force {
+                    calc.gradient(&options).unwrap().energy
+                } else {
+                    calc.energy(&options).unwrap()
+                };
+                assert!(result.convergence.converged);
+                let cycles = result.convergence.iterations;
+                let interval = if !restart { 4 } else if previous <= 2 { 2 } else { 3 };
+                let mut expected = Vec::new();
+                for end in (interval..options.max_iter).step_by(interval) {
+                    expected.push((end.min(cycles), ConvergenceStatus::NotConverged));
+                    if end >= cycles {
+                        break;
+                    }
+                }
+                expected.push((cycles, ConvergenceStatus::FullyConverged));
+                assert_eq!(*rows.lock().unwrap(), expected);
+                rows.lock().unwrap().clear();
+                previous = cycles;
+            }
+            calc.reset_state();
+            options.max_iter = 1;
+            assert!(!calc.energy(&options).unwrap().convergence.converged);
+            assert_eq!(*rows.lock().unwrap(), [(1, ConvergenceStatus::MaxIterationsReached)]);
+        }
+    }
+
+    #[test]
+    fn scheduling_windows_report_only_requested_samples() {
+        use crate::scf::{ConvergenceStatus, ScfProgressCallback};
+        let ctx = WebGpuContext::request_blocking().unwrap();
+        let graph = build_tiny_macrocycle(&ctx, GxtbResidentConvergenceSettings::default());
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&rows);
+        let callback = ScfProgressCallback::scalars(move |row| sink.lock().unwrap().push(row));
+
+        // Inject the latched device state at each batch boundary. This makes
+        // the stopping cycle independent of eigensolver rounding.
+        for (restart, previous, window, sample) in [
+            (false, usize::MAX, 4, true), (false, usize::MAX, 8, false),
+            (true, 6, 3, true), (true, 6, 6, false), (true, 2, 4, false),
+        ] {
+            let batch = resident_command_batch_cycles(false, restart, previous, 16);
+            for stop in [window - 1, window, window + 1] {
+                let mut schedule = ResidentSchedule::new(
+                    25, batch, false, restart, false, sample.then_some(&callback),
+                );
+                assert_eq!(schedule.recording_cycles(true), window);
+                assert_eq!(schedule.recording_cycles(false), batch);
+                let mut commands = Vec::with_capacity(2);
+                ctx.reset_telemetry();
+                for end in (batch..=2 * window).step_by(batch) {
+                    let cycle = end.min(stop);
+                    let mut control = GxtbResidentScfControlGpu::zeroed();
+                    control.flags = [u32::from(end < stop), cycle as u32, u32::from(end >= stop), 0];
+                    control.diagnostics = [0.125, 0.25, -3.0, 0.03125];
+                    ctx.write_buffer(graph.final_control(), 0, bytemuck::bytes_of(&control));
+                    let encoder = ctx.device.create_command_encoder(&Default::default());
+                    if schedule.finish_batch(&ctx, &graph, &mut commands, encoder, end).unwrap() {
+                        assert_eq!(end, if stop > window { 2 * window } else { window });
+                        break;
+                    }
+                }
+                let reads = if stop > window { 2 } else { 1 };
+                let io = ctx.telemetry_snapshot();
+                assert_eq!(io.readback_calls, reads);
+                assert_eq!(io.hard_waits, reads);
+                assert_eq!(io.readback_bytes, reads * if sample { 24 } else { 4 });
+                assert_eq!(io.staging_bytes, reads * if sample { 24 } else { 8 });
+                assert!(commands.is_empty());
+                assert_eq!(commands.capacity(), 2);
+                let mut rows = rows.lock().unwrap();
+                // A scalar restart defers its stopping sample until certification.
+                let expected = match (sample, restart, stop > window) {
+                    (false, _, _) | (true, true, false) => vec![],
+                    (true, true, true) => vec![window],
+                    (true, false, false) => vec![stop],
+                    (true, false, true) => vec![window, stop],
+                };
+                assert_eq!(rows.iter().map(|r| r.iteration).collect::<Vec<_>>(), expected);
+                for row in rows.drain(..) {
+                    assert_eq!(row.status, ConvergenceStatus::NotConverged);
+                    assert_eq!((row.energy, row.delta_e, row.density_rmsd), (-2.96875, 0.125, 0.25));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trace_includes_budget_cycle_and_fences_preserve_queued_writes() {
+        let ctx = WebGpuContext::request_blocking().unwrap();
+        let graph = build_tiny_macrocycle(&ctx, GxtbResidentConvergenceSettings::default());
+        let mut state = GxtbResidentScfControlGpu::zeroed();
+        state.flags = [1, 4, 0, 0];
+        let source = ctx.create_mutable_readback_storage("cycle four", &[state]).unwrap();
+        let mut first = ctx.device.create_command_encoder(&Default::default());
+        first.copy_buffer_to_buffer(&source, 0, graph.final_control(), 0, source.size());
+        let mut commands = vec![first.finish()];
+        let mut second = ctx.device.create_command_encoder(&Default::default());
+        second.clear_buffer(graph.final_control(), 0, Some(4));
+        GxtbResidentCanonicalMacrocycle::diagnostic_stage_fence(
+            &ctx, &mut second, &mut commands, "initialization",
+        ).unwrap();
+        assert!(commands.is_empty());
+        let flags = ctx.readback::<[u32; 4]>(graph.final_control(), 1, "ordered fence").unwrap();
+        assert_eq!(flags[0], [0, 4, 0, 0]);
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let callback = crate::scf::ScfProgressCallback::scalars(move |row| {
+            sink.lock().unwrap().push(row.iteration);
+        });
+        let mut schedule = ResidentSchedule::new(3, 1, false, true, true, Some(&callback));
+        assert_eq!(schedule.recording_cycles(true), 1);
+        ctx.reset_telemetry();
+        for cycle in 1..=3 {
+            state.flags = [u32::from(cycle < 3), cycle as u32, 0, 0];
+            ctx.write_buffer(graph.final_control(), 0, bytemuck::bytes_of(&state));
+            let batch = ctx.device.create_command_encoder(&Default::default());
+            assert_eq!(schedule.finish_batch(&ctx, &graph, &mut commands, batch, cycle).unwrap(), cycle == 3);
+        }
+        assert_eq!(*events.lock().unwrap(), [1, 2, 3]);
+        assert_eq!(ctx.telemetry_snapshot().readback_calls, 3);
+    }
+
+    #[test]
+    fn readback_ranges_reject_invalid_offsets_extents_and_counts() {
+        let ctx = WebGpuContext::request_blocking().unwrap();
+        let buffer = ctx.create_mutable_readback_storage("range limits", &[0_u32; 2]).unwrap();
+        for (offset, bytes) in [(1, 4), (4, 8), (0, 0), (0, 3), (u64::MAX - 3, 4)] {
+            assert!(matches!(
+                ctx.readback_layout([(&buffer, offset, bytes)].into_iter(), "invalid range"),
+                Err(Error::InvalidInput(_))
+            ));
+        }
+        let sources = [(&buffer, 4, 4); 28];
+        assert!(ctx.readback_layout(sources[..27].iter().copied(), "parity").is_ok());
+        assert!(ctx.readback_layout(sources.into_iter(), "too many").is_err());
+    }
+
+    #[test]
+    fn periodic_stop_retains_one_certificate_through_corrections_and_errors() {
+        let ctx = WebGpuContext::request_blocking().unwrap();
+        let graph = build_tiny_macrocycle(&ctx, GxtbResidentConvergenceSettings::default());
+        let levels = ctx.create_storage("ordered levels", &[-1.0_f32, 1.0]).unwrap();
+        let terminal = TerminalRefinementGraph::new(
+            &ctx, 2, 1, &levels, &[[1, 1, 1].into()], 2, true,
+            TerminalRefinementGraph::RESIDUAL_LIMIT,
+        ).unwrap();
+        // One tile contains the squared residual, metric error and electron pair.
+        let tiles = ctx.create_mutable_readback_storage("certificate inputs", &[
+            [0.0_f32, 0.0, 2.0, 0.0], [1.0, 0.0, 2.0, 0.0],
+            [1.0, 1.1202638e-6, 2.0, 0.0], [0.0, 1.1202638e-6, 2.0, 0.0],
+            [1.0, f32::MAX, 2.0, 0.0], [1.0, 0.0, 1.0, 0.0],
+            [1.0, 1.0, 2.0, 0.0],
+        ]).unwrap();
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&rows);
+        let callback = crate::scf::ScfProgressCallback::scalars(move |r| {
+            sink.lock().unwrap().push(r.iteration);
+        });
+        for (initial_error, tiles_to_use, corrections, final_error) in [
+            (0, [0_u64, 1, 1], 0, 0), (0, [1, 1, 0], 2, 0),
+            (0, [1, 1, 1], 2, 5), (4, [1, 1, 0], 0, 4),
+            // A later stationary state must pass its own metric test.
+            (0, [1, 2, 0], 2, 0), (0, [1, 2, 3], 2, 5),
+            // A metric defect alone cannot request another correction.
+            (0, [1, 3, 0], 1, 5),
+            // Invalid invariants and incorrect electron counts stop immediately.
+            (0, [1, 4, 0], 1, 5), (0, [1, 5, 0], 1, 5),
+            // A collapsed virtual orbital preserves the electron count.
+            (0, [1, 6, 0], 1, 5),
+        ] {
+            let mut state = GxtbResidentScfControlGpu::zeroed();
+            state.flags = [0, 5, u32::from(initial_error == 0), initial_error];
+            ctx.write_buffer(graph.final_control(), 0, bytemuck::bytes_of(&state));
+            let mut schedule = ResidentSchedule::new(12, 3, true, true, false, Some(&callback));
+            let mut commands = Vec::new();
+            for end in [3, 6] {
+                let batch = ctx.device.create_command_encoder(&Default::default());
+                assert_eq!(schedule.finish_batch(&ctx, &graph, &mut commands, batch, end).unwrap(), end == 6);
+            }
+            // No provisional stopping sample may precede the certificate.
+            assert!(rows.lock().unwrap().is_empty());
+            let mut encoder = ctx.device.create_command_encoder(&Default::default());
+            terminal.dispatch(&ctx, &mut encoder, &graph.control, "spectral_terminal_start_main", 0).unwrap();
+            for (step, tile) in tiles_to_use.into_iter().enumerate() {
+                encoder.copy_buffer_to_buffer(&tiles, tile * 16, &terminal.partials, 0, 16);
+                terminal.dispatch(
+                    &ctx, &mut encoder, &graph.control, "spectral_terminal_check_main",
+                    usize::from(step != 0),
+                ).unwrap();
+            }
+            terminal.dispatch(&ctx, &mut encoder, &graph.control, "spectral_terminal_accept_main", 1).unwrap();
+            ctx.begin_readback_many(encoder, &[
+                (graph.final_control(), size_of::<GxtbResidentScfControlGpu>()),
+                (&terminal.state, size_of::<TerminalCertificateGpu>()),
+            ], "scheduled terminal control").unwrap().wait_decode(|s| {
+                let control = pod_slice_from_bytes::<GxtbResidentScfControlGpu>(s[0], 1, "control")?[0];
+                let cert = pod_slice_from_bytes::<TerminalCertificateGpu>(s[1], 1, "certificate")?[0];
+                assert_eq!(control.flags, [0, 5, u32::from(final_error == 0), final_error]);
+                assert_eq!(cert.flags[0], u32::from(initial_error == 0));
+                assert_eq!(cert.flags[1], corrections);
+                assert_eq!(control.latch[3], corrections);
+                Ok(())
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn occupied_weighted_density_uses_the_accepted_projection_twice() {
+        let ctx = WebGpuContext::request_blocking().unwrap();
+        let mut graph = build_tiny_macrocycle(&ctx, GxtbResidentConvergenceSettings::default());
+        let identity = ctx.create_storage("identity", &[1.0_f32, 0.0, 0.0, 1.0]).unwrap();
+        let fock = ctx.create_mutable_readback_storage("physical Fock", &[-2.0_f32, 0.0, 0.0, 1.0]).unwrap();
+        let state = ctx.create_mutable_readback_storage("accepted DIIS", &[
+            TestDiisStateGpu { cycle: 2, ..TestDiisStateGpu::zeroed() },
+        ]).unwrap();
+        graph.occupied = Some(super::super::occupied::OccupiedGraph::new(
+            &ctx, 2, 1, &identity, &fock, &identity, &state, 1e-5, 3,
+        ).unwrap());
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            graph.occupied.as_ref().unwrap().encode_cycle(
+                &ctx, &mut pass, &mut ResidentDispatchCursor::direct(),
+            );
+        }
+        // A repeated projection would read zeros. Both requests must use H = -2.
+        encoder.clear_buffer(&fock, 0, None);
+        ctx.submit(encoder.finish());
+        for _ in 0..2 {
+            ctx.reset_telemetry();
+            let mut encoder = ctx.device.create_command_encoder(&Default::default());
+            graph.encode_force_weighted_density(&ctx, &mut encoder).unwrap();
+            let values = ctx.begin_readback_many(
+                encoder, &[(graph.final_weighted_density(), 16)], "retained projection",
+            ).unwrap().wait_decode(|s| pod_vec_from_bytes::<f32>(s[0], 4, "weighted")).unwrap();
+            assert_eq!(values, [-4.0, 0.0, 0.0, 0.0]);
+            assert_eq!(ctx.telemetry_snapshot().dispatches, 2);
+        }
+        // The last cycle misses the density gate. It must replace H without
+        // making the residual eligible for convergence.
+        ctx.write_buffer(&state, 0, bytemuck::bytes_of(&TestDiisStateGpu {
+            cycle: 3, error_rmsd: 1.0, ..TestDiisStateGpu::zeroed()
+        }));
+        ctx.write_buffer(&fock, 0, bytemuck::bytes_of(&-3.0_f32));
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            graph.occupied.as_ref().unwrap().encode_cycle(
+                &ctx, &mut pass, &mut ResidentDispatchCursor::direct(),
+            );
+        }
+        graph.encode_force_weighted_density(&ctx, &mut encoder).unwrap();
+        ctx.begin_readback_many(encoder, &[
+            (graph.final_weighted_density(), 16), (&state, size_of::<TestDiisStateGpu>()),
+        ], "exhausted projection").unwrap().wait_decode(|s| {
+            assert_eq!(pod_slice_from_bytes::<f32>(s[0], 4, "weighted")?, &[-6.0, 0.0, 0.0, 0.0]);
+            assert_eq!(pod_slice_from_bytes::<TestDiisStateGpu>(s[1], 1, "DIIS")?[0].reserved0, f32::MAX);
+            Ok(())
+        }).unwrap();
+    }
 
     fn build_tiny_macrocycle(
         context: &WebGpuContext,
@@ -4298,7 +4608,7 @@ mod tests {
         // Convergence suppresses every later cycle of the reusable indirect schedule.
         {
             let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-            let graph = build_tiny_macrocycle(
+            let mut graph = build_tiny_macrocycle(
                 &context,
                 GxtbResidentConvergenceSettings {
                     max_cycles: 4,

@@ -252,6 +252,152 @@ pub(crate) struct GxtbKfockDirectPreparedF32 {
     pub(crate) n: usize,
 }
 
+#[cfg(feature = "webgpu")]
+impl GxtbKfockDirectPreparedF32 {
+    /// Isolated SCF needs only topology here. The device constructs all pair
+    /// and derivative fields from the original element tables.
+    pub(crate) fn molecular(structure: &Structure, basis: &BasisSet) -> Result<Self> {
+        if structure.periodic != PeriodicBoundary::None || structure.natoms != structure.elements.len() {
+            return Err(Error::InvalidInput("invalid isolated KFOCK structure".into()));
+        }
+        gxtb_kfock_validate_global_source_producer_inputs(structure, basis)?;
+        let max_local_shells = molecular_shell_extent(structure.natoms, basis)?;
+        let mut output = Self {
+            n: basis.nao,
+            atom_count: structure.natoms,
+            max_local_shells,
+            shell_owner_local: Vec::with_capacity(basis.nsh),
+            shell_ao_range: Vec::with_capacity(basis.nsh),
+            resident_ao_shell: vec![0; basis.nao],
+            ..Self::default()
+        };
+        for (s, &atom) in basis.sh2at.iter().enumerate() {
+            let start = basis.iao_sh[s];
+            let count = basis.nao_sh[s];
+            output.shell_owner_local.push([atom as u32, (s - basis.ish_at[atom]) as u32]);
+            output.shell_ao_range.push([start as u32, count as u32]);
+            output.resident_ao_shell[start..start + count].fill(s as u32);
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(feature = "webgpu")]
+fn molecular_shell_extent(nat: usize, basis: &BasisSet) -> Result<usize> {
+    let invalid = || Error::InvalidInput("invalid molecular KFOCK shell topology".into());
+    if nat == 0 || basis.nao == 0 || basis.nao > u32::MAX as usize
+        || basis.nsh > basis.nao || basis.nsh_at.len() != nat || basis.ish_at.len() != nat
+        || basis.sh2at.len() != basis.nsh || basis.iao_sh.len() != basis.nsh
+        || basis.nao_sh.len() != basis.nsh
+    {
+        return Err(invalid());
+    }
+    let mut shell = 0;
+    let mut ao = 0usize;
+    for (atom, &count) in basis.nsh_at.iter().enumerate() {
+        if !(1..=4).contains(&count) || basis.ish_at[atom] != shell {
+            return Err(invalid());
+        }
+        for _ in 0..count {
+            if basis.sh2at.get(shell) != Some(&atom) || basis.iao_sh[shell] != ao
+                || gxtb_get_gons_shell_angular_momentum(basis, shell)? > 3
+            {
+                return Err(invalid());
+            }
+            ao = ao.checked_add(basis.nao_sh[shell]).ok_or_else(invalid)?;
+            shell += 1;
+        }
+    }
+    if shell != basis.nsh || ao != basis.nao {
+        return Err(invalid());
+    }
+    Ok(*basis.nsh_at.iter().max().ok_or_else(invalid)?)
+}
+
+#[cfg(feature = "webgpu")]
+pub(crate) struct MolecularKfockTables {
+    pub(crate) atoms: Vec<[u32; 4]>,
+    pub(crate) shells: Vec<[u32; 4]>,
+    pub(crate) constants: Vec<[f32; 2]>,
+}
+
+#[cfg(feature = "webgpu")]
+impl MolecularKfockTables {
+    /// The FloatFloat radial kernel reads eight global constants, four per atom,
+    /// eight per shell and the lower triangle of the species radius table.
+    pub(crate) fn pack(numbers: &[usize], basis: &BasisSet, max_local: usize) -> Result<Self> {
+        use crate::xtb::gxtb_xtb_param_data as table;
+        let invalid = || Error::InvalidInput("unsupported molecular exchange table entry".into());
+        if molecular_shell_extent(numbers.len(), basis)? != max_local {
+            return Err(invalid());
+        }
+        let mut atoms = Vec::with_capacity(numbers.len());
+        let mut shells = Vec::with_capacity(basis.nsh);
+        let mut species = Vec::new();
+        let mut constants = Vec::with_capacity(8 + 4 * numbers.len() + 8 * basis.nsh);
+        let mut pack = |value: Real| -> Result<()> {
+            let hi = value as f32;
+            let lo = (value - Real::from(hi)) as f32;
+            if !hi.is_finite() || !lo.is_finite() {
+                return Err(invalid());
+            }
+            constants.push([hi, lo]);
+            Ok(())
+        };
+        for value in [
+            MCTC_BOHR_PER_ANGSTROM, GXTB_BOCORR_DAMPING_STEEPNESS, GXTB_MFX_FOCK_EXCHANGE_FRACTION,
+            GXTB_MFX_RANGE_SEPARATION, std::f64::consts::FRAC_2_SQRT_PI, GXTB_MFX_SCREENING_INTERCEPT,
+            GXTB_MFX_SCREENING_REFERENCE_DISTANCE_SLOPE, GXTB_MFX_SAME_ATOM_SAME_SHELL_SCALE,
+        ] {
+            pack(value)?;
+        }
+        for (atom, &z) in numbers.iter().enumerate() {
+            let element = gxtb_mfx_element_index(z).ok_or_else(invalid)?;
+            if table::NSHELL[element] != basis.nsh_at[atom] {
+                return Err(invalid());
+            }
+            let kind = species.iter().position(|&other| other == z).unwrap_or_else(|| {
+                species.push(z);
+                species.len() - 1
+            });
+            atoms.push([basis.ish_at[atom] as u32, basis.nsh_at[atom] as u32, kind as u32, 0]);
+            pack(table::HUBBARD_PARAMETER[element])?;
+            pack(gxtb_mfx_rvdw_scale(z)?)?;
+            pack(table::FOCK_COEFFICIENT_SCALE[element])?;
+            pack(table::FOCK_COEFFICIENT_RADIUS[element])?;
+        }
+        for (s, &atom) in basis.sh2at.iter().enumerate() {
+            let z = numbers[atom];
+            let local = s - basis.ish_at[atom];
+            let (element, _) = gxtb_mfx_shell_index(z, local).ok_or_else(invalid)?;
+            let l = gxtb_get_gons_shell_angular_momentum(basis, s)?;
+            shells.push([atom as u32, local as u32, basis.iao_sh[s] as u32, basis.nao_sh[s] as u32]);
+            pack(table::FOCK_SHELL_HUBBARD[element][local])?;
+            let exponent = table::FOCK_AVERAGE_EXPONENT[element][local];
+            if exponent != 1.0 && exponent != 2.0 {
+                return Err(invalid());
+            }
+            pack(exponent)?;
+            pack(GXTB_MFX_ANGULAR_HARDNESS_SCALE[local])?;
+            pack(*table::FOCK_CHARGE_EXCHANGE_SCALE.get(l).ok_or_else(invalid)?)?;
+            for source in 0..4 {
+                if source < basis.nsh_at[atom] {
+                    let rhs = gxtb_get_gons_shell_angular_momentum(basis, basis.ish_at[atom] + source)?;
+                    pack(gxtb_onecenter_exchange_integral(z, l, rhs).ok_or_else(invalid)?)?;
+                } else {
+                    pack(0.0)?;
+                }
+            }
+        }
+        for (index, &z) in species.iter().enumerate() {
+            for &other in &species[..=index] {
+                pack(gxtb_mfx_vdw_pair_radius(z, other)?)?;
+            }
+        }
+        Ok(Self { atoms, shells, constants })
+    }
+}
+
 /// Spin-resolved AO-cache output from the dense K-Fock path.
 ///
 /// The binary `get_kfock` dense replay is applied independently to the alpha and

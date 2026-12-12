@@ -1,17 +1,11 @@
-#[cfg(test)]
 use super::{
-    gxtb_acp_hamiltonian_f32, gxtb_acp_weights_f32, gxtb_multipole_shell_pairs_f32,
-    gxtb_qvszp_prepare_shells_f32, GxtbAcpContractionF32, GxtbGaussianShellF32,
-    GxtbMultipolePairF32,
-};
-use super::{
-    gxtb_spherical_count_f32, validate_gxtb_acp_weight_inputs_f32,
-    validate_gxtb_qvszp_shell_inputs_f32, GxtbAcpWeightInputF32, GxtbQvszpAtomF32,
-    GxtbQvszpShellInputF32,
+    gxtb_acp_hamiltonian_f32, gxtb_acp_primitive_normalization_f32, gxtb_acp_weights_f32,
+    gxtb_multipole_shell_pairs_f32, gxtb_qvszp_prepare_shells_f32, gxtb_spherical_count_f32,
+    validate_gxtb_acp_weight_inputs_f32, validate_gxtb_qvszp_shell_inputs_f32,
+    GxtbAcpContractionF32, GxtbAcpWeightInputF32, GxtbGaussianShellF32, GxtbMultipolePairF32,
+    GxtbQvszpAtomF32, GxtbQvszpShellF32, GxtbQvszpShellInputF32,
 };
 use crate::error::{Error, Result};
-
-const ACP_DFACT_F32: [f32; 4] = [1.0, 1.0, 3.0, 15.0];
 
 /// One g-xTB ACP radial projector channel from SI Sec. 1.8 Eq. 79.
 ///
@@ -59,24 +53,10 @@ pub(crate) struct GxtbAcpQvszpPlanF32 {
     pub naux: usize,
 }
 
-#[inline]
-pub(crate) fn gxtb_acp_primitive_normalization_f32(angular: u32, exponent: f32) -> Result<f32> {
-    if angular > 3 || !exponent.is_finite() || exponent <= 0.0 {
-        return Err(Error::InvalidInput(format!(
-            "native-f32 g-xTB ACP primitive received angular={angular}, exponent={exponent}"
-        )));
-    }
-    // Evaluate in f64: an f32 pi alone biases every projector by -2e-8.
-    let exponent = f64::from(exponent);
-    Ok(((2.0 * exponent / std::f64::consts::PI).powf(0.75)
-        * (4.0 * exponent).sqrt().powi(angular as i32)
-        / f64::from(ACP_DFACT_F32[angular as usize]).sqrt()) as f32)
-}
-
 pub(crate) fn validate_gxtb_acp_qvszp_inputs_f32(
     atoms: &[GxtbQvszpAtomF32],
     positions: &[[f32; 3]],
-    qvszp_shells: &[GxtbQvszpShellInputF32],
+    qvszp_shells: &[GxtbQvszpShellF32],
     projectors: &[GxtbAcpProjectorF32],
     intcut: f32,
 ) -> Result<GxtbAcpQvszpPlanF32> {
@@ -120,7 +100,12 @@ pub(crate) fn validate_gxtb_acp_qvszp_inputs_f32(
                 "native-f32 resident ACP projector {projector_index} has invalid atom or angular momentum"
             )));
         }
-        gxtb_acp_primitive_normalization_f32(projector.angular, projector.exponent)?;
+        if !projector.exponent.is_finite() || projector.exponent <= 0.0 {
+            return Err(Error::InvalidInput(format!(
+                "native-f32 g-xTB ACP primitive received angular={}, exponent={}",
+                projector.angular, projector.exponent
+            )));
+        }
         validate_gxtb_acp_weight_inputs_f32(std::slice::from_ref(&projector.weight))?;
         aux_offsets.push(naux);
         let count = gxtb_spherical_count_f32(projector.angular);
@@ -162,8 +147,9 @@ pub(crate) fn gxtb_acp_from_qvszp_f32(
     projectors: &[GxtbAcpProjectorF32],
     intcut: f32,
 ) -> Result<GxtbAcpQvszpOutputF32> {
+    let layout = super::fixture_shell_layout(qvszp_shells)?;
     let plan =
-        validate_gxtb_acp_qvszp_inputs_f32(atoms, positions, qvszp_shells, projectors, intcut)?;
+        validate_gxtb_acp_qvszp_inputs_f32(atoms, positions, &layout, projectors, intcut)?;
     let prepared_ao_shells = gxtb_qvszp_prepare_shells_f32(atoms, qvszp_shells)?;
     let mut gaussian_shells = prepared_ao_shells
         .iter()

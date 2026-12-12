@@ -3,20 +3,24 @@
 pub(crate) fn resident_periodic_response_requested(
     mol: &Structure, calc: &impl PreparedXtbSystem, accuracy: &ScfOptions,
 ) -> Result<bool> {
-    // Finite molecules use the molecular derivative context, including after resident SCF.
-    if mol.periodic == PeriodicBoundary::None {
+    let resident = calc.h0.is_gxtb() && accuracy.gxtb_execution.scf.uses_resident_scf();
+    if !resident {
         return Ok(false);
     }
-    let resident = calc.h0.is_gxtb() && accuracy.gxtb_execution.scf.uses_resident_scf();
-    if resident && (!cfg!(feature = "webgpu") || mol.periodic != PeriodicBoundary::Bulk
-        || calc.is_spin_polarized() || mol.num_unpaired != 0
-        || accuracy.initial_magnetic_moments.is_some())
-    {
-        return Err(Error::InvalidInput(
-            "resident g-xTB nuclear response requires WebGPU and a restricted bulk Gamma-point state".into(),
-        ));
+    if !cfg!(feature = "webgpu") {
+        return Err(Error::InvalidInput("resident nuclear response requires WebGPU".into()));
     }
-    Ok(resident)
+    match mol.periodic {
+        PeriodicBoundary::None if calc.has_interactions() => Err(Error::InvalidInput(
+            "molecular GPU gradients require device derivatives for installed interactions".into(),
+        )),
+        PeriodicBoundary::None => Ok(true),
+        PeriodicBoundary::Bulk if !calc.is_spin_polarized() && mol.num_unpaired == 0
+            && accuracy.initial_magnetic_moments.is_none() => Ok(true),
+        _ => Err(Error::InvalidInput(
+            "resident nuclear response supports molecules and restricted bulk Gamma states".into(),
+        )),
+    }
 }
 
 /// Finish the derivative calculation with the accepted potential and SCF runtime.
@@ -27,25 +31,70 @@ pub(crate) fn retained_gxtb_derivatives(
     let (potential, accuracy) = runtime.retained_potential.take().ok_or_else(||
         Error::InvalidInput("no accepted potential for deferred derivatives".into()))?;
     let result = (|| {
-        #[allow(unused_mut)]
-        let mut handoff = None::<Array1<Real>>;
-        if !resident_periodic_response_requested(mol, calc, &accuracy)? {
-            state.ensure_derivative_buffers();
-            #[cfg(feature = "webgpu")]
-            if accuracy.gxtb_execution.scf.uses_resident_scf() {
-                let context = runtime.gxtb_preparation_context().ok_or_else(||
-                    Error::InvalidInput("missing resident force context".into()))?;
-                handoff = Some(context.read_force_sources(&mut state.xmat, calc.basis.nsh)?);
-            }
-        }
-        let derivatives = compute_final_derivatives(mol, calc, state,
-            H0FinalPotentialRef::Scratch(&potential), &accuracy, runtime, false,
-            handoff.as_ref().map(|v| v.view()))?;
+        let derivatives = accepted_derivatives(mol, calc, state,
+            H0FinalPotentialRef::Scratch(&potential), &accuracy, runtime)?;
         let stress = crate::xtb::result::normalized_stress(&derivatives.sigma, mol)?;
         Ok((derivatives.gradient, stress))
     })();
     runtime.retained_potential = Some((potential, accuracy));
     result
+}
+
+/// Finite GPU preparation owns the tangents for exactly this geometry.
+fn prepared_qvszp_derivatives<'a>(
+    mol: &Structure,
+    components: &'a PreparedSystem,
+    h0: bool,
+) -> Result<Cow<'a, [Vec<Cgto>]>> {
+    #[cfg(feature = "webgpu")]
+    if mol.periodic == PeriodicBoundary::None && components.device_one_electron.is_some() {
+        let derivatives = components.molecular_basis_derivatives.as_deref().ok_or_else(|| {
+            Error::InvalidInput("missing finite resident q-vSZP charge derivatives".into())
+        })?;
+        return Ok(Cow::Borrowed(if h0 { &derivatives.h0 } else { &derivatives.normal }));
+    }
+    let charges = if h0 {
+        components.state.h0_qvszp_effective_charges()
+    } else {
+        components.state.qvszp_effective_charges()
+    };
+    Ok(Cow::Owned(qvszp_descriptor_derivative_cgtos(mol, charges, h0)?))
+}
+
+/// Only accepted SCF states have a device generation. Fixed-density and
+/// audit replays retain the explicit wavefunction boundary below.
+fn accepted_derivatives(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    wfn: &mut ElectronicState,
+    final_potential: H0FinalPotentialRef<'_>,
+    accuracy: &ScfOptions,
+    runtime: &mut SinglepointExecutionRuntime,
+) -> Result<FinalDerivativeOutput> {
+    if !resident_periodic_response_requested(mol, calc, accuracy)? {
+        wfn.ensure_derivative_buffers();
+        return compute_final_derivatives(mol, calc, wfn, final_potential, accuracy, runtime, false, None);
+    }
+    #[cfg(feature = "webgpu")]
+    {
+        let owner = runtime.scf.gxtb_runtime().ok_or_else(|| Error::InvalidInput(
+            "resident response has no method runtime".into()))?;
+        let context = owner.webgpu.as_ref().ok_or_else(|| Error::InvalidInput(
+            "resident response has no device context".into()))?;
+        let prepared = owner.pre_scf_components.as_deref().ok_or_else(|| Error::InvalidInput(
+            "resident response has no prepared geometry".into()))?;
+        let d4 = owner.resident_d4.as_ref().ok_or_else(|| Error::InvalidInput(
+            "resident response has no prepared revD4 charge law".into()))?;
+        let (gradient, sigma) = context.gxtb_resident_nuclear_response(
+            &owner.model, prepared, mol, accuracy.integral_cutoff, d4,
+        )?;
+        Ok(FinalDerivativeOutput { gradient, sigma,
+            #[cfg(feature = "gxtb-audit")]
+            periodic_trace: Vec::new(),
+        })
+    }
+    #[cfg(not(feature = "webgpu"))]
+    Err(Error::InvalidInput("resident nuclear response requires WebGPU".into()))
 }
 
 /// Compute the full post-SCF gradient and stress ladder in tblite order.
@@ -59,26 +108,8 @@ fn compute_final_derivatives(
     capture_periodic_trace: bool,
     exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
 ) -> Result<FinalDerivativeOutput> {
-    #[cfg(feature = "webgpu")]
-    if resident_periodic_response_requested(mol, calc, accuracy)? {
-        if capture_periodic_trace {
-            return Err(Error::InvalidInput("resident response does not materialize the CPU writer trace".into()));
-        }
-        let owner = runtime.scf.gxtb_runtime().ok_or_else(|| Error::InvalidInput(
-            "resident response has no method runtime".into()))?;
-        let context = owner.webgpu.as_ref().ok_or_else(|| Error::InvalidInput(
-            "resident response has no device context".into()))?;
-        let prepared = owner.pre_scf_components.as_deref().ok_or_else(|| Error::InvalidInput(
-            "resident response has no prepared geometry".into()))?;
-        let d4 = owner.resident_d4.as_ref().ok_or_else(|| Error::InvalidInput(
-            "resident response has no prepared revD4 charge law".into()))?;
-        let (gradient, sigma) = context.gxtb_resident_nuclear_response(
-            &owner.model, prepared, mol, accuracy.integral_cutoff, d4.bulk()?,
-        )?;
-        return Ok(FinalDerivativeOutput { gradient, sigma,
-            #[cfg(feature = "gxtb-audit")]
-            periodic_trace: Vec::new(),
-        });
+    if capture_periodic_trace && resident_periodic_response_requested(mol, calc, accuracy)? {
+        return Err(Error::InvalidInput("resident response does not materialize the CPU writer trace".into()));
     }
     let xtb_calc = calc;
 
@@ -207,7 +238,7 @@ fn compute_final_derivatives(
 
     if gradient_components.dispersion {
         let dispersion_started = timing.as_ref().map(|_| Instant::now());
-        xtb_calc.dispersion.accumulate_scf_gradient_sigma(
+        xtb_calc.dispersion.host(mol)?.accumulate_scf_gradient_sigma(
             mol,
             &mut runtime.dispersion_cache,
             wfn,
@@ -404,6 +435,7 @@ fn compute_final_derivatives(
             || gradient_components.cn_chain);
 
     if needs_h0_derivative_ladder {
+        let (normal_basis, h0) = xtb_calc.host_hamiltonian()?;
         // Finite ACP Cartesian motion and q-vSZP coefficient response consume
         // the same final charge density, projector source, and AO--auxiliary
         // primitive recurrence.  Keep their fused handoff alive until the
@@ -415,7 +447,7 @@ fn compute_final_derivatives(
         let mut prepared_normal_offsite_qeff_adjoint = None;
         let hamiltonian_started = timing.as_ref().map(|_| Instant::now());
         let h0_inputs = build_h0_derivative_inputs(
-            &xtb_calc.basis,
+            normal_basis,
             wfn,
             final_potential,
             &mut runtime.final_derivative_scratch,
@@ -485,7 +517,6 @@ fn compute_final_derivatives(
             vqp: h0_potential.vqp,
         };
         debug_print_h0_density_inputs_if_requested(&h0_inputs.spin_inputs, &h0_inputs.potential);
-        let mut gxtb_h0_effective_charges = None;
         let gxtb_h0_derivative_basis = if xtb_calc.h0.is_gxtb() {
             let components = runtime
                 .scf
@@ -496,15 +527,13 @@ fn compute_final_derivatives(
                         "g-xTB H0 derivative is missing its prepared dual-basis state".to_string(),
                     )
                 })?;
-            gxtb_h0_effective_charges =
-                Some(components.state.h0_qvszp_effective_charges().to_vec());
-            Some(components.h0_basis.clone())
+            Some(&components.h0_basis)
         } else {
             None
         };
         let context_started = timing.as_ref().map(|_| Instant::now());
         if runtime.derivative_context.is_none() {
-            let derivative_basis = gxtb_h0_derivative_basis.as_ref().unwrap_or(&xtb_calc.basis);
+            let derivative_basis = gxtb_h0_derivative_basis.unwrap_or(&xtb_calc.basis);
             runtime.derivative_context = Some(build_hamiltonian_derivative_context(
                 mol,
                 derivative_basis,
@@ -574,11 +603,7 @@ fn compute_final_derivatives(
                         })?;
                     let acp = if gradient_components.qvszp_response {
                         let normal_derivative_cgtos = grad_stage("acp.qvszp_cgtos", || {
-                            qvszp_descriptor_derivative_cgtos(
-                                mol,
-                                components.state.qvszp_effective_charges(),
-                                false,
-                            )
+                            prepared_qvszp_derivatives(mol, components, false)
                         })?;
                         let (acp, basis_response) = grad_stage("acp.fused_response", || {
                             gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density(
@@ -618,24 +643,16 @@ fn compute_final_derivatives(
                         "missing cached shell selfenergy derivative runtime".to_string(),
                     )
                 })?;
-                let h0_basis = gxtb_h0_derivative_basis.as_ref().expect("g-xTB H0 basis");
-                if h0_basis.nao != xtb_calc.basis.nao || h0_basis.nsh != xtb_calc.basis.nsh {
+                let h0_basis = gxtb_h0_derivative_basis.expect("g-xTB H0 basis");
+                if h0_basis.nao != normal_basis.nao || h0_basis.nsh != normal_basis.nsh {
                     return Err(Error::InvalidInput(format!(
                         "g-xTB H0 derivative dual bases must share AO/shell dimensions, normal=({},{}) h0=({},{})",
-                        xtb_calc.basis.nao, xtb_calc.basis.nsh, h0_basis.nao, h0_basis.nsh
+                        normal_basis.nao, normal_basis.nsh, h0_basis.nao, h0_basis.nsh
                     )));
                 }
                 if gradient_components.qvszp_response {
-                    prepared_h0_derivative_cgtos = Some(qvszp_descriptor_derivative_cgtos(
-                        mol,
-                        gxtb_h0_effective_charges.as_deref().ok_or_else(|| {
-                            Error::InvalidInput(
-                                "g-xTB fused H0 q-vSZP response is missing its effective charges"
-                                    .to_string(),
-                            )
-                        })?,
-                        true,
-                    )?);
+                    prepared_h0_derivative_cgtos =
+                        Some(prepared_qvszp_derivatives(mol, components, true)?);
                     prepared_h0_qeff_adjoint = Some(Array1::zeros(mol.natoms));
                     if prepared_finite_normal_derivative_cgtos.is_some() {
                         prepared_normal_offsite_qeff_adjoint = Some(Array1::zeros(mol.natoms));
@@ -651,13 +668,12 @@ fn compute_final_derivatives(
                     let normal_offsite = prepared_finite_normal_derivative_cgtos
                         .as_deref()
                         .zip(prepared_normal_offsite_qeff_adjoint.as_mut());
-                    xtb_calc
-                        .h0
+                    h0
                         .get_gxtb_hamiltonian_gradient_and_qvszp_adjoints_into_dual_basis(
                             mol,
                             gxtb_h0_derivative_context.expect("g-xTB H0 derivative context"),
                             h0_basis,
-                            &xtb_calc.basis,
+                            normal_basis,
                             &h0_spin_inputs,
                             &fused_h0_potential,
                             shell_selfenergy,
@@ -671,11 +687,11 @@ fn compute_final_derivatives(
                             &mut runtime.hamiltonian_workspace,
                         )?;
                 } else {
-                    xtb_calc.h0.get_gxtb_hamiltonian_gradient_into_dual_basis(
+                    h0.get_gxtb_hamiltonian_gradient_into_dual_basis(
                         mol,
                         gxtb_h0_derivative_context.expect("g-xTB H0 derivative context"),
                         h0_basis,
-                        &xtb_calc.basis,
+                        normal_basis,
                         &h0_spin_inputs,
                         &fused_h0_potential,
                         shell_selfenergy,
@@ -825,7 +841,7 @@ fn compute_final_derivatives(
                         prepared_normal_offsite_basis_response:
                             prepared_normal_offsite_qeff_adjoint.as_ref(),
                         include_core_hamiltonian: true,
-                        h0: Some(&xtb_calc.h0),
+                        h0: Some(h0),
                     },
                     &mut gradient,
                     &mut sigma,
@@ -1286,21 +1302,14 @@ pub(crate) fn compute_gxtb_hamiltonian_ladder_response_gradient_with_spin_and_co
         HamiltonianSpinInputs::restricted(charge_density, charge_xmat)
     };
 
-    let (gxtb_h0_effective_charges, h0_basis) = {
-        let components = runtime
-            .scf
-            .gxtb_runtime()
-            .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
-            .ok_or_else(|| {
-                Error::InvalidInput(
-                    "g-xTB H0 derivative is missing its prepared dual-basis state".to_string(),
-                )
-            })?;
-        (
-            components.state.h0_qvszp_effective_charges().to_vec(),
-            components.h0_basis.clone(),
-        )
-    };
+    let (_, h0) = calc.host_hamiltonian()?;
+    let basis_owner = runtime.scf.gxtb_runtime()
+        .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+        .ok_or_else(|| Error::InvalidInput(
+            "g-xTB H0 derivative is missing its prepared dual-basis state".to_string(),
+        ))?;
+    let normal_basis = &basis_owner.acp_basis;
+    let h0_basis = &basis_owner.h0_basis;
     if h0_basis.nao != nao || h0_basis.nsh != nsh {
         return Err(Error::InvalidInput(format!(
             "g-xTB H0 derivative dual bases must share AO/shell dimensions, normal=({nao},{nsh}) h0=({},{})",
@@ -1344,11 +1353,7 @@ pub(crate) fn compute_gxtb_hamiltonian_ladder_response_gradient_with_spin_and_co
                         .to_string(),
                 )
             })?;
-        let normal_derivative_cgtos = qvszp_descriptor_derivative_cgtos(
-            mol,
-            components.state.qvszp_effective_charges(),
-            false,
-        )?;
+        let normal_derivative_cgtos = prepared_qvszp_derivatives(mol, components, false)?;
         let (acp, basis_response) =
             gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density(
                 mol,
@@ -1382,14 +1387,13 @@ pub(crate) fn compute_gxtb_hamiltonian_ladder_response_gradient_with_spin_and_co
     };
     let mut prepared_h0_qeff_adjoint = Array1::<Real>::zeros(nat);
     if include_core_hamiltonian {
-        let h0_derivative_cgtos =
-            qvszp_descriptor_derivative_cgtos(mol, &gxtb_h0_effective_charges, true)?;
-        calc.h0
+        let h0_derivative_cgtos = prepared_qvszp_derivatives(mol, basis_owner, true)?;
+        h0
             .get_gxtb_hamiltonian_gradient_and_qvszp_adjoint_into_dual_basis(
                 mol,
                 deriv_context,
-                &h0_basis,
-                &calc.basis,
+                h0_basis,
+                normal_basis,
                 &h0_spin_inputs,
                 &fused_h0_potential,
                 shell_selfenergy,
@@ -1402,11 +1406,11 @@ pub(crate) fn compute_gxtb_hamiltonian_ladder_response_gradient_with_spin_and_co
                 &mut runtime.hamiltonian_workspace,
             )?;
     } else {
-        calc.h0.get_gxtb_hamiltonian_gradient_into_dual_basis(
+        h0.get_gxtb_hamiltonian_gradient_into_dual_basis(
             mol,
             deriv_context,
-            &h0_basis,
-            &calc.basis,
+            h0_basis,
+            normal_basis,
             &h0_spin_inputs,
             &fused_h0_potential,
             shell_selfenergy,
@@ -1461,7 +1465,7 @@ pub(crate) fn compute_gxtb_hamiltonian_ladder_response_gradient_with_spin_and_co
                 prepared_h0_basis_response: Some(&prepared_h0_qeff_adjoint),
                 prepared_normal_offsite_basis_response: None,
                 include_core_hamiltonian,
-                h0: Some(&calc.h0),
+                h0: Some(h0),
             },
             &mut gradient,
             &mut sigma,

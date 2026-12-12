@@ -8,6 +8,8 @@ struct Params
     uint4 offsets2; // qat, dipole, quadrupole, repulsion factor
     uint4 offsets3; // reserved repulsion CN, D4 factor, reserved D4 CN, zero mask
     float4 switch_values;
+    uint4 magnetic_fields;
+    uint4 magnetic_state;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<Params> params;
@@ -16,6 +18,8 @@ struct Params
 [[vk::binding(3, 0)]] StructuredBuffer<float2> overlap_adjoint;
 [[vk::binding(4, 0)]] RWStructuredBuffer<float2> sources;
 [[vk::binding(5, 0)]] RWStructuredBuffer<Atomic<uint>> status;
+[[vk::binding(6, 0)]] StructuredBuffer<float> beta_density;
+[[vk::binding(7, 0)]] StructuredBuffer<float> beta_weighted;
 
 float rounded(float value)
 {
@@ -36,17 +40,30 @@ bool finite(float2 value)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void gxtb_response_matrix_sources_main(uint3 gid : SV_DispatchThreadID)
+void gxtb_response_matrix_sources_main(uint3 gid : SV_DispatchThreadID, uint3 grid : NUM_WORKGROUPS)
 {
-    let index = gid.x;
+    let index = gid.x + gid.y * grid.x * 64u;
     if (index >= params.counts.x * params.counts.x)
     {
         return;
     }
-    let p = float2(density[index], 0.0);
+    var p = float2(density[index], 0.0);
+    var energy_density = float2(weighted_density[index], 0.0);
+    if (params.magnetic_fields.x != 0u)
+    {
+        let beta = beta_density[index];
+        let magnet = two_sum(p.x, -beta);
+        sources[params.magnetic_fields.x + index] = magnet;
+        p = two_sum(p.x, beta);
+        energy_density = two_sum(energy_density.x, beta_weighted[index]);
+        if (!finite(magnet))
+        {
+            status[0].or (1u);
+        }
+    }
     let adjoint = overlap_adjoint[index];
-    let hi = two_sum(weighted_density[index], adjoint.x);
-    let w = two_sum(hi.x, rounded(hi.y + adjoint.y));
+    let hi = two_sum(energy_density.x, adjoint.x);
+    let w = two_sum(hi.x, rounded(rounded(hi.y + energy_density.y) + adjoint.y));
     sources[params.offsets0.x + index] = p;
     sources[params.offsets0.y + index] = w;
     if (!finite(p) || !finite(w))

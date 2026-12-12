@@ -1,5 +1,6 @@
 use super::*;
 use crate::error::{Error, Result};
+use crate::xtb::gxtb_xtb_param_data::SHELL_INCREMENT;
 use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
@@ -22,39 +23,147 @@ struct GxtbResidentClassicalParamsGpu {
 
 pub(crate) enum ScfDispersion {
     Bulk(PeriodicD4),
-    Finite {source:crate::disp::d4::GxtbD4SRevResidentF32, matrix:wgpu::Buffer},
+    Finite {
+        matrix: wgpu::Buffer,
+        atm: wgpu::Buffer,
+        charge_parameters: Vec<[f32; 4]>,
+        status: wgpu::Buffer,
+        derivatives: Option<FiniteD4Geometry>,
+    },
 }
-impl WebGpuContext {
-    pub(crate) fn finite_scf_dispersion(&self, source:crate::disp::d4::GxtbD4SRevResidentF32)->Result<ScfDispersion> {
-        let matrix=self.create_storage("finite D4 geometry matrix",&source.kernel_matrix)?;
-        Ok(ScfDispersion::Finite{source,matrix})
+
+pub(crate) struct FiniteD4Geometry {
+    pub(super) atoms: wgpu::Buffer,
+    pub(super) radii: wgpu::Buffer,
+    pub(super) images: wgpu::Buffer,
+    pub(super) cn_cutoff: f32,
+    pub(super) params: wgpu::Buffer,
+    pub(super) tasks: wgpu::Buffer,
+    pub(super) factors: wgpu::Buffer,
+}
+
+pub(super) struct FiniteD4Response {
+    pub(super) steps: Vec<super::gxtb_resident_response::Step>,
+    pub(super) status: wgpu::Buffer,
+    pub(super) output: wgpu::Buffer,
+    pub(super) rows: usize,
+    #[cfg(test)]
+    pub(super) values: Vec<f32>,
+}
+
+#[cfg(test)]
+impl FiniteD4Response {
+    // Status and exchange follow the strain rows in the same readback range.
+    pub(super) fn encode<'a>(
+        &'a self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        exchange: &'a wgpu::Buffer,
+        shells: usize,
+    ) -> Result<(&'a wgpu::Buffer, usize)> {
+        let end = self.rows * size_of::<[f32; 2]>();
+        let bytes = shells * size_of::<f32>();
+        if (end + 4 + bytes) as u64 > self.output.size() || bytes as u64 > exchange.size() {
+            return Err(Error::InvalidInput("invalid finite D4 derivative handoff".into()));
+        }
+        if !self.values.is_empty() {
+            return Ok((exchange, bytes));
+        }
+        encoder.clear_buffer(&self.status, 0, None);
+        for step in &self.steps {
+            step.encode(context, encoder);
+        }
+        encoder.copy_buffer_to_buffer(&self.status, 0, &self.output, end as u64, 4);
+        encoder.copy_buffer_to_buffer(exchange, 0, &self.output, (end + 4) as u64, bytes as u64);
+        Ok((&self.output, end + 4 + bytes))
+    }
+
+    pub(super) fn decode<'a>(&mut self, data: &'a [u8]) -> Result<&'a [u8]> {
+        if !self.values.is_empty() {
+            return Ok(data);
+        }
+        let end = self.rows * size_of::<[f32; 2]>();
+        if data.len() < end + 4 {
+            return Err(Error::InvalidInput("truncated D4 derivative handoff".into()));
+        }
+        let status = pod_slice_from_bytes::<u32>(&data[end..end + 4], 1, "finite D4 status")?[0];
+        if status != 0 {
+            return Err(Error::Numerical(format!("finite D4 derivative status {status}")));
+        }
+        let rows = pod_slice_from_bytes::<[f32; 2]>(&data[..end], self.rows, "finite D4 derivatives")?;
+        self.values.extend(rows.iter().map(|v| v[0] + v[1]));
+        if self.values.iter().any(|v| !v.is_finite()) {
+            self.values.clear();
+            return Err(Error::Numerical("nonfinite D4 derivatives".into()));
+        }
+        Ok(&data[end + 4..])
     }
 }
+
+// Model::atomic_increment_energies uses this immutable table. Split each entry
+// at compile time to preserve the low word without runtime f64 arithmetic.
+const INCREMENT_WORDS: [[f32; 2]; SHELL_INCREMENT.len()] = {
+    let mut words = [[0.0; 2]; SHELL_INCREMENT.len()];
+    let mut i = 0;
+    while i < words.len() {
+        let value = SHELL_INCREMENT[i];
+        let high = value as f32;
+        words[i] = [high, (value - high as f64) as f32];
+        i += 1;
+    }
+    words
+};
+
 impl ScfDispersion {
-    pub(crate) fn bulk(&self)->Result<&PeriodicD4> {
-        match self {Self::Bulk(plan)=>Ok(plan),_=>Err(Error::InvalidInput("bulk gradient requires a periodic D4 plan".into()))}
+    // The scheduler copies this word into external_status[1] after each SCF reset.
+    pub(super) fn finite_status(&self) -> Option<&wgpu::Buffer> {
+        match self {
+            Self::Finite { status, .. } => Some(status),
+            Self::Bulk(_) => None,
+        }
     }
+
     pub(super) fn input(&self)->GxtbResidentD4InputF32<'_> {
         let (kernel_matrix,charge_parameters)=match self {
             Self::Bulk(plan)=>(&plan.matrix,&plan.charge_parameters),
-            Self::Finite{matrix,source}=>(matrix,&source.charge_parameters),
+            Self::Finite { matrix, charge_parameters, .. } => (matrix, charge_parameters),
         };
         GxtbResidentD4InputF32 {kernel_matrix,charge_parameters,atom_count:charge_parameters.len()}
     }
-    pub(super) fn classical(&self,ctx:&WebGpuContext,energy:&wgpu::Buffer,increments:&[f64])->Result<GxtbResidentClassicalGraph> {
-        match self {
-            Self::Bulk(plan)=>GxtbResidentClassicalGraph::periodic(ctx,energy,plan,increments),
-            Self::Finite{source,..}=>GxtbResidentClassicalGraph::new(ctx,energy,source,increments),
+    pub(super) fn classical(
+        &self,
+        ctx: &WebGpuContext,
+        energy: &wgpu::Buffer,
+        atomic_numbers: &[usize],
+        increments: &[f64],
+    ) -> Result<GxtbResidentClassicalGraph> {
+        let atm = match self {
+            Self::Bulk(plan) => &plan.atm,
+            Self::Finite { atm, .. } => atm,
+        };
+        if increments.len() != atomic_numbers.len() || increments.len() != self.input().atom_count {
+            return Err(Error::InvalidInput("invalid resident D4 increment extent".into()));
         }
+        let mut words = Vec::with_capacity(increments.len());
+        for (&z, &value) in atomic_numbers.iter().zip(increments) {
+            let i = z.wrapping_sub(1);
+            if SHELL_INCREMENT.get(i).map(|x| x.to_bits()) != Some(value.to_bits()) {
+                return Err(Error::InvalidInput("inconsistent g-xTB atomic increment".into()));
+            }
+            words.push(INCREMENT_WORDS[i]);
+        }
+        GxtbResidentClassicalGraph::from_atm(ctx, energy, atm, &words)
     }
 }
 pub(super) struct GxtbResidentClassicalGraph {
     pub(super) energy: wgpu::Buffer,
+    pub(super) atom_energy: wgpu::Buffer,
     atom: super::gxtb_resident_response::Step,
     total: super::gxtb_resident_response::Step,
 }
 
 impl GxtbResidentClassicalGraph {
+    #[cfg(test)]
     pub(super) fn new(
         context: &WebGpuContext,
         electronic_energy: &wgpu::Buffer,
@@ -142,19 +251,25 @@ impl GxtbResidentClassicalGraph {
         )?;
         Self::finish(context, electronic_energy, params, atom_energy, atom)
     }
-    fn periodic(context:&WebGpuContext,electronic_energy:&wgpu::Buffer,plan:&PeriodicD4,increments:&[f64])->Result<Self> {
-        let n=plan.charge_parameters.len();
-        if increments.len()!=n || increments.iter().any(|&x|!(x as f32).is_finite()) {
-            return Err(Error::InvalidInput("invalid periodic D4 atomic increments".into()));
+    fn from_atm(
+        context: &WebGpuContext,
+        electronic_energy: &wgpu::Buffer,
+        atm: &wgpu::Buffer,
+        increments: &[[f32; 2]],
+    ) -> Result<Self> {
+        let n = increments.len();
+        if electronic_energy.size() < size_of::<[f32; 2]>() as u64
+            || atm.size() != (2 * n * size_of::<[f32; 32]>()) as u64
+        {
+            return Err(Error::InvalidInput("invalid resident D4 energy buffers".into()));
         }
-        let inc=increments.iter().map(|&x|[x as f32,(x-f64::from(x as f32)) as f32]).collect::<Vec<_>>();
-        let inc=context.create_storage("periodic atomic increments",&inc)?;
-        let params=context.create_uniform("periodic classical energy parameters",&GxtbResidentClassicalParamsGpu{
+        let inc=context.create_storage("resident atomic increments",increments)?;
+        let params=context.create_uniform("resident classical energy parameters",&GxtbResidentClassicalParamsGpu{
             counts:[n as u32,0,0,0],damping:[0.0;4],screening:[0.0;4],cutoff:[0.0;4],
         });
-        let atom_energy=context.create_output::<[f32;2]>("periodic classical energy",n)?;
+        let atom_energy=context.create_output::<[f32;2]>("resident classical energy",n)?;
         let atom=super::gxtb_resident_response::Step::new(context,"gxtb_d4_lattice_energy_main",&[
-            (0,&params),(3,&inc),(4,&atom_energy),(7,&plan.atm)
+            (0,&params),(3,&inc),(4,&atom_energy),(7,atm)
         ],[(n as u32).div_ceil(64),1,1])?;
         Self::finish(context,electronic_energy,params,atom_energy,atom)
     }
@@ -163,7 +278,7 @@ impl GxtbResidentClassicalGraph {
         let energy=context.create_output::<[f32;4]>("resident final energy",1)?;
         let total=super::gxtb_resident_response::Step::new(context,"gxtb_resident_final_energy_main",
             &[(0,&params),(4,&atom_energy),(5,electronic_energy),(6,&energy)],[1,1,1])?;
-        Ok(Self{energy,atom,total})
+        Ok(Self { energy, atom_energy, atom, total })
     }
     pub(super) fn encode_static(&self,context:&WebGpuContext,encoder:&mut wgpu::CommandEncoder) {
         self.atom.encode(context,encoder);
@@ -558,10 +673,169 @@ mod tests {
                 } else {
                     0.0
                 };
-            let error = (f64::from(actual[2]) + f64::from(actual[3]) - expected).abs();
-            assert!(error < 2.0e-7, "n={n} error={error:e}");
+            let energy = f64::from(actual[2]) + f64::from(actual[3]);
+            let error = (energy - expected).abs();
+            assert!(error < 2.0e-7, "n={n} actual={energy:e} expected={expected:e} error={error:e}");
             assert_eq!(&actual[..2], &actual[2..]);
             eprintln!("CLASSICAL_REDUCTION n={n} error={error:e}");
+        }
+        translated_triangle_response(&context);
+    }
+
+    fn translated_triangle_response(context: &WebGpuContext) {
+        use mctc::io::{Element, Structure};
+        use nalgebra::Point3;
+
+        // The CPU reference sees one triangle. The GPU copies are farther
+        // apart than the CN, pair and ATM cutoffs.
+        let triangle = Structure::new(
+            vec![Element::Carbon; 3],
+            vec![Point3::origin(), Point3::new(1.0, 0.0, 0.0), Point3::new(3.0, 3.0, -1.0)],
+        ).unwrap();
+        // Atoms 1 and 65 share a CN lane. At B and B+1 even the middle
+        // words coincide. The last two copies cross high and middle boundaries.
+        let n = 67;
+        let shift = (1_u64 << 52) as f64;
+        let b = shift + (1_u64 << 27) as f64;
+        let copies = [
+            ([1, 65, 66], Point3::new(16_777_216.0, shift, -shift)),
+            ([2, 3, 4], Point3::new(b, shift, -shift)),
+            ([5, 6, 7], Point3::new(shift - 1.0, shift - 1.0, -shift + 1.0)),
+            ([8, 9, 10], Point3::new(-b - 1.0, b - 1.0, -b + 1.0)),
+        ];
+        compare_triangle_response(context, &triangle, &copies, n, None, true);
+
+        // The long edge is j-k for owner zero. Its transverse components
+        // distinguish the CPU's two rounded additions from one exact dot product.
+        let eps = 1.0 / (1_u64 << 24) as f64;
+        let narrow = 1.0 / (1_u64 << 16) as f64;
+        let radius = 3.0 + eps + 1.0 / (1_u64 << 51) as f64;
+        let below = 1.0 - 1.0 / (1_u64 << 30) as f64;
+        let minimum = eps / 4.0;
+        for (x, y, z, cutoff, widths, included) in [
+            (3.0 + eps, 0.0, 0.0, 3.0, [0.0; 2], false),
+            (3.0, 0.0, 1.0 / 2048.0, 3.0, [0.0; 2], false),
+            (3.0, eps / 4.0, 0.0, 3.0, [0.0; 2], true),
+            // Both additions individually tie at 9. The even result is 9 each time.
+            (3.0, eps / 2.0, eps / 2.0, 3.0, [0.0; 2], true),
+            (3.0, 0.0, 0.0, 3.0, [eps; 2], false),
+            // The ATM onset rounds to the outer radius. Keep the pair cutoff hard.
+            (3.0, 0.0, 0.0, 3.0, [0.0, 1.0 / (1_u64 << 54) as f64], true),
+            (radius, 0.0, 0.0, radius, [0.0; 2], true),
+            (3.0 - eps / 2.0, 0.0, 0.0, 3.0, [eps; 2], true),
+            // The switch argument is 0.49609375 despite the rounded f32 midpoint.
+            (3.0 - narrow / 2.0 + eps, 0.0, 0.0, 3.0, [narrow; 2], true),
+            // The f32 squared distances match the lower bounds. The CPU excludes them.
+            (1.0e-6 * below, 0.0, 0.0, 2.0, [0.0; 2], false),
+            (minimum * below, 0.0, 0.0, 3.0, [0.0; 2], false),
+            // The pair at exactly 2^-26 is valid. Exclude the distant third atom.
+            (minimum, 0.0, 0.0, 2.0, [0.0; 2], false),
+        ] {
+            let boundary = Structure::new(
+                vec![Element::Carbon; 3],
+                vec![Point3::new(1.5, 2.0, 0.0), Point3::origin(), Point3::new(x, y, z)],
+            ).unwrap();
+            compare_triangle_response(
+                context, &boundary, &[([0, 1, 2], Point3::origin())], 3,
+                Some((cutoff, widths)), included,
+            );
+        }
+    }
+
+    fn compare_triangle_response(
+        context: &WebGpuContext,
+        triangle: &mctc::io::Structure,
+        copies: &[([usize; 3], nalgebra::Point3<f64>)],
+        n: usize,
+        boundary: Option<(f64, [f64; 2])>,
+        expect_atm: bool,
+    ) {
+        use crate::container::ContainerCache;
+        use crate::disp::d4::{D4Dispersion, RealspaceCutoff};
+        use mctc::io::{Element, Structure};
+        use nalgebra::Point3;
+
+        let shift = (1_u64 << 52) as f64;
+        let charges = ndarray::array![0.25, -0.125, -0.125];
+        let mut positions = (0..n)
+            .map(|i| Point3::new(1000.0 * i as f64, shift, -shift))
+            .collect::<Vec<_>>();
+        let mut states = vec![TestAtomMullikenStateGpu::zeroed(); n];
+        for (active, origin) in copies {
+            for (local, &i) in active.iter().enumerate() {
+                positions[i] = *origin + triangle.positions[local].coords;
+                states[i].charge_magnet[0] = charges[local] as f32;
+            }
+        }
+        let structure = Structure::new(vec![Element::Carbon; n], positions).unwrap();
+        let mut model = context.resident_d4_references(&structure).unwrap();
+        let mut reference = D4Dispersion::from_gxtb(triangle);
+        if let Some((radius, widths)) = boundary {
+            model.cutoff = RealspaceCutoff { cn: radius, disp2: radius, disp3: radius };
+            model.widths = widths;
+            reference = reference.with_cutoff(model.cutoff).unwrap()
+                .with_cutoff_widths(model.widths).unwrap();
+        }
+        let cpu = reference.d4srev_fixed_charge_derivative_components(triangle, &charges).unwrap();
+        let kernel = reference.prepare_d4srev_resident_f32(triangle, &mut ContainerCache::new()).unwrap();
+        let gradient = &cpu.two_body_pair_gradient + &cpu.two_body_cn_gradient + &cpu.atm_gradient;
+        let sigma = &cpu.two_body_pair_sigma + &cpu.two_body_cn_sigma + &cpu.atm_sigma;
+        let plan = context.finite_scf_dispersion(&structure, &model, true).unwrap();
+        let ScfDispersion::Finite { matrix, atm, status, derivatives: Some(d4), .. } = &plan
+            else { unreachable!() };
+        let state = context.create_storage("translated D4 charges", &states).unwrap();
+        let exchange = context.create_mutable_readback_storage("D4 exchange", &vec![0.5_f32; n]).unwrap();
+        let mut response = plan.finite_response(context, &state, n).unwrap();
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        let handoff = response.encode(context, &mut encoder, &exchange, n).unwrap();
+        let ticket = context.begin_readback_many(
+            encoder,
+            &[handoff, (status, 4), (matrix, 4 * n * n), (atm, 2 * n * 128), (&d4.atoms, 64 * n)],
+            "translated D4 triangle",
+        ).unwrap();
+        ticket.wait_decode(|data| {
+            let tail = response.decode(data[0])?;
+            assert_eq!(pod_slice_from_bytes::<f32>(tail, n, "exchange")?, vec![0.5; n]);
+            assert_eq!(pod_slice_from_bytes::<u32>(data[1], 1, "geometry status")?, &[0]);
+            let pair = pod_slice_from_bytes::<f32>(data[2], n * n, "pair matrix")?;
+            let records = pod_slice_from_bytes::<[f32; 32]>(data[3], 2 * n, "ATM")?;
+            let atoms = pod_slice_from_bytes::<[f32; 16]>(data[4], n, "D4 atoms")?;
+            assert_eq!(cpu.atm_energy != 0.0, expect_atm, "{boundary:?} CPU ATM={:e}", cpu.atm_energy);
+            for (active, origin) in copies {
+                let mut energy = 0.0;
+                for (a, &i) in active.iter().enumerate() {
+                    let cn = f64::from(atoms[i][4]);
+                    let expected_cn = cpu.coordination_numbers[a];
+                    let cn_error = (cn - expected_cn).abs();
+                    assert!(cn_error <= 2e-6,
+                        "CN {i} at {origin:?}, {boundary:?} actual={cn:e} expected={expected_cn:e} error={cn_error:e}");
+                    energy += f64::from(records[i][11]) + f64::from(records[n + i][11]);
+                    for (b, &j) in active.iter().enumerate() {
+                        let expected = kernel.kernel_matrix[3 * a + b];
+                        let actual = pair[n * i + j];
+                        let error = (actual - expected).abs();
+                        assert!(error <= 5e-5 * expected.abs(),
+                            "pair {i},{j} at {origin:?}, {boundary:?} actual={actual:e} expected={expected:e} error={error:e} CN=({:e},{:e}) expected CN=({:e},{:e})",
+                            atoms[i][4], atoms[j][4], expected_cn, cpu.coordination_numbers[b]);
+                    }
+                }
+                let error = (energy - cpu.atm_energy).abs();
+                assert!(error <= 1e-4 * cpu.atm_energy.abs(),
+                    "ATM at {origin:?}, {boundary:?} actual={energy:e} expected={:e} error={error:e}", cpu.atm_energy);
+            }
+            Ok(())
+        }).unwrap();
+        for (row, &value) in response.values.iter().enumerate() {
+            let expected = if row < 3 * n {
+                copies.iter()
+                    .find_map(|(active, _)| active.iter().position(|&i| i == row / 3))
+                    .map_or(0.0, |a| gradient[[a, row % 3]])
+            } else {
+                copies.len() as f64 * sigma[[row / 3 - n, row % 3]]
+            };
+            let error = (f64::from(value) - expected).abs();
+            assert!(error <= 5e-8 + 5e-5 * expected.abs(),
+                "D4 row {row}, {boundary:?} actual={value:e} expected={expected:e} error={error:e}");
         }
     }
 

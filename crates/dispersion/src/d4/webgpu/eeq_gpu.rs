@@ -65,19 +65,11 @@ impl Kernels {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        #[cfg(feature = "precompiled-shaders")]
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("EEQ2019 projected CG and response SPIR-V"),
-            source: wgpu::util::make_spirv(crate::webgpu::precompiled_spv("d4_eeq2019")),
-        });
-        #[cfg(not(feature = "precompiled-shaders"))]
-        let module = {
-            let source = include_str!("../shaders/eeq2019.wgsl");
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("EEQ2019 projected CG and response"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            })
-        };
+        let module = crate::webgpu::shader_module!(
+            device,
+            "d4_eeq2019",
+            include_str!("../shaders/eeq2019.wgsl"),
+        );
         let pipelines = ENTRIES
             .iter()
             .map(|name| {

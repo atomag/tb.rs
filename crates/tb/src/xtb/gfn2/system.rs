@@ -54,7 +54,7 @@ impl Gfn2System {
             common: XtbCommon {
                 basis,
                 h0,
-                dispersion,
+                dispersion: dispersion.into(),
                 max_iter: 250,
                 mixer_damping: 0.4,
                 interactions: InteractionList::new(),
@@ -67,7 +67,7 @@ impl Gfn2System {
 
     pub(crate) fn without_dispersion(structure: &Structure) -> Result<Self> {
         let mut system = Self::new(structure)?;
-        system.common.dispersion = DispersionCorrection::None;
+        system.common.dispersion = DispersionCorrection::None.into();
         Ok(system)
     }
 
@@ -160,9 +160,9 @@ impl PreparedXtbSystem for Gfn2System {
         let repulsion_energy = self.repulsion.get_energy(structure);
         let context = Context::default();
         let mut dispersion_cache = ContainerCache::new();
-        self.dispersion.update(structure, &mut dispersion_cache)?;
-        let dispersion_energy = self
-            .dispersion
+        let dispersion = self.dispersion.host(structure)?;
+        dispersion.update(structure, &mut dispersion_cache)?;
+        let dispersion_energy = dispersion
             .non_scf_energy(structure, &mut dispersion_cache)?;
         let mut interaction_cache = ContainerCache::new();
         self.interactions

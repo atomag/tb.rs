@@ -17,3 +17,6 @@ input = ["dep:toml"]
 
 [lib]
 doctest = false
+
+[lints]
+workspace = true

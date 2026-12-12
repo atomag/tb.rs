@@ -137,6 +137,10 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
             ));
         };
         let gxtb_dispersion = gxtb.dispersion.as_ref();
+        let components = gxtb.pre_scf_components.as_deref().ok_or_else(|| {
+            Error::InvalidInput("Fock response requires prepared g-xTB components".into())
+        })?;
+        let basis = &components.acp_basis;
         let response = gxtb_density_response_state(
             wfn,
             d_density,
@@ -146,21 +150,21 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
         );
         let mut fock = Array2::<Real>::zeros((nao, nao));
         if sectors.potential {
-            let mut scratch = ScfScratch::new(mol, &calc.basis, nao, 1);
-            scratch.ensure_scc_potential(mol, &calc.basis, 1);
+            let mut scratch = ScfScratch::new(mol, basis, nao, 1);
+            scratch.ensure_scc_potential(mol, basis, 1);
             scratch.scc_potential.reset();
             let mut hooks = crate::xtb::gxtb::scf::hooks::GxtbScfHooks::new(
                 &gxtb.aes,
                 &mut gxtb.shell_tb_runtime,
                 &gxtb.spin_polarization,
-                gxtb.pre_scf_components.as_deref(),
+                Some(components),
                 &gxtb.model,
                 &mut gxtb.model_cache,
             );
             hooks.add_potential_response(
                 crate::scf::model::ScfMethodInput {
                     structure: mol,
-                    basis: &calc.basis,
+                    basis,
                     wavefunction: wfn,
                 },
                 &response,
@@ -189,7 +193,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
             }
             crate::scf::fock::prepare_shell_potential_for_fock(
                 &mut scratch.scc_potential,
-                &calc.basis,
+                basis,
                 mol,
             );
             let zero_h0 = Array2::<Real>::zeros((nao, nao));
@@ -198,7 +202,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
                 &zero_h0,
                 &geometry.integrals.overlap,
                 &scratch.scc_potential,
-                &calc.basis,
+                basis,
                 0,
                 1.0,
                 &geometry.integrals,
@@ -209,7 +213,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
         if sectors.exchange {
             let delta = gxtb_exchange_jvp(
                 mol,
-                &calc.basis,
+                basis,
                 &geometry.integrals.overlap,
                 wfn,
                 &response,
@@ -345,6 +349,10 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
             ));
         };
         let gxtb_dispersion = gxtb.dispersion.as_ref();
+        let components = gxtb.pre_scf_components.as_deref().ok_or_else(|| {
+            Error::InvalidInput("Fock response requires prepared g-xTB components".into())
+        })?;
+        let basis = &components.acp_basis;
         let response = gxtb_unrestricted_density_response_state(
             wfn,
             d_density,
@@ -357,21 +365,21 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
             Array2::<Real>::zeros((nao, nao)),
         ];
         if sectors.potential {
-            let mut scratch = ScfScratch::new(mol, &calc.basis, nao, 2);
-            scratch.ensure_scc_potential(mol, &calc.basis, 2);
+            let mut scratch = ScfScratch::new(mol, basis, nao, 2);
+            scratch.ensure_scc_potential(mol, basis, 2);
             scratch.scc_potential.reset();
             let mut hooks = crate::xtb::gxtb::scf::hooks::GxtbScfHooks::new(
                 &gxtb.aes,
                 &mut gxtb.shell_tb_runtime,
                 &gxtb.spin_polarization,
-                gxtb.pre_scf_components.as_deref(),
+                Some(components),
                 &gxtb.model,
                 &mut gxtb.model_cache,
             );
             hooks.add_potential_response(
                 crate::scf::model::ScfMethodInput {
                     structure: mol,
-                    basis: &calc.basis,
+                    basis,
                     wavefunction: wfn,
                 },
                 &response,
@@ -400,7 +408,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
             }
             crate::scf::fock::prepare_shell_potential_for_fock(
                 &mut scratch.scc_potential,
-                &calc.basis,
+                basis,
                 mol,
             );
             let zero_h0 = Array2::<Real>::zeros((nao, nao));
@@ -409,7 +417,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
                 &zero_h0,
                 &geometry.integrals.overlap,
                 &scratch.scc_potential,
-                &calc.basis,
+                basis,
                 &geometry.integrals,
                 &geometry.sparse_kernel_cache,
             )?;
@@ -421,7 +429,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
         if sectors.exchange {
             let delta = gxtb_exchange_jvp_unrestricted(
                 mol,
-                &calc.basis,
+                basis,
                 &geometry.integrals.overlap,
                 wfn,
                 &response,

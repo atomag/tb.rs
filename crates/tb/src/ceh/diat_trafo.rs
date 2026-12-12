@@ -931,6 +931,96 @@ fn d_harmtr(
     }
 }
 
+/// Apply only the entries that change in the bond frame. For each matched
+/// magnetic component the correction is (k - 1) B <B,S>, where B = u vᵀ.
+/// Differentiate both occurrences of B for motion and only S for charges.
+/// The reference uses different transverse frames at a pole.
+pub(crate) fn scale_gxtb_bond_derivatives(
+    overlap: &mut Array2<Real>,
+    gradient: &mut Array3<Real>,
+    left: &mut Array2<Real>,
+    right: &mut Array2<Real>,
+    vector: &[Real; 3],
+    scales: [Real; 3],
+    shells: [usize; 2],
+) {
+    let [nj, ni] = shells;
+    let maxl = nj.max(ni).saturating_sub(1).min(2);
+    let dim = SDIM[maxl];
+    let length = vector.iter().map(|x| x * x).sum::<Real>().sqrt();
+    if (vector[2] / length).abs() == 1.0 {
+        let [sigma, pi, delta] = scales;
+        diat_trafo_grad_tblite_source(
+            overlap, gradient, vector, sigma, pi, delta, nj.min(3), ni.min(3),
+        );
+        for block in [left, right] {
+            diat_trafo_gxtb_ordered(block, vector, sigma, pi, delta, nj, ni);
+        }
+        return;
+    }
+    let mut rotation = Array1::zeros(3 * dim * dim);
+    let mut derivative = Array1::zeros(3 * dim * dim);
+    d_harmtr(maxl, vector, &mut rotation, &mut derivative);
+
+    // Rotations preserve angular momentum. A single d × d block holds at most 25 entries.
+    for lj in 0..nj.min(3) {
+        for li in 0..ni.min(3) {
+            let rows = lj * lj..(lj + 1) * (lj + 1);
+            let cols = li * li..(li + 1) * (li + 1);
+            let mut correction = [[0.0; 6]; 25];
+            let width = cols.len();
+            let common = li.min(lj);
+            for index in 0..=2 * common {
+                let a = lj * (lj + 1) + index - common;
+                let b = li * (li + 1) + index - common;
+                let scale = scales[index.abs_diff(common)] - 1.0;
+                let mut projection = [0.0; 6];
+                let mut basis = [[0.0; 4]; 25];
+                for (j, row) in rows.clone().enumerate() {
+                    for (i, col) in cols.clone().enumerate() {
+                        let u = rotation[row * dim + a];
+                        let v = rotation[col * dim + b];
+                        let entry = &mut basis[j * width + i];
+                        entry[0] = u * v;
+                        let s = overlap[[row, col]];
+                        projection[0] += entry[0] * s;
+                        for axis in 0..3 {
+                            let db = derivative[flat3(axis, row, a, dim)] * v
+                                + u * derivative[flat3(axis, col, b, dim)];
+                            entry[axis + 1] = db;
+                            projection[axis + 1] += db * s + entry[0] * gradient[[axis, row, col]];
+                        }
+                        projection[4] += entry[0] * left[[row, col]];
+                        projection[5] += entry[0] * right[[row, col]];
+                    }
+                }
+                for value in &mut projection {
+                    *value *= scale;
+                }
+                for k in 0..rows.len() * width {
+                    for z in 0..6 {
+                        correction[k][z] += basis[k][0] * projection[z];
+                    }
+                    for z in 1..4 {
+                        correction[k][z] += basis[k][z] * projection[0];
+                    }
+                }
+            }
+            for (j, row) in rows.clone().enumerate() {
+                for (i, col) in cols.clone().enumerate() {
+                    let delta = correction[j * width + i];
+                    overlap[[row, col]] += delta[0];
+                    for axis in 0..3 {
+                        gradient[[axis, row, col]] += delta[axis + 1];
+                    }
+                    left[[row, col]] += delta[4];
+                    right[[row, col]] += delta[5];
+                }
+            }
+        }
+    }
+}
+
 /// Gradient of diatomic frame scaled overlap transformation
 ///
 /// Computes both the transformed overlap and its derivative w.r.t.
@@ -1317,6 +1407,38 @@ fn diat_trafo_grad_tblite_source_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bond_projections_match_ordered_derivatives() {
+        for vector in [[1.2, -0.7, 0.4], [-0.5, 1.2, 0.0], [0.0, 0.0, -2.0], [0.01, -0.02, 3.0]] {
+            for nj in 1..=4 {
+                for ni in 1..=4 {
+                    let (m, n) = (SDIM[nj - 1], SDIM[ni - 1]);
+                    let mut s = Array2::from_shape_fn((m, n), |(i, j)| ((i * n + j) as f64).cos());
+                    let mut g = Array3::from_shape_fn((3, m, n), |(d, i, j)| {
+                        ((d * m * n + i * n + j) as f64).sin()
+                    });
+                    let mut l = s.mapv(|x| 0.2 - x);
+                    let mut r = s.mapv(|x| 2.0 * x);
+                    let (mut value, mut grad, mut a, mut b) = (s.clone(), g.clone(), l.clone(), r.clone());
+                    diat_trafo_grad_tblite_source(
+                        &mut value, &mut grad, &vector, 1.7, -0.4, 2.3, nj.min(3), ni.min(3),
+                    );
+                    for block in [&mut a, &mut b] {
+                        diat_trafo_gxtb_ordered(block, &vector, 1.7, -0.4, 2.3, nj, ni);
+                    }
+                    scale_gxtb_bond_derivatives(
+                        &mut s, &mut g, &mut l, &mut r, &vector, [1.7, -0.4, 2.3], [nj, ni],
+                    );
+                    for (x, y) in s.iter().chain(&g).chain(&l).chain(&r)
+                        .zip(value.iter().chain(&grad).chain(&a).chain(&b))
+                    {
+                        assert!((x - y).abs() < 1e-12, "{nj} {ni} {vector:?} {x} vs {y}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_diat_trafo_matches_gxtb_binary_water_oh_block() {

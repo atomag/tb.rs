@@ -28,11 +28,20 @@ cargo build --locked --offline --release -p tb-cli   # target/release/tb
 target/release/tb energy -m gxtb water.xyz
 ```
 
-Validate with [cargo-nextest](https://nexte.st), which stops any test that runs past 300 s. The second command runs the GPU tests and needs a WebGPU adapter.
+By default, native WebGPU builds require Slang 2026.13 to compile shaders to SPIR-V.
+Set `SLANGC=/path/to/slangc` if `slangc` is outside `PATH`.
+On Metal, wgpu uses Naga to translate SPIR-V to Metal Shading Language.
+
+Browser builds (WebAssembly) use the checked-in WGSL shaders.
+Set `TB_SHADER_TARGET=wgsl` to use these shaders on native targets.
+Native builds never switch to WGSL automatically.
+
+Run the workspace and WebGPU tests together with [cargo-nextest](https://nexte.st) 0.9.100 or later.
+The suite needs a WebGPU adapter. The 120-second limit applies to the complete run after compilation.
+Each test process uses one CPU worker in this command.
 
 ```sh
-cargo nextest run --locked --offline --workspace
-cargo nextest run --locked --offline -p tb --features webgpu --lib
+TB_THREADS=1 cargo nextest run --locked --offline --workspace --features tb/webgpu,dispersion/webgpu --no-fail-fast
 ```
 
 Calculations use all available cores unless `TB_THREADS=<n>` is set; `TB_THREADS=1` runs serially.

@@ -661,7 +661,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
         &accuracy.gxtb_execution,
         &accuracy.gxtb_adapter,
     )?;
-    calc.dispersion.update(mol, &mut runtime.dispersion_cache)?;
+    calc.dispersion.host(mol)?.update(mol, &mut runtime.dispersion_cache)?;
     let interaction_kernel = prepare_quadratic_interaction_kernel(mol, calc, &mut runtime.interaction_cache)?;
     let interaction_geometry = if interaction_kernel.is_some() {
         Some(calc.interactions
@@ -882,7 +882,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
         // 4. Evaluate D4S-rev dispersion mixed derivative.
         let mut disp_gradient = Array2::<Real>::zeros((mol.natoms, 3));
         let mut disp_sigma = Array2::<Real>::zeros((3, 3));
-        calc.dispersion.accumulate_scf_gradient_sigma_response(
+        calc.dispersion.host(mol)?.accumulate_scf_gradient_sigma_response(
             mol,
             &mut dispersion_cache,
             wfn,
@@ -1233,7 +1233,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
         &accuracy.gxtb_execution,
         &accuracy.gxtb_adapter,
     )?;
-    calc.dispersion.update(mol, &mut runtime.dispersion_cache)?;
+    calc.dispersion.host(mol)?.update(mol, &mut runtime.dispersion_cache)?;
     let interaction_kernel = prepare_quadratic_interaction_kernel(mol, calc, &mut runtime.interaction_cache)?;
     let interaction_geometry = if interaction_kernel.is_some() {
         Some(calc.interactions
@@ -1448,7 +1448,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
 
         let mut disp_gradient = Array2::<Real>::zeros((mol.natoms, 3));
         let mut disp_sigma = Array2::<Real>::zeros((3, 3));
-        calc.dispersion.accumulate_scf_gradient_sigma_response(
+        calc.dispersion.host(mol)?.accumulate_scf_gradient_sigma_response(
             mol,
             &mut dispersion_cache,
             wfn,

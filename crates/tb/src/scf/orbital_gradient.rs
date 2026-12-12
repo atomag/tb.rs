@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
-use ndarray::{Array2, ArrayView2};
+use algebra::blas::{gemm_into, gemm_update_into};
+use ndarray::{linalg::general_mat_mul, Array2, ArrayView2, ArrayViewMut2, Axis};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct OrbitalGradientStats {
@@ -37,9 +38,20 @@ pub(crate) fn commutator_orbital_gradient(
     Ok(&f_p_s - &f_p_s.t())
 }
 
-/// Restricted integer-occupation stationarity in occupied-factor form.
-/// R=F C_o-S C_o(C_o^T F C_o) avoids the dense FPS-SPF products and never
-/// subtracts two rounded density matrices. No occupied rank is truncated.
+/// The physical operator uses the upper triangle even when an entry is zero.
+/// Rejected builds still need the original lower triangle for DIIS.
+fn copy_physical_fock(fock: ArrayView2<'_, f64>, mut full: ArrayViewMut2<'_, f64>) {
+    for i in 0..fock.nrows() {
+        full[[i, i]] = fock[[i, i]];
+        for j in i + 1..fock.ncols() {
+            let value = fock[[i, j]];
+            full[[i, j]] = value;
+            full[[j, i]] = value;
+        }
+    }
+}
+
+/// Restricted integer-occupation residual FC - SC(C^T FC).
 pub(crate) fn occupied_stationarity_max(
     fock: ArrayView2<'_, f64>,
     coefficients: ArrayView2<'_, f64>,
@@ -55,25 +67,91 @@ pub(crate) fn occupied_stationarity_max(
             "invalid occupied subspace extent".into(),
         ));
     }
-    let c = coefficients.slice(ndarray::s![.., ..occupied]);
-    let fc = fock.dot(&c);
-    let sc = overlap.dot(&c);
-    let projected = c.t().dot(&fc);
-    let residual = fc - sc.dot(&projected);
-    if !residual.iter().all(|value| value.is_finite()) {
-        return Err(Error::Numerical(
-            "nonfinite occupied stationarity residual".into(),
-        ));
+    // split_at preserves the column stride for a single occupied orbital.
+    // Both C and its transpose then satisfy the dense BLAS layout contract.
+    let (c, _) = coefficients.split_at(Axis(1), occupied);
+    let fock_len = n * n;
+    let projection_len = (n + occupied) * occupied;
+    let mut workspace = vec![0.0; fock_len.max(projection_len)];
+    let mut full = ArrayViewMut2::from_shape((n, n), &mut workspace[..fock_len])
+        .map_err(|e| Error::Linalg(e.to_string()))?;
+    copy_physical_fock(fock, full.view_mut());
+    let mut residual = Array2::zeros((n, occupied));
+    let error = |e: algebra::Error| Error::Linalg(e.to_string());
+    gemm_into(full.view(), c, residual.view_mut()).map_err(error)?;
+
+    // After FC, SC and C^T FC share the Fock workspace. Both matrices
+    // need contiguous rows of the same width until the final update.
+    let products =
+        ArrayViewMut2::from_shape((n + occupied, occupied), &mut workspace[..projection_len])
+            .map_err(|e| Error::Linalg(e.to_string()))?;
+    let (mut sc, mut projected) = products.split_at(Axis(0), n);
+    gemm_into(overlap, c, sc.view_mut()).map_err(error)?;
+    gemm_into(c.t(), residual.view(), projected.view_mut()).map_err(error)?;
+    gemm_update_into(sc.view(), projected.view(), residual.view_mut(), -1.0, 1.0)
+        .map_err(error)?;
+    let mut maximum = 0.0_f64;
+    for &value in &residual {
+        if !value.is_finite() {
+            return Err(Error::Numerical(
+                "nonfinite occupied stationarity residual".into(),
+            ));
+        }
+        maximum = maximum.max(value.abs());
     }
-    Ok(residual.iter().map(|value| value.abs()).fold(0.0, f64::max))
+    Ok(maximum)
 }
 
-pub(crate) fn spin_orbital_gradient_stats(
+/// Keep the two ndarray products in (FP)S order with the stored density.
+/// The row-major Fock and both products share the layout of ndarray's dot.
+/// Process spins in sequence so one workspace serves both channels.
+pub(super) fn physical_commutator_max(
     focks: &[Array2<f64>],
     densities: &[Array2<f64>],
     overlap: ArrayView2<'_, f64>,
     nspin: usize,
-) -> Result<OrbitalGradientStats> {
+) -> Result<f64> {
+    let nspin = validate_channels(focks, densities, overlap, nspin)?;
+    let n = overlap.nrows();
+    let mut workspace = Array2::zeros((2 * n, n));
+    let (mut full, mut fp) = workspace.view_mut().split_at(Axis(0), n);
+    let mut maximum = 0.0_f64;
+    for spin in 0..nspin {
+        let fock = focks[spin].view();
+        let density = densities[spin].view();
+        validate_square_same_shape("orbital-gradient Fock", fock, n)?;
+        validate_square_same_shape("orbital-gradient density", density, n)?;
+        if !density.iter().all(|value| value.is_finite()) {
+            return Err(Error::Numerical("nonfinite stationarity density".into()));
+        }
+
+        copy_physical_fock(fock, full.view_mut());
+        general_mat_mul(1.0, &full, &density, 0.0, &mut fp);
+        // FP is the last reader of F. Overwrite F with FPS.
+        general_mat_mul(1.0, &fp, &overlap, 0.0, &mut full);
+        for i in 0..n {
+            // A nonfinite diagonal would give NaN in the full subtraction.
+            if !full[[i, i]].is_finite() {
+                return Err(Error::Numerical("nonfinite stationarity product".into()));
+            }
+            for j in 0..i {
+                let residual = full[[i, j]] - full[[j, i]];
+                if !residual.is_finite() {
+                    return Err(Error::Numerical("nonfinite stationarity commutator".into()));
+                }
+                maximum = maximum.max(residual.abs());
+            }
+        }
+    }
+    Ok(maximum)
+}
+
+fn validate_channels(
+    focks: &[Array2<f64>],
+    densities: &[Array2<f64>],
+    overlap: ArrayView2<'_, f64>,
+    nspin: usize,
+) -> Result<usize> {
     validate_square("orbital-gradient overlap", overlap)?;
     let nspin = nspin.max(1);
     if focks.len() < nspin || densities.len() < nspin {
@@ -84,6 +162,16 @@ pub(crate) fn spin_orbital_gradient_stats(
         )));
     }
 
+    Ok(nspin)
+}
+
+pub(crate) fn spin_orbital_gradient_stats(
+    focks: &[Array2<f64>],
+    densities: &[Array2<f64>],
+    overlap: ArrayView2<'_, f64>,
+    nspin: usize,
+) -> Result<OrbitalGradientStats> {
+    let nspin = validate_channels(focks, densities, overlap, nspin)?;
     if nspin == 2 {
         let (ch0, ch1) = crate::parallel::join_pair(
             || {
@@ -178,6 +266,33 @@ mod tests {
     }
 
     #[test]
+    fn occupied_residual_matches_explicit_projection() {
+        // The physical Fock excludes the unrelated lower triangle.
+        let f = array![[1.0, 0.2, 0.1], [9.0, 2.0, -0.1], [8.0, 7.0, 3.0]];
+        let s = array![[1.0, 0.0, 0.2], [0.0, 1.0, -0.1], [0.2, -0.1, 1.0]];
+        let c = Array2::eye(3);
+        let r = occupied_stationarity_max(f.view(), c.view(), s.view(), 2).unwrap();
+        assert!((r - 0.08).abs() < 1e-14);
+
+        // A single occupied vector nearly cancels its projection. Only an
+        // active nonfinite coefficient may invalidate this residual.
+        let f = array![[1.64, -0.48], [-0.48, 1.360000125]];
+        let mut c = array![[0.6, f64::NAN], [0.8, f64::NAN]];
+        let s = identity2();
+        let col = array![[0.6_f64], [0.8]];
+        let fc = f.dot(&col);
+        let reference = &fc - &s.dot(&col).dot(&col.t().dot(&fc));
+        let expected = reference.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        let actual = occupied_stationarity_max(f.view(), c.view(), s.view(), 1).unwrap();
+        assert!((actual - expected).abs() < 1e-14);
+        c[[0, 0]] = f64::NAN;
+        assert!(matches!(
+            occupied_stationarity_max(f.view(), c.view(), s.view(), 1),
+            Err(Error::Numerical(_))
+        ));
+    }
+
+    #[test]
     fn commutator_gradient_stats_cover_stationary_nonstationary_and_spin_channels() {
         {
             let fock = array![[1.0, 0.0], [0.0, 2.0]];
@@ -207,12 +322,49 @@ mod tests {
             assert!((stats.frobenius - 2.0_f64.sqrt()).abs() < 1.0e-14);
         }
         {
+            // Rounding the stored density can move the result across the gate.
+            // The NaN in the unused lower triangle must have no effect.
+            let focks = [array![[0.0, 5e-7], [f64::NAN, 0.0]]];
+            let mut densities = [array![[2.0, 0.0], [0.0, 0.0]]];
             let overlap = identity2();
-            let focks = vec![
+            let at_limit =
+                physical_commutator_max(&focks, &densities, overlap.view(), 1).unwrap();
+            assert_eq!(at_limit, 1e-6);
+            densities[0][[0, 0]] = 2.0000000000000004;
+            let above =
+                physical_commutator_max(&focks, &densities, overlap.view(), 1).unwrap();
+            assert!(above > 1e-6);
+            densities[0][[1, 1]] = f64::NAN;
+            assert!(matches!(
+                physical_commutator_max(&focks, &densities, overlap.view(), 1),
+                Err(Error::Numerical(_))
+            ));
+        }
+        {
+            // Each product entry is finite, but the pair difference overflows.
+            let focks = [array![[f64::MAX, 0.0], [0.0, -f64::MAX]]];
+            let densities = [Array2::ones((2, 2))];
+            assert!(matches!(
+                physical_commutator_max(&focks, &densities, identity2().view(), 1),
+                Err(Error::Numerical(_))
+            ));
+            assert!(matches!(
+                physical_commutator_max(
+                    &[array![[f64::MAX]]],
+                    &[array![[2.0]]],
+                    array![[1.0]].view(),
+                    1,
+                ),
+                Err(Error::Numerical(_))
+            ));
+        }
+        {
+            let overlap = identity2();
+            let mut focks = vec![
                 array![[0.0, 1.0], [1.0, 0.0]],
                 array![[2.0, 0.0], [0.0, 3.0]],
             ];
-            let densities = vec![
+            let mut densities = vec![
                 array![[1.0, 0.0], [0.0, 0.0]],
                 array![[0.0, 0.0], [0.0, 1.0]],
             ];
@@ -222,6 +374,23 @@ mod tests {
             assert!((stats.max_abs - 1.0).abs() < 1.0e-14);
             assert!((stats.rms - 0.25_f64.sqrt()).abs() < 1.0e-14);
             assert!((stats.frobenius - 2.0_f64.sqrt()).abs() < 1.0e-14);
+
+            // Both channels contribute. The second has full rank and the
+            // larger maximum. An asymmetric S distinguishes the product order.
+            focks[1] = array![[2.0, 4.0], [4.0, 3.0]];
+            densities[1] = array![[1.0, 0.0], [0.0, 0.5]];
+            let overlap = array![[1.0, 0.375], [0.25, 1.0]];
+            let expected = spin_orbital_gradient_stats(&focks, &densities, overlap.view(), 2)
+                .unwrap()
+                .max_abs;
+            let actual = physical_commutator_max(&focks, &densities, overlap.view(), 2).unwrap();
+            assert_eq!(actual, expected);
+            focks.reverse();
+            densities.reverse();
+            assert_eq!(
+                physical_commutator_max(&focks, &densities, overlap.view(), 2).unwrap(),
+                expected
+            );
         }
     }
 }

@@ -1,18 +1,12 @@
 #[cfg(test)]
-use super::super::GxtbQvszpH0AtomPairOutputF32;
+use super::super::{GxtbQvszpH0AtomPairOutputF32, GxtbQvszpShellInputF32};
 use super::super::{
-    validate_gxtb_qvszp_h0_inputs_f32, validate_gxtb_qvszp_shell_inputs_f32, GxtbEhtShellF32,
-    GxtbQvszpAtomF32, GxtbQvszpH0AtomPairF32, GxtbQvszpH0PlanF32, GxtbQvszpShellInputF32,
+    validate_gxtb_qvszp_h0_inputs_f32, GxtbEhtShellF32, GxtbQvszpAtomF32,
+    GxtbQvszpH0AtomPairF32, GxtbQvszpH0PlanF32, GxtbQvszpShellF32,
 };
 use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct QvszpShellGpu {
-    offset_count_angular_atom: [u32; 4],
-}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -104,7 +98,7 @@ impl WebGpuContext {
     pub(super) fn gxtb_qvszp_h0_atom_pairs_buffer_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],
-        qvszp_shells: &[GxtbQvszpShellInputF32],
+        qvszp_shells: &[GxtbQvszpShellF32],
         eht_shells: &[GxtbEhtShellF32],
         atom_pairs: &[GxtbQvszpH0AtomPairF32],
         normalized: &[[f32; 4]],
@@ -113,27 +107,14 @@ impl WebGpuContext {
         if atom_pairs.is_empty() {
             return Ok((plan, None));
         }
-        let primitive_count = validate_gxtb_qvszp_shell_inputs_f32(atoms, qvszp_shells)?;
+        let primitive_count = plan.primitive_count;
         if normalized.len() != primitive_count {
             return Err(Error::InvalidInput(
                 "resident H0 normalized q-vSZP primitives disagree with the shell inputs".into(),
             ));
         }
 
-        let mut qvszp_shell_records = Vec::with_capacity(qvszp_shells.len());
-        let mut next_primitive = 0_usize;
-        for shell in qvszp_shells {
-            let offset = to_u32(next_primitive, "resident H0 q-vSZP primitive offset")?;
-            next_primitive += shell.primitives.len();
-            let count = to_u32(
-                shell.primitives.len(),
-                "resident H0 q-vSZP shell primitive count",
-            )?;
-            qvszp_shell_records.push(QvszpShellGpu {
-                offset_count_angular_atom: [offset, count, shell.angular, shell.atom],
-            });
-        }
-
+        let qvszp_shell_records = qvszp_shells.iter().map(GxtbQvszpShellF32::layout).collect::<Vec<_>>();
         let pair_count = plan.pair_count;
         let mut pair_key = Vec::with_capacity(qvszp_shells.len() + atom_pairs.len() + 1);
         pair_key.push([
@@ -473,7 +454,7 @@ impl WebGpuContext {
         let (plan, hamiltonian_output) =
             self.gxtb_qvszp_h0_atom_pairs_buffer_f32(
                 atoms,
-                qvszp_shells,
+                &super::super::fixture_shell_layout(qvszp_shells)?,
                 eht_shells,
                 atom_pairs,
                 &super::super::gxtb_qvszp_normalized_primitives_f32(atoms, qvszp_shells)?,

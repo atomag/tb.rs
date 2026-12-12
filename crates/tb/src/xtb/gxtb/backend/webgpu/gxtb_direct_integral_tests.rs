@@ -15,6 +15,7 @@ struct IntegralParams {
 struct IntegralPair {
     indices: [u32; 4],
     image: [i32; 4],
+    mode: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -78,6 +79,7 @@ impl IntegralFixture {
                     let lr = f.shells[row][3] as usize;
                     let lc = f.shells[col][3] as usize;
                     f.pairs.push(IntegralPair {
+                        mode: 0,
                         indices: [
                             row as u32,
                             col as u32,
@@ -94,6 +96,7 @@ impl IntegralFixture {
         // Central onsite and a same-atom image remain genuine integral tasks.
         for image in [[0; 4], [1, 0, 0, 0]] {
             f.pairs.push(IntegralPair {
+                mode: 0,
                 indices: [2, 2, f.cart_count as u32, f.sph_count as u32],
                 image,
             });
@@ -168,7 +171,7 @@ impl<'a> IntegralGraph<'a> {
             .pairs
             .iter()
             .map(|pair| ResponsePair {
-                info: [pair.indices[0], pair.indices[1], 0, 0],
+                info: [pair.indices[0], pair.indices[1], pair.mode, 0],
                 image_scale: pair.image,
             })
             .collect::<Vec<_>>();
@@ -190,7 +193,7 @@ impl<'a> IntegralGraph<'a> {
             f.sph_count + 1
         ];
         for pair in &f.pairs {
-            let count = 19
+            let count = (f.params.values[2] as usize / 49)
                 * (2 * f.shells[pair.indices[0] as usize][3] as usize + 1)
                 * (2 * f.shells[pair.indices[1] as usize][3] as usize + 1);
             let first = pair.indices[3] as usize;
@@ -330,7 +333,7 @@ fn reference_gradients(f: &IntegralFixture, p: IntegralPair, r: [f64; 3]) -> Vec
 #[test]
 fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivatives() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-    let f = IntegralFixture::new();
+    let mut f = IntegralFixture::new();
     let graph = IntegralGraph::new(&context, &f);
     let (actual, status) = graph.run();
     assert_eq!(status, 0);
@@ -388,7 +391,9 @@ fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivativ
     );
     assert!(actual[..f.sph_count].iter().any(|j| j.g[1].abs() > 0.01));
     let before = context.telemetry.snapshot();
-    assert_eq!(graph.run(), (actual, 0));
+    let (repeat, status) = graph.run();
+    assert_eq!(status, 0);
+    assert_eq!(repeat, actual);
     let io = context.telemetry.snapshot().delta_since(before);
     assert_eq!(io.upload_bytes, 0);
     assert_eq!(io.buffer_allocations, 0);
@@ -396,4 +401,80 @@ fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivativ
         "DIRECT_WGSL integral_jets pairs={} values={maxv:e} gradients={maxg:e} basis={maxq:e}",
         f.pairs.len()
     );
+    // Compare the compact overlap and selective normal paths to the full
+    // oracle above. Skipped pairs must leave the poisoned destination intact.
+    for role in [1, 2, 3] {
+        let width = if role == 2 { 19 } else { 1 };
+        f.params.values = [25.0, (100 * width) as f32, (49 * width) as f32, role as f32];
+        f.cart_count = f.pairs.len() * 100 * width;
+        f.sph_count = f.pairs.len() * 49 * width;
+        for (k, pair) in f.pairs.iter_mut().enumerate() {
+            pair.mode = if role == 3 { 0 } else { [1, 2, 16, 7, u32::MAX][k % 5] };
+            pair.indices[3] = (k * 49 * width) as u32;
+        }
+        let (result, code) = IntegralGraph::new(&context, &f).run();
+        assert_eq!(code, 0);
+        for (k, pair) in f.pairs.iter().enumerate() {
+            let live = match role {
+                1 => matches!(pair.mode, 1 | 7),
+                2 => matches!(pair.mode, 2 | 16 | 7),
+                _ => true,
+            };
+            let size = |i: u32| 2 * f.shells[i as usize][3] as usize + 1;
+            for j in 0..size(pair.indices[0]) * size(pair.indices[1]) {
+                let jet = result[k * 49 * width + j * width];
+                if live {
+                    assert_eq!(jet, actual[k * SPH_STRIDE + j * 19]);
+                } else {
+                    assert!(jet.g[0].is_nan());
+                }
+            }
+        }
+        assert_eq!(result[f.sph_count], actual[actual.len() - 1]);
+    }
+    super::super::super::physical::assert_molecular_windows(&context).unwrap();
+    assert_field_strain(&context).unwrap();
+}
+
+// The same single image can represent either boundary. Only the periodic
+// field derivative contributes strain. The integral derivative is separate.
+fn assert_field_strain(context: &WebGpuContext) -> Result<()> {
+    let params = context.create_uniform("field test parameters",
+        &[[2u32, 1, 1, 0], [1.0f32.to_bits(), 625.0f32.to_bits(), 0, 0]]);
+    let species = context.create_storage("field test species", &[0u32; 2])?;
+    let pairs = context.create_storage("field test pair", &[[0.0f32, 0.0, 1.0, 3.75]])?;
+    let shifts = context.create_storage("field test image", &[[0.0f32; 4]; 2])?;
+    let mut words = [[0.0f32; 4]; 7];
+    words[0][0] = 2.0;
+    words[5] = [1.0, 2.0, 3.0, 0.0];
+    let field = context.create_storage("field test coordinates", &words)?;
+    let mut weights = [[0.0f32; 2]; 6];
+    weights[1][0] = 1.0;
+    let adj = context.create_storage("field test adjoints", &weights)?;
+    let status = context.create_output::<u32>("field test status", 1)?;
+    let records = context.create_output::<[f32; 16]>("field test response", 2)?;
+    let evaluate = |finite: u32| {
+        let layout = context.create_uniform("field test layout", &[0, finite, 0, 0]);
+        let step = shader_step(context, "gxtb_periodic_h1_field_gradient_main", &[
+            (0, &params), (1, &species), (3, &pairs), (4, &shifts), (5, &field),
+            (6, &adj), (7, &records), (8, &layout), (9, &status),
+        ], [2, 1, 1]);
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        step.encode(context, &mut encoder);
+        context.submit(encoder.finish());
+        context.readback::<[f32; 16]>(&records, 2, "field response")
+    };
+    let periodic = evaluate(0)?;
+    let molecule = evaluate(1)?;
+    assert_eq!(context.readback::<u32>(&status, 1, "field status")?, [0]);
+    for atom in 0..2 {
+        assert_eq!(&molecule[atom][..3], &periodic[atom][..3]);
+        assert_eq!(&molecule[atom][4..], &[0.0; 12]);
+    }
+    for a in 0..3 {
+        assert_ne!(molecule[1][a], 0.0);
+        assert_eq!(molecule[0][a], -molecule[1][a]);
+        for b in 0..3 { assert_ne!(periodic[1][4 + 4 * a + b], 0.0); }
+    }
+    Ok(())
 }

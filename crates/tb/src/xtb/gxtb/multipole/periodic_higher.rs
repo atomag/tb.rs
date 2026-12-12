@@ -39,6 +39,7 @@ fn window(r: Real, cutoff: [Real; 2]) -> (Real, Real) {
 }
 
 impl Electrostatics {
+    #[cfg(feature = "webgpu")]
     pub(crate) fn periodic_higher_rank_cutoff(&self) -> [Real; 2] {
         self.higher_rank_cutoff
     }

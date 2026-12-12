@@ -167,6 +167,10 @@ impl Gxtb {
     pub(super) fn model_for_structure(&self, structure: &Structure) -> Result<super::Model> {
         let mut model = match self.eeqbc_fragment.as_ref() {
             Some(spec) => super::Model::from_gxtb_tables_with_eeqbc_fragment(structure, spec.clone())?,
+            #[cfg(feature = "webgpu")]
+            None if self.execution.scf.uses_resident_scf()
+                && structure.periodic == mctc::io::PeriodicBoundary::None =>
+                super::Model::molecular_device_tables(structure)?,
             None => super::Model::from_gxtb_tables(structure)?,
         };
         model.set_local_response(self.local_response.clone());
@@ -284,6 +288,8 @@ impl Gxtb {
             structure,
             #[cfg(feature = "webgpu")]
             context.as_ref(),
+            #[cfg(feature = "webgpu")]
+            None,
         )? };
         let mut calculation=GxtbCalculation::from_system(
             self, system,
@@ -333,6 +339,7 @@ impl Gxtb {
         #[cfg(feature = "webgpu")] context: Option<
             &crate::scf::f32_native::WebGpuContext,
         >,
+        #[cfg(feature = "webgpu")] previous: Option<&GxtbSystem>,
     ) -> Result<GxtbSystem> {
         if structure.periodic == mctc::io::PeriodicBoundary::Bulk && self.gamma_exchange_truncation.is_none() {
             return Err(crate::error::Error::InvalidInput(
@@ -343,14 +350,48 @@ impl Gxtb {
         let device_system: Option<GxtbSystem> = {
             #[cfg(feature = "webgpu")]
             {
-                if let Some(context) = context.filter(|_| self.execution.scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired) {
+                if self.execution.scf.uses_resident_scf() {
+                    let context = context.ok_or_else(|| crate::error::Error::InvalidInput(
+                        "resident g-xTB preparation requires its calculation device".into(),
+                    ))?;
                     if !matches!(self.dispersion, GxtbDispersion::NativeRevD4) {
                         return Err(crate::error::Error::InvalidInput("resident preparation requires native revD4".into()));
                     }
                     let canonical = structure.central_cell_canonicalized()?;
-                    let model = self.model_for_structure(&canonical)?;
-                    let prepared = model.prepare_resident_pre_scf_components(&canonical, self.response_level, context)?;
-                    Some(GxtbSystem::from_prepared(&structure, canonical, prepared)?)
+                    let replay = previous.filter(|system| {
+                        let old = system.prepared_structure();
+                        canonical.periodic == mctc::io::PeriodicBoundary::None
+                            && old.periodic == canonical.periodic
+                            && old.total_charge == canonical.total_charge
+                            && old.elements == canonical.elements
+                    });
+                    let prepared = if let Some(system) = replay {
+                        system.stage_finite_update(context, &canonical)?
+                    } else {
+                        let model = self.model_for_structure(&canonical)?;
+                        model.prepare_resident_pre_scf_components(&canonical, self.response_level, context)?
+                    };
+                    let dispersion = match previous {
+                        Some(system) => {
+                            system.dispersion.resident()?;
+                            system.dispersion.rebuilt_for_geometry(&canonical)?
+                        }
+                        None => {
+                            let mut source = context.resident_d4_references(&canonical)?;
+                            if let Some((cutoff, widths)) = self.dispersion_cutoff {
+                                source.cutoff = cutoff;
+                                source.widths = widths;
+                            }
+                            crate::disp::d4::SystemDispersion::Resident(std::sync::Arc::new(source))
+                        }
+                    };
+                    let mut system = GxtbSystem::from_parts(
+                        &structure, canonical, std::sync::Arc::new(prepared), dispersion,
+                    )?;
+                    if structure.periodic == mctc::io::PeriodicBoundary::None {
+                        system.bind_finite_reader(context);
+                    }
+                    Some(system)
                 } else {
                     None
                 }
@@ -369,7 +410,7 @@ impl Gxtb {
             GxtbSystem::from_prepared(&structure, canonical, prepared)?
         };
         match &self.dispersion {
-            GxtbDispersion::None => system.dispersion = crate::disp::DispersionCorrection::None,
+            GxtbDispersion::None => system.dispersion = crate::disp::DispersionCorrection::None.into(),
             GxtbDispersion::NativeRevD4 => {},
             GxtbDispersion::D3(parameters) => {
                 system.dispersion = dispersion::d3::D3Dispersion::new(parameters.clone(), &structure)?.into();
@@ -381,7 +422,9 @@ impl Gxtb {
                     "explicit g-xTB dispersion cutoffs require native revD4".into(),
                 ));
             }
-            system = system.with_dispersion_cutoff(cutoff, widths)?;
+            if !cfg!(feature = "webgpu") || !self.execution.scf.uses_resident_scf() {
+                system = system.with_dispersion_cutoff(cutoff, widths)?;
+            }
         }
         if self.spin_polarized {
             system = system.with_spin_polarization(&structure);

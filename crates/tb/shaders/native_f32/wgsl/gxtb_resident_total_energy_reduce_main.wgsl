@@ -28,13 +28,23 @@ struct EnergyParams_std140_0
 
 @binding(9) @group(0) var<storage, read_write> partials_0 : array<vec2<f32>>;
 
+@binding(10) @group(0) var<storage, read> metadata_0 : array<u32>;
+
+@binding(11) @group(0) var<storage, read> exchange_alpha_0 : array<f32>;
+
+@binding(12) @group(0) var<storage, read> exchange_beta_0 : array<f32>;
+
+@binding(7) @group(0) var<storage, read_write> total_energy_0 : array<vec2<f32>>;
+
+@binding(13) @group(0) var<storage, read> classical_atom_0 : array<vec2<f32>>;
+
+@binding(14) @group(0) var<storage, read> repulsion_d4_0 : array<vec2<f32>>;
+
 @binding(4) @group(0) var<storage, read> potential_energy_0 : array<vec2<f32>>;
 
 @binding(5) @group(0) var<storage, read> exchange_energy_0 : array<f32>;
 
 @binding(6) @group(0) var<storage, read> extra_energy_0 : array<vec2<f32>>;
-
-@binding(7) @group(0) var<storage, read_write> total_energy_0 : array<vec2<f32>>;
 
 struct CompensatedF32_0
 {
@@ -169,60 +179,156 @@ fn gxtb_resident_total_energy_partial_main( _S6 : computeInput_0, @builtin(workg
     return;
 }
 
-fn exchange_energy_length_0() -> u32
+fn add_scalar_0( value_2 : CompensatedF32_0,  scalar_0 : f32) -> CompensatedF32_0
 {
-    var _S18 : vec2<u32> = vec2<u32>(arrayLength(&exchange_energy_0), 4);
-    return _S18.x;
+    return add_ds_0(value_2, make_ds_0(scalar_0, 0.0f));
 }
 
 @compute
 @workgroup_size(256, 1, 1)
-fn gxtb_resident_total_energy_reduce_main(@builtin(local_invocation_id) local_1 : vec3<u32>)
+fn gxtb_resident_atom_total_energy_main(@builtin(workgroup_id) group_1 : vec3<u32>, @builtin(local_invocation_id) local_1 : vec3<u32>)
+{
+    var offset_1 : u32;
+    var _S18 : u32 = group_1.x;
+    var _S19 : u32 = local_1.x;
+    var _S20 : u32 = metadata_0[i32(1)];
+    var _S21 : u32 = _S20 + _S18;
+    var _S22 : u32 = metadata_0[_S21];
+    var _S23 : u32 = metadata_0[_S21 + u32(1)];
+    var _S24 : bool = (((params_0.extra_count_0) >> (u32(8)))) != u32(0);
+    var value_3 : CompensatedF32_0 = make_ds_0(0.0f, 0.0f);
+    var slot_0 : u32 = _S22;
+    for(;;)
+    {
+        if(slot_0 < _S23)
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S25 : u32 = metadata_0[i32(0)] + u32(8) * metadata_0[_S20 + slot_0];
+        var _S26 : u32 = metadata_0[_S25 + u32(2)];
+        var _S27 : u32 = metadata_0[_S25 + u32(3)];
+        offset_1 = _S19;
+        for(;;)
+        {
+            if(offset_1 < (params_0.n_0 * _S27))
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S28 : u32 = offset_1 / _S27;
+            var _S29 : u32 = _S28 * params_0.n_0 + _S26;
+            var _S30 : u32 = offset_1 % _S27;
+            var _S31 : u32 = _S29 + _S30;
+            var _S32 : f32 = h0_0[_S31];
+            var _S33 : f32 = density_0[_S31];
+            var value_4 : CompensatedF32_0 = add_product_0(add_product_0(value_3, _S33, _S32), _S33, 0.5f * exchange_alpha_0[_S31]);
+            var value_5 : CompensatedF32_0;
+            if(_S24)
+            {
+                var _S34 : f32 = density_beta_0[_S31];
+                value_5 = add_product_0(add_product_0(value_4, _S34, _S32), _S34, 0.5f * exchange_beta_0[_S31]);
+            }
+            else
+            {
+                value_5 = value_4;
+            }
+            var offset_2 : u32 = offset_1 + u32(256);
+            value_3 = value_5;
+            offset_1 = offset_2;
+        }
+        slot_0 = slot_0 + u32(1);
+    }
+    partial_hi_0[_S19] = value_3.hi_0;
+    partial_lo_0[_S19] = value_3.lo_0;
+    workgroupBarrier();
+    offset_1 = u32(128);
+    for(;;)
+    {
+        if(offset_1 > u32(0))
+        {
+        }
+        else
+        {
+            break;
+        }
+        if(_S19 < offset_1)
+        {
+            var _S35 : u32 = _S19 + offset_1;
+            var _S36 : CompensatedF32_0 = add_ds_0(make_ds_0(partial_hi_0[_S19], partial_lo_0[_S19]), make_ds_0(partial_hi_0[_S35], partial_lo_0[_S35]));
+            partial_hi_0[_S19] = _S36.hi_0;
+            partial_lo_0[_S19] = _S36.lo_0;
+        }
+        workgroupBarrier();
+        offset_1 = offset_1 / u32(2);
+    }
+    if(_S19 == u32(0))
+    {
+        var _S37 : vec2<f32> = classical_atom_0[_S18];
+        var result_1 : CompensatedF32_0 = add_scalar_0(add_ds_0(add_ds_0(make_ds_0(partial_hi_0[i32(0)], partial_lo_0[i32(0)]), make_ds_0(total_energy_0[_S18].x, total_energy_0[_S18].y)), make_ds_0(_S37.x, _S37.y)), repulsion_d4_0[_S18].x);
+        total_energy_0[_S18] = vec2<f32>(result_1.hi_0, result_1.lo_0);
+    }
+    return;
+}
+
+fn exchange_energy_length_0() -> u32
+{
+    var _S38 : vec2<u32> = vec2<u32>(arrayLength(&exchange_energy_0), 4);
+    return _S38.x;
+}
+
+@compute
+@workgroup_size(256, 1, 1)
+fn gxtb_resident_total_energy_reduce_main(@builtin(local_invocation_id) local_2 : vec3<u32>)
 {
     if((control_0[i32(0)].flags_0.x) == u32(0))
     {
         return;
     }
-    var _S19 : u32 = local_1.x;
-    var _S20 : u32 = ((params_0.extra_count_0) & (u32(255)));
-    var _S21 : u32 = (params_0.n_0 * params_0.n_0 + u32(4096) - u32(1)) / u32(4096);
+    var _S39 : u32 = local_2.x;
+    var _S40 : u32 = ((params_0.extra_count_0) & (u32(255)));
+    var _S41 : u32 = (params_0.n_0 * params_0.n_0 + u32(4096) - u32(1)) / u32(4096);
     var local_sum_2 : CompensatedF32_0 = make_ds_0(0.0f, 0.0f);
-    var group_1 : u32 = _S19;
+    var group_2 : u32 = _S39;
     for(;;)
     {
-        if(group_1 < _S21)
+        if(group_2 < _S41)
         {
         }
         else
         {
             break;
         }
-        var _S22 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(partials_0[group_1].x, partials_0[group_1].y));
-        var group_2 : u32 = group_1 + u32(256);
-        local_sum_2 = _S22;
-        group_1 = group_2;
+        var _S42 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(partials_0[group_2].x, partials_0[group_2].y));
+        var group_3 : u32 = group_2 + u32(256);
+        local_sum_2 = _S42;
+        group_2 = group_3;
     }
-    var _S23 : u32 = (params_0.shell_count_0 + u32(255)) / u32(256);
-    var _S24 : u32 = max(_S23 * _S23, u32(1));
-    var block_0 : u32 = _S19;
+    var _S43 : u32 = (params_0.shell_count_0 + u32(255)) / u32(256);
+    var _S44 : u32 = max(_S43 * _S43, u32(1));
+    var block_0 : u32 = _S39;
     for(;;)
     {
-        if(block_0 < _S24)
+        if(block_0 < _S44)
         {
         }
         else
         {
             break;
         }
-        var _S25 : vec2<f32> = potential_energy_0[block_0];
-        var _S26 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(_S25.x, _S25.y));
+        var _S45 : vec2<f32> = potential_energy_0[block_0];
+        var _S46 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(_S45.x, _S45.y));
         var block_1 : u32 = block_0 + u32(256);
-        local_sum_2 = _S26;
+        local_sum_2 = _S46;
         block_0 = block_1;
     }
-    var _S27 : bool = _S19 == u32(0);
+    var _S47 : bool = _S39 == u32(0);
     var stride_1 : u32;
-    if(_S27)
+    if(_S47)
     {
         var exchange_low_0 : f32;
         if((exchange_energy_length_0()) > u32(1))
@@ -233,22 +339,22 @@ fn gxtb_resident_total_energy_reduce_main(@builtin(local_invocation_id) local_1 
         {
             exchange_low_0 = 0.0f;
         }
-        var _S28 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(exchange_energy_0[i32(0)], exchange_low_0));
+        var _S48 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(exchange_energy_0[i32(0)], exchange_low_0));
         stride_1 = u32(0);
-        local_sum_2 = _S28;
+        local_sum_2 = _S48;
         for(;;)
         {
-            if(stride_1 >= _S20)
+            if(stride_1 >= _S40)
             {
                 break;
             }
-            var _S29 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(extra_energy_0[stride_1].x, extra_energy_0[stride_1].y));
+            var _S49 : CompensatedF32_0 = add_ds_0(local_sum_2, make_ds_0(extra_energy_0[stride_1].x, extra_energy_0[stride_1].y));
             stride_1 = stride_1 + u32(1);
-            local_sum_2 = _S29;
+            local_sum_2 = _S49;
         }
     }
-    partial_hi_0[_S19] = local_sum_2.hi_0;
-    partial_lo_0[_S19] = local_sum_2.lo_0;
+    partial_hi_0[_S39] = local_sum_2.hi_0;
+    partial_lo_0[_S39] = local_sum_2.lo_0;
     workgroupBarrier();
     stride_1 = u32(128);
     for(;;)
@@ -257,17 +363,17 @@ fn gxtb_resident_total_energy_reduce_main(@builtin(local_invocation_id) local_1 
         {
             break;
         }
-        if(_S19 < stride_1)
+        if(_S39 < stride_1)
         {
-            var _S30 : u32 = _S19 + stride_1;
-            var _S31 : CompensatedF32_0 = add_ds_0(make_ds_0(partial_hi_0[_S19], partial_lo_0[_S19]), make_ds_0(partial_hi_0[_S30], partial_lo_0[_S30]));
-            partial_hi_0[_S19] = _S31.hi_0;
-            partial_lo_0[_S19] = _S31.lo_0;
+            var _S50 : u32 = _S39 + stride_1;
+            var _S51 : CompensatedF32_0 = add_ds_0(make_ds_0(partial_hi_0[_S39], partial_lo_0[_S39]), make_ds_0(partial_hi_0[_S50], partial_lo_0[_S50]));
+            partial_hi_0[_S39] = _S51.hi_0;
+            partial_lo_0[_S39] = _S51.lo_0;
         }
         workgroupBarrier();
         stride_1 = stride_1 / u32(2);
     }
-    if(_S27)
+    if(_S47)
     {
         total_energy_0[i32(0)] = vec2<f32>(partial_hi_0[i32(0)], partial_lo_0[i32(0)]);
     }

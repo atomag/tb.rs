@@ -3,10 +3,187 @@ use super::super::multipole::Electrostatics;
 use super::super::spin::Polarization;
 use crate::error::{Error, Result};
 use crate::scf::f32_native::{
-    GxtbAesDampingF32, GxtbAesWeightsF32, GxtbFirstOrderSwitchF32, WebGpuContext,
+    GxtbAesDampingF32, GxtbAesWeightsF32, GxtbFirstOrderSwitchF32, GxtbOneElectronResident,
+    WebGpuContext,
 };
 use crate::scf::model::ScfMethodInput;
 use ndarray::Array2;
+use crate::xtb::gxtb_xtb_param_data as table;
+
+// Keep the original shell sum for public restart data. Only electron counting
+// uses the integer neutral valence of each element.
+pub(crate) const ATOMIC_REFERENCE: [f64; table::MAX_ELEM] = {
+    let mut atoms = [0.0; table::MAX_ELEM];
+    let mut z = 0;
+    while z < table::MAX_ELEM {
+        let mut shell = 0;
+        while shell < table::NSHELL[z] {
+            atoms[z] += table::H0_REFERENCE_OCC[z][shell];
+            shell += 1;
+        }
+        z += 1;
+    }
+    atoms
+};
+
+const VALENCE: [usize; table::MAX_ELEM] = {
+    let mut values = [0; table::MAX_ELEM];
+    let mut z = 0;
+    while z < table::MAX_ELEM {
+        values[z] = (ATOMIC_REFERENCE[z] + 0.5) as usize;
+        z += 1;
+    }
+    values
+};
+
+pub(crate) fn molecular_valence(structure: &mctc::io::Structure) -> Result<usize> {
+    let invalid = || Error::InvalidInput("invalid molecular electron count".into());
+    let mut neutral = 0usize;
+    for element in &structure.elements {
+        let k = super::super::support::xtb_element_index(usize::from(element.atomic_number()))
+            .ok_or_else(invalid)?;
+        neutral = neutral.checked_add(VALENCE[k]).ok_or_else(invalid)?;
+    }
+    Ok(neutral)
+}
+
+pub(crate) fn molecular_electron_count(structure: &mctc::io::Structure) -> Result<usize> {
+    let invalid = || Error::InvalidInput("invalid molecular electron count".into());
+    let q = structure.total_charge;
+    if !q.is_finite() { return Err(invalid()); }
+    let bits = q.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    // Below half the spacing immediately below 1, the first nonzero
+    // valence absorbs the entire charge. This includes neutral molecules.
+    if exponent < -54 {
+        return molecular_valence(structure);
+    }
+    // Above the u64 range, no atomic valence can change the packed value.
+    // A signed sentinel preserves both the final clamp and usize saturation.
+    let mut fraction = (52 - exponent).max(0) as u32;
+    let significand = (1u64 << 52) | (bits & ((1u64 << 52) - 1));
+    let magnitude = if exponent >= 64 {
+        1i128 << 64
+    } else {
+        i128::from(significand) << (exponent - 52).max(0)
+    };
+    let mut occupation = if q.is_sign_negative() { magnitude } else { -magnitude };
+    for element in &structure.elements {
+        let k = super::super::support::xtb_element_index(usize::from(element.atomic_number()))
+            .ok_or_else(invalid)?;
+        // Match reference_electron_occupation in atom order. Each sum rounds
+        // to 53 significant bits, with ties to even. The signed shift gives
+        // the lower neighbor even before a positive charge is neutralized.
+        occupation += (VALENCE[k] as i128) << fraction;
+        let discard = (128 - occupation.unsigned_abs().leading_zeros()).saturating_sub(53);
+        if discard != 0 {
+            let lower = occupation >> discard;
+            let half = 1i128 << (discard - 1);
+            let rest = occupation & (2 * half - 1);
+            let rounded = lower + i128::from(rest > half || rest == half && lower & 1 != 0);
+            let removed = discard.min(fraction);
+            occupation = rounded << (discard - removed);
+            fraction -= removed;
+        }
+    }
+    // Only the final conversion to a nonnegative count rounds halves up.
+    if occupation <= 0 { return Ok(0); }
+    let half = (1i128 << fraction) >> 1;
+    Ok(((occupation + half) >> fraction).min(usize::MAX as i128) as usize)
+}
+
+/// Pack table entries only. The device combines shell constants and evaluates all CN laws.
+pub(crate) fn ensure_finite_potential_resident(
+    context: &WebGpuContext,
+    input: ScfMethodInput<'_>,
+    one: &GxtbOneElectronResident,
+    quadratic: Option<&Array2<f64>>,
+) -> Result<bool> {
+    use super::super::support::{shell_angular_from_ao_count, vdw_pair_radius, xtb_element_index};
+    ensure_finite_structure(input)?;
+    // A device restart can retain the magnetic channel without host shell charges.
+    let spin = match input.wavefunction.nspin {
+        1 => false,
+        2 => true,
+        _ => return Err(Error::InvalidInput("invalid molecular potential spin count".into())),
+    };
+    let basis = input.basis;
+    let n = input.structure.natoms;
+    let s = basis.nsh;
+    if n == 0 || s == 0 || input.structure.elements.len() != n || basis.sh2at.len() != s
+        || basis.ish_at.len() != n || basis.nsh_at.len() != n || basis.nao_sh.len() != s
+        || one.nao != basis.nao() || quadratic.is_some_and(|q| q.dim() != (n, n))
+    {
+        return Err(Error::InvalidInput("invalid molecular potential dimensions".into()));
+    }
+    if context.finite_potential_matches(one, n, s, spin, quadratic) {
+        return Ok(spin);
+    }
+    let index = |v| u32::try_from(v)
+        .map_err(|_| Error::InvalidInput("molecular potential table exceeds u32".into()));
+    let mut species = Vec::new();
+    let mut types = [None; table::MAX_ELEM];
+    let mut values = Vec::new();
+    let mut laws = Vec::with_capacity(2 * n + 3 * s);
+    let mut next = 0;
+    for (atom, element) in input.structure.elements.iter().enumerate() {
+        let z = usize::from(element.atomic_number());
+        let k = xtb_element_index(z)
+            .ok_or_else(|| Error::InvalidInput("missing molecular potential element".into()))?;
+        let first = basis.ish_at[atom];
+        let count = basis.nsh_at[atom];
+        if first != next || count == 0 || count > table::NSHELL[k] || count > s - next
+            || basis.sh2at[first..first + count].iter().any(|&a| a != atom)
+        {
+            return Err(Error::InvalidInput("invalid molecular potential shell map".into()));
+        }
+        next += count;
+        let kind = *types[k].get_or_insert_with(|| {
+            species.push(z);
+            species.len() - 1
+        });
+        laws.push([index(first)?, index(count)?, index(kind)?, index(values.len())?]);
+        laws.push([table::AES_DIPOLE_SCALE[k] as f32, table::REP_RVDW_SCALE[k] as f32,
+                   table::WLL_SCALE[k] as f32, 0.0].map(f32::to_bits));
+        if spin {
+            let angular = |i| shell_angular_from_ao_count(basis.nao_sh[i], i, "spin");
+            for i in first..next {
+                for j in first..next {
+                    let w = super::super::spin::gxtb_wb97mv_spin_constant(z, angular(i)?, angular(j)?)
+                        .ok_or_else(|| Error::InvalidInput("missing molecular spin constant".into()))?;
+                    values.push(w as f32);
+                }
+            }
+        }
+    }
+    if next != s {
+        return Err(Error::InvalidInput("incomplete molecular potential shell map".into()));
+    }
+    for (i, &atom) in basis.sh2at.iter().enumerate() {
+        let k = usize::from(input.structure.elements[atom].atomic_number()) - 1;
+        let l = i - basis.ish_at[atom];
+        laws.extend(WebGpuContext::finite_shell_laws(k, l));
+    }
+    let radii = index(values.len())?;
+    for (i, &z) in species.iter().enumerate() {
+        for &other in &species[..=i] {
+            values.push(vdw_pair_radius(z, other, "AES")? as f32);
+        }
+    }
+    let extra = index(values.len())?;
+    if let Some(kernel) = quadratic {
+        values.extend(kernel.iter().map(|&v| v as f32));
+    }
+    index(values.len())?;
+    if values.iter().any(|x| !x.is_finite()) {
+        return Err(Error::InvalidInput("nonfinite molecular potential input".into()));
+    }
+    context.prepare_finite_potential(
+        one, n, &u32_vec(basis.sh2at.iter().copied(), "shell owner")?, spin,
+        &laws, &values, radii, extra, quadratic,
+    )?;
+    Ok(spin)
+}
 
 fn f32_vec(values: impl IntoIterator<Item = f64>) -> Vec<f32> {
     values.into_iter().map(|value| value as f32).collect()
@@ -71,19 +248,15 @@ pub(crate) fn ensure_potential_resident_with_quadratic(
     one:Option<&crate::scf::f32_native::GxtbOneElectronResident>,
     quadratic: Option<&Array2<f64>>,
 ) -> Result<bool> {
-    let periodic = input.structure.periodic == mctc::io::PeriodicBoundary::Bulk;
-    if !periodic {
-        ensure_finite_structure(input)?;
+    let one = one.ok_or_else(|| Error::InvalidInput("resident TB needs one-electron buffers".into()))?;
+    if input.structure.periodic != mctc::io::PeriodicBoundary::Bulk {
+        return ensure_finite_potential_resident(context, input, one, quadratic);
     }
     let third_active = true;
     let spin_active = input.wavefunction.nspin > 1 && input.wavefunction.qsh.len() > 1;
     let nat = input.structure.natoms;
-    if let Some(kernel) = quadratic {
-        if periodic || kernel.dim() != (nat, nat) || kernel.iter().any(|x| !x.is_finite()) {
-            return Err(Error::InvalidInput(
-                "resident atomic charge quadratics require a finite molecule and a finite (natoms,natoms) kernel".into(),
-            ));
-        }
+    if quadratic.is_some() {
+        return Err(Error::InvalidInput("resident atomic charge quadratics require a finite molecule".into()));
     }
     let signature = hash_structure_and_slice(
         input.structure,
@@ -115,7 +288,7 @@ pub(crate) fn ensure_potential_resident_with_quadratic(
         .iter()
         .map(|&value| value as f32)
         .collect::<Vec<_>>();
-    let periodic_shell_hardness = periodic.then(|| {
+    let shell_hardness = {
         let hardness_table = shell_tb.second_order().shell_hardness();
         (0..input.basis.nsh)
             .map(|shell| {
@@ -124,11 +297,8 @@ pub(crate) fn ensure_potential_resident_with_quadratic(
                 hardness_table[[local, atom]] as f32
             })
             .collect::<Vec<_>>()
-    });
-    let (offsite, mut second_kernel, periodic_tb_static) = if periodic {
-        let shell_hardness = periodic_shell_hardness
-            .as_deref()
-            .expect("periodic shell hardness was prepared");
+    };
+    let tb = {
         let reference_shell_charge = shell_tb
             .first_order()
             .reference_shell_charge()
@@ -136,42 +306,17 @@ pub(crate) fn ensure_potential_resident_with_quadratic(
             .map(|&value| value as f32)
             .collect::<Vec<_>>();
         let charge = &shell_tb.second_order().effective_coulomb().charge;
-        let generated = context.resident_tb_plan(
+        context.resident_tb_plan(
             input.structure,
             input.basis,
-            shell_hardness,
+            &shell_hardness,
             &reference_shell_charge,
             charge.rcut as f32,
             charge.hubbard_screening.unwrap_or(0.0) as f32,
             shell_tb.translations(),
-            one.ok_or_else(||Error::InvalidInput("resident bulk TB needs one-electron buffers".into()))?,
-        )?;
-        (Vec::new(), Vec::new(), Some(generated))
-    } else {
-        (
-            shell_tb
-                .retained_first_order_offsite_potential(input.basis)?
-                .iter()
-                .map(|&value| value as f32)
-                .collect::<Vec<_>>(),
-            f32_vec(shell_tb.second_order_cache().amat().iter().copied()),
-            None,
-        )
+            one,
+        )?
     };
-    if let Some(kernel) = quadratic {
-        let base = shell_tb.second_order_cache().amat();
-        let nsh = input.basis.nsh;
-        for row in 0..nsh {
-            let atom_row = input.basis.sh2at[row];
-            for col in 0..nsh {
-                let value = (base[[row,col]] + kernel[[atom_row,input.basis.sh2at[col]]]) as f32;
-                if !value.is_finite() {
-                    return Err(Error::InvalidInput("resident quadratic kernel exceeds finite f32 range".into()));
-                }
-                second_kernel[row*nsh+col] = value;
-            }
-        }
-    }
     let third_gamma = third_active.then(|| {
         f32_vec(
             shell_tb
@@ -181,11 +326,6 @@ pub(crate) fn ensure_potential_resident_with_quadratic(
                 .copied(),
         )
     });
-    let third_tau = if third_active && !periodic {
-        Some(f32_vec(shell_tb.third_order().tau_matrix().iter().copied()))
-    } else {
-        None
-    };
     let fourth_derivative = f32_vec(
         shell_tb
             .fourth_order()
@@ -236,14 +376,12 @@ pub(crate) fn ensure_potential_resident_with_quadratic(
         signature,
         &shell_to_atom,
         &onsite,
-        &offsite,
+        &[],
         GxtbFirstOrderSwitchF32::default(),
-        &second_kernel,
-        periodic_tb_static
-            .as_ref()
-            .map(|plan|(&plan.output,plan.offsets[0],plan.offsets[1],plan.offsets[2])),
+        &[],
+        Some((&tb.output, tb.offsets[0], tb.offsets[1], tb.offsets[2])),
         third_gamma.as_deref(),
-        third_tau.as_deref(),
+        None,
         &fourth_derivative,
         spin_matrix.as_deref(),
         &positions,
@@ -253,14 +391,9 @@ pub(crate) fn ensure_potential_resident_with_quadratic(
         weights_f32,
     )?;
     context.retain_gxtb_potential_quadratic(quadratic)?;
-    if let Some(tb)=periodic_tb_static {
-        context.install_periodic_potential(
-            input.structure,
-            &reference_distances,
-            &dipole_response,
-            damping_f32,
-            weights_f32,input.basis,one.expect("validated periodic geometry"),tb,
-        )?;
-    }
+    context.install_periodic_potential(
+        input.structure, &reference_distances, &dipole_response,
+        damping_f32, weights_f32, input.basis, one, tb,
+    )?;
     Ok(spin_active)
 }

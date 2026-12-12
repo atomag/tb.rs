@@ -59,9 +59,18 @@ impl Domain {
             extra:[scale,if central {1.0} else {0.0},0.0,0.0]});
         Ok(())
     }
-    pub(super) fn owners(&self,ordinal:usize)->[usize;2] {
-        let index=self.groups.partition_point(|g|g.range_mode[1] as usize<=ordinal);
-        let atoms=self.groups[index].shells_atoms;[atoms[2] as usize,atoms[3] as usize]
+    pub(super) fn owner_runs(&self, first: usize, count: usize)
+        -> impl Iterator<Item = (u32, u32, [usize; 2])> + '_
+    {
+        let slot = self.groups.partition_point(|g| g.range_mode[1] as usize <= first);
+        let end = first + count;
+        self.groups[slot..].iter()
+            .take_while(move |g| (g.range_mode[0] as usize) < end)
+            .map(move |g| {
+                let start = (g.range_mode[0] as usize).max(first) - first;
+                let stop = (g.range_mode[1] as usize).min(end) - first;
+                (start as u32, stop as u32, [g.shells_atoms[2] as usize, g.shells_atoms[3] as usize])
+            })
     }
     pub(super) fn record(&self,build:&mut Recorder<'_>,geometry:&wgpu::Buffer,nat:usize)->Result<Directory> {
         if self.extent as u64*4>u64::from(build.context.device.limits().max_storage_buffer_binding_size) {

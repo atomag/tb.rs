@@ -73,9 +73,11 @@ fn test_case(ctx: &std::sync::Arc<GpuD4Context>, n: usize, low_memory: bool) {
 #[test]
 fn independent_gpu_charge_d4_energy_force_and_strain_match_f64_eeq_policy() {
     let ctx = pollster::block_on(GpuD4Context::request()).unwrap();
-    for n in [3, 65, 256] {
+    // At 129 atoms the separate Krylov step has one atom in its last lane group.
+    for n in [3, 65, 129, 256] {
         test_case(&ctx, n, false);
     }
+    test_case(&ctx, 256, true);
 }
 
 /// Device split-Ewald charges, energy, gradient and strain against the f64

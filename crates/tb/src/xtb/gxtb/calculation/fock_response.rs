@@ -56,6 +56,25 @@ pub struct GxtbFockResponse<'a> {
 }
 
 impl GxtbCalculation {
+    fn fock_response_runtime(
+        &self,
+        _geometry: &std::sync::Arc<super::super::PreparedSystem>,
+    ) -> SinglepointExecutionRuntime {
+        #[allow(unused_mut)]
+        let mut runtime = SinglepointExecutionRuntime::for_session();
+        #[cfg(feature = "webgpu")]
+        if self.system.prepared_structure().periodic == mctc::io::PeriodicBoundary::None
+            && self.method.execution().scf.uses_resident_scf()
+        {
+            // The host derivative checks its charges against the forward solution.
+            // Keep the density ledger through all three field directions.
+            runtime.response_geometry = Some(std::sync::Arc::clone(_geometry));
+        } else if let Some(context) = self.work.gxtb_preparation_context() {
+            runtime.webgpu = Some(context.fork_session());
+        }
+        runtime
+    }
+
     /// Install the projected density and Mulliken moments for one response call.
     /// Restore the accepted SCF reference on success, error, or unwind.
     pub(in crate::xtb::gxtb) fn with_response_density<T>(
@@ -128,7 +147,7 @@ impl GxtbCalculation {
         self.require_gamma_state()?;
         let structure = self.system.prepared_structure();
         if !self.system.interactions.supports_quadratic_charge()
-            || self.system.dispersion.scf_d4().is_none()
+            || self.system.dispersion_kind() != crate::disp::DispersionKind::D4
             || !matches!(
                 structure.periodic,
                 mctc::io::PeriodicBoundary::None | mctc::io::PeriodicBoundary::Bulk
@@ -139,7 +158,7 @@ impl GxtbCalculation {
                     .into(),
             ));
         }
-        let n = self.basis().nao();
+        let n = self.nao();
         if density.dim() != (n, n) || density.iter().any(|x| !x.is_finite()) {
             return Err(Error::InvalidInput("invalid reference density".into()));
         }
@@ -148,15 +167,15 @@ impl GxtbCalculation {
             .system
             .prepared_components(structure, super::super::ResponseLevel::Energy)?
             .ok_or_else(|| Error::InvalidInput("response workspace has no prepared geometry".into()))?;
-        let scf_integrals = if !prepared.scf_integrals.overlap.is_empty() {
-            &prepared.scf_integrals
+        let geometry = if !prepared.scf_integrals.overlap.is_empty() {
+            &prepared
         } else {
-            &self.density_component_geometry(&model)?.scf_integrals
+            self.density_component_geometry(&model)?
         };
         let wfn = model.fixed_density_wavefunction_from_density_channels(
             structure,
-            &prepared.acp_basis,
-            scf_integrals,
+            &geometry.acp_basis,
+            &geometry.scf_integrals,
             std::slice::from_ref(density),
         )?;
         if wfn.nspin.max(1) != 1 {
@@ -165,17 +184,11 @@ impl GxtbCalculation {
         let mut resp_options = self.options(options);
         resp_options.include_stabilizers = false;
         resp_options.gxtb_execution = crate::xtb::gxtb::scf::ExecutionPolicy::cpu_reference();
-        #[allow(unused_mut)]
-        let mut runtime = SinglepointExecutionRuntime::for_session();
-        #[cfg(feature = "webgpu")]
-        if let Some(context) = self.work.gxtb_preparation_context() {
-            runtime.webgpu = Some(context.fork_session());
-        }
         Ok(GxtbFockResponse {
             calc: self,
             wfn,
             options: resp_options,
-            runtime,
+            runtime: self.fock_response_runtime(geometry),
         })
     }
 }
@@ -382,7 +395,7 @@ impl GxtbCalculation {
         self.require_gamma_state()?;
         let structure = self.system.prepared_structure();
         if !self.system.interactions.supports_quadratic_charge()
-            || self.system.dispersion.scf_d4().is_none()
+            || self.system.dispersion_kind() != crate::disp::DispersionKind::D4
             || !matches!(
                 structure.periodic,
                 mctc::io::PeriodicBoundary::None | mctc::io::PeriodicBoundary::Bulk
@@ -393,7 +406,7 @@ impl GxtbCalculation {
                     .into(),
             ));
         }
-        let n = self.basis().nao();
+        let n = self.nao();
         for s in 0..2 {
             if density[s].dim() != (n, n) || density[s].iter().any(|x| !x.is_finite()) {
                 return Err(Error::InvalidInput(
@@ -408,15 +421,15 @@ impl GxtbCalculation {
             .ok_or_else(|| {
                 Error::InvalidInput("response workspace has no prepared geometry".into())
             })?;
-        let scf_integrals = if !prepared.scf_integrals.overlap.is_empty() {
-            &prepared.scf_integrals
+        let geometry = if !prepared.scf_integrals.overlap.is_empty() {
+            &prepared
         } else {
-            &self.density_component_geometry(&model)?.scf_integrals
+            self.density_component_geometry(&model)?
         };
         let wfn = model.fixed_density_wavefunction_from_density_channels(
             structure,
-            &prepared.acp_basis,
-            scf_integrals,
+            &geometry.acp_basis,
+            &geometry.scf_integrals,
             density,
         )?;
         if wfn.nspin != 2 {
@@ -427,17 +440,11 @@ impl GxtbCalculation {
         let mut resp_options = self.options(options);
         resp_options.include_stabilizers = false;
         resp_options.gxtb_execution = crate::xtb::gxtb::scf::ExecutionPolicy::cpu_reference();
-        #[allow(unused_mut)]
-        let mut runtime = SinglepointExecutionRuntime::for_session();
-        #[cfg(feature = "webgpu")]
-        if let Some(context) = self.work.gxtb_preparation_context() {
-            runtime.webgpu = Some(context.fork_session());
-        }
         Ok(GxtbUnrestrictedFockResponse {
             calc: self,
             wfn,
             options: resp_options,
-            runtime,
+            runtime: self.fock_response_runtime(geometry),
         })
     }
 }

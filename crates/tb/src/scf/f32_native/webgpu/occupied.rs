@@ -18,16 +18,17 @@ impl OccupiedGraph {
         overlap: &wgpu::Buffer,
         state: &wgpu::Buffer,
         density_threshold: f32,
+        max_cycles: usize,
     ) -> Result<Self> {
         if occupied == 0 || occupied >= n {
             return Err(Error::InvalidInput(
                 "occupied force graph requires occupied and virtual orbitals".into(),
             ));
         }
-        let params =
-            context.create_uniform(
+        let params = context.create_uniform(
             "occupied force params",
-            &[n as u32, occupied as u32, 0, density_threshold.to_bits()],
+            &[n as u32, occupied as u32, 0, density_threshold.to_bits(),
+              to_u32(max_cycles, "occupied force cycle limit")?],
         );
         let fc = context.create_output::<[f32; 2]>("occupied F C", n * occupied)?;
         let sc = context.create_output::<[f32; 2]>("occupied S C", n * occupied)?;
@@ -95,6 +96,9 @@ impl OccupiedGraph {
             density,
         })
     }
+    pub(super) fn cycle_dispatch_count(&self) -> usize {
+        self.cycle.len()
+    }
     pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
         target.extend(self.cycle.iter().map(|p| ResidentDispatchIndirectArgs::from(p.workgroups)));
     }
@@ -111,7 +115,10 @@ impl OccupiedGraph {
             context.telemetry.record_dispatch();
         }
     }
-    pub(super) fn encode_weighted(
+    /// Force acceptance requires the current projection. Inactive cycles
+    /// leave it intact. The weighted factor overwrites FC but preserves H
+    /// and the coefficients for deferred or repeated materialization.
+    pub(super) fn encode_weighted_from_projection(
         &self,
         context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder,

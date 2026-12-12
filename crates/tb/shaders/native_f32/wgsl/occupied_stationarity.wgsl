@@ -3,9 +3,9 @@
 // W=2 C_o H_o C_o^T is invariant under occupied orbital rotations.
 // The stationary identity agrees with tblite scf/diag.f90::get_wdensity;
 // the physical residual follows PySCF scf/hf.py::get_grad.
-// gate: density threshold bits (0 = always evaluate). The SCF control accepts
-// a cycle only below it, so other cycles skip the stationarity products.
-struct Params { n:u32, occupied:u32, zero:u32, gate:u32 };
+// The last cycle needs its own projection even when it fails the density
+// gate. Keep the original gate for the residual and acceptance decision.
+struct Params { n:u32, occupied:u32, zero:u32, gate:u32, max_cycles:u32 };
 struct DiisState { cycle:u32, history_len:u32, head:u32, flags:u32,
     error_rmsd:f32, physical_residual:f32, reserved1:f32, reserved2:f32 };
 @group(0) @binding(0) var<uniform> params:Params;
@@ -34,7 +34,7 @@ fn mul(a:f32,b:vec2<f32>)->vec2<f32> {
 }
 @compute @workgroup_size(64)
 fn occupied_products_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) nwg:vec3<u32>) {
-    let i=gid.y*nwg.x*64u+gid.x;let n=params.n;let r=params.occupied;if i>=n*r||skip_cycle(){return;}
+    let i=gid.y*nwg.x*64u+gid.x;let n=params.n;let r=params.occupied;if i>=n*r||(state.cycle!=params.max_cycles && skip_cycle()){return;}
     let row=i/r;let col=i%r;var a=vec2<f32>(0.0);var b=vec2<f32>(0.0);
     for(var k=0u;k<n;k+=1u){
         let v=vec2<f32>(c[k*n+col],0.0);
@@ -44,7 +44,7 @@ fn occupied_products_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(
 }
 @compute @workgroup_size(64)
 fn occupied_projection_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) nwg:vec3<u32>) {
-    let i=gid.y*nwg.x*64u+gid.x;let n=params.n;let r=params.occupied;if i>=r*r||skip_cycle(){return;}
+    let i=gid.y*nwg.x*64u+gid.x;let n=params.n;let r=params.occupied;if i>=r*r||(state.cycle!=params.max_cycles && skip_cycle()){return;}
     let row=i/r;let col=i%r;var value=vec2<f32>(0.0);
     for(var k=0u;k<n;k+=1u){value=add(value,mul(c[k*n+row],fc[k*r+col]));}
     h[i]=value;

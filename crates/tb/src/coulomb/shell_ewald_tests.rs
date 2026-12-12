@@ -125,6 +125,25 @@ fn gxtb_shell_cache_preserves_support_on_rebuild_and_gpu_geometry() {
     let compact = periodic_shell_coulomb_geometry_f32(&shifted).unwrap();
     let geometry = fresh.periodic_geometry.as_ref().unwrap();
     assert_eq!(compact.alpha, geometry.alpha as f32);
+    assert_eq!(compact.volume, geometry.lattice.vectors.determinant().abs() as f32);
+    assert_eq!(compact.positions.len(), shifted.natoms);
+    for (packed, position) in compact.positions.iter().zip(&shifted.positions) {
+        assert_eq!(*packed, [position.x as f32, position.y as f32, position.z as f32, 0.0]);
+    }
+    assert_eq!(compact.ws_translations.len(), geometry.ws.trans.ncols());
+    for (packed, column) in compact.ws_translations.iter().zip(geometry.ws.trans.columns()) {
+        assert_eq!(*packed, [column[0] as f32, column[1] as f32, column[2] as f32, 0.0]);
+    }
+    assert_eq!(compact.pair_offsets.len(), shifted.natoms * shifted.natoms + 1);
+    assert_eq!(compact.pair_offsets[0], 0);
+    for (pair, offsets) in compact.pair_offsets.windows(2).enumerate() {
+        let source = pair / shifted.natoms;
+        let target = pair % shifted.natoms;
+        assert_eq!(
+            offsets[1] as usize,
+            offsets[0] as usize + geometry.ws.nimg[[source, target]]
+        );
+    }
     assert_eq!(compact.direct_translations.len(), geometry.dtrans.ncols());
     assert_eq!(
         compact.reciprocal_translations.len(),

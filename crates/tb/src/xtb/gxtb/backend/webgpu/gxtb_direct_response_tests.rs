@@ -10,16 +10,25 @@ fn shader_step(
     buffers: &[(u32, &wgpu::Buffer)],
     groups: [u32; 3],
 ) -> Step {
-    #[allow(unused_mut)]
-    let mut kernel = find_kernel(entry).unwrap();
-    #[cfg(not(feature = "precompiled-shaders"))]
-    if std::env::var_os("CTB_WGSL_TEST_FROM_DISK").is_some() {
+    let kernel = find_kernel(entry).unwrap();
+    let from_disk = std::env::var_os("CTB_WGSL_TEST_FROM_DISK").is_some();
+    assert!(
+        !from_disk || !cfg!(feature = "precompiled-shaders"),
+        "Disk WGSL requires a direct build"
+    );
+    let pipeline = if from_disk {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("shaders/native_f32/wgsl")
             .join(kernel.source_name);
-        kernel.source = Box::leak(std::fs::read_to_string(path).unwrap().into_boxed_str());
-    }
-    let pipeline = context.pipeline(kernel);
+        // The disk override must not reuse or replace the cached catalog pipeline.
+        let module = context.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(kernel.source_name),
+            source: wgpu::ShaderSource::Wgsl(std::fs::read_to_string(path).unwrap().into()),
+        });
+        context.shared.compile_pipeline(kernel, &module)
+    } else {
+        context.pipeline(kernel)
+    };
     let entries = buffers
         .iter()
         .map(|&(binding, buffer)| wgpu::BindGroupEntry {

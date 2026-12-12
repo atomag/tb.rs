@@ -1,6 +1,24 @@
 use crate::error::{Error, Result};
+use algebra::float_float::FloatFloat;
+
+#[inline]
+pub(crate) fn gxtb_acp_primitive_normalization_f32(angular: u32, exponent: f32) -> Result<f32> {
+    if angular > 3 || !exponent.is_finite() || exponent <= 0.0 {
+        return Err(Error::InvalidInput(format!(
+            "native-f32 g-xTB ACP primitive received angular={angular}, exponent={exponent}"
+        )));
+    }
+    let norm =
+        super::gxtb_qvszp::primitive_normalization(angular as usize, FloatFloat::from_f32(exponent))
+            .to_f32();
+    if !norm.is_finite() || norm <= 0.0 {
+        return Err(Error::Numerical("invalid native-f32 ACP primitive norm".into()));
+    }
+    Ok(norm)
+}
 
 /// One auxiliary-function ACP level following g-xTB SI Eq. 80.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GxtbAcpWeightInputF32 {
     pub base_coefficient: f32,
@@ -17,6 +35,7 @@ pub(crate) struct GxtbAcpWeightOutputF32 {
     pub cn_derivative: f32,
 }
 
+#[cfg(test)]
 pub(crate) fn validate_gxtb_acp_weight_inputs_f32(inputs: &[GxtbAcpWeightInputF32]) -> Result<()> {
     for (index, input) in inputs.iter().enumerate() {
         if !input.base_coefficient.is_finite()

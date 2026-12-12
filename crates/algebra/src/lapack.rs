@@ -1870,6 +1870,7 @@ pub(crate) mod tests {
     thread_local! {
         static ALLOCATION_COUNT: Cell<usize> = const { Cell::new(0) };
         static TRACK_ALLOCATIONS: Cell<bool> = const { Cell::new(false) };
+        pub(super) static LAST_SECULAR_MERGE: Cell<Option<(usize, usize, usize)>> = const { Cell::new(None) };
     }
 
     #[global_allocator]
@@ -2455,6 +2456,56 @@ pub(crate) mod tests {
         let indefinite = array![[1.0, 0.0], [0.0, -1.0]];
         for algorithm in [Sygvr, Sygvd] {
             assert!(solve_generalized_eigenvalue_with_algorithm(&h, &indefinite, algorithm).is_err());
+        }
+    }
+
+    /// The central bond adds a rank-one update to two identical tridiagonal
+    /// blocks. One eigenvalue of each repeated pair deflates at the merge.
+    #[test]
+    fn sygvd_prefix_merges_deflated_and_active_roots() {
+        let m = 16;
+        let n = 2 * m;
+        let overlap = Array2::<Real>::eye(n);
+        let mut h = Array2::<Real>::zeros((n, n));
+        h.diag_mut().fill(3.5);
+        for i in 1..n {
+            let bond = if i == m { -0.5 } else { -1.0 };
+            h[[i - 1, i]] = bond;
+            h[[i, i - 1]] = bond;
+        }
+        h[[m - 1, m - 1]] += 0.5;
+        h[[m, m]] += 0.5;
+
+        // Reflection splits the spectrum into the original block and
+        // the block with 1 added to its last diagonal entry. Their angles
+        // alternate as j*pi/(m+1) and 2*j*pi/(2*m+1), starting at j=1.
+        let mut solver = GeneralizedEigenSolver::new(n, GeneralizedEigenAlgorithm::Sygvd).unwrap();
+        solver.prepare_overlap(&overlap).unwrap();
+        let mut values = Array1::zeros(n);
+        for (p, active) in [(1, 0), (5, 2), (n, m)] {
+            let mut vectors = h.clone();
+            LAST_SECULAR_MERGE.set(None);
+            if p == n {
+                solver.solve_values_into_prepared_in_place(&mut vectors, &mut values).unwrap();
+            } else {
+                solver.solve_values_up_to_prepared_in_place(&mut vectors, &mut values, p).unwrap();
+            }
+            assert_eq!(LAST_SECULAR_MERGE.take(), Some((n, m, active)), "prefix {p}");
+            for (i, &actual) in values.iter().enumerate() {
+                let j = i / 2 + 1;
+                let angle = if i % 2 == 0 {
+                    (j as Real) * std::f64::consts::PI / (m + 1) as Real
+                } else {
+                    (2 * j) as Real * std::f64::consts::PI / (2 * m + 1) as Real
+                };
+                let expected = 3.5 - 2.0 * angle.cos();
+                assert!((actual - expected).abs() < 1e-12,
+                    "prefix {p}, eigenvalue {i}, actual={actual:e} expected={expected:e}");
+            }
+            let (residual, metric) = generalized_errors(&h, &overlap, &values, vectors.slice(s![.., ..p]));
+            assert!(residual < 1e-12 && metric < 1e-12,
+                "prefix {p}, residual={residual:e} orthogonality error={metric:e}");
+            assert!(vectors.slice(s![.., p..]).iter().all(|&x| x == 0.0), "prefix {p}");
         }
     }
 

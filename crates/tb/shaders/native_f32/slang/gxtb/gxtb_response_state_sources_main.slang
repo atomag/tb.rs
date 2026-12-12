@@ -1,4 +1,4 @@
-// Accepted restricted Mulliken state and final-Fock scalar handoff only.
+// The exchange scalar acts on the charge channel for both spin layouts.
 // TB switch, repulsion polynomial and D4 factor match their resident energy owners.
 struct Params
 {
@@ -8,6 +8,8 @@ struct Params
     uint4 offsets2;
     uint4 offsets3;
     float4 switch_values;
+    uint4 magnetic_fields;
+    uint4 magnetic_state;
 };
 
 struct AtomState
@@ -110,6 +112,8 @@ float first_order_switch(float charge)
 void gxtb_response_state_sources_main(uint3 gid : SV_DispatchThreadID)
 {
     let index = gid.x;
+    let fields = params.magnetic_fields;
+    let moments = params.magnetic_state;
     if (index == 0u)
     {
         sources[0] = float2(1.0, 0.0);
@@ -119,6 +123,11 @@ void gxtb_response_state_sources_main(uint3 gid : SV_DispatchThreadID)
         let q = shell_state[index].x;
         let atom = constants[index].owner.x;
         store_source(params.offsets0.z + index, two_sum(shell_potential[index].x, exchange_scalar[index]));
+        if (fields.x != 0u)
+        {
+            store_source(fields.y + index, float2(shell_potential[index].y, 0.0));
+            store_source(moments.x + index, float2(shell_state[index].y, 0.0));
+        }
         store_source(params.offsets1.y + index, float2(q, 0.0));
         store_source(params.offsets1.z + index, mul_scalar(float2(q, 0.0), q));
         store_source(params.offsets1.w + index,
@@ -130,10 +139,19 @@ void gxtb_response_state_sources_main(uint3 gid : SV_DispatchThreadID)
         let potential = atom_potential[index];
         let q = state.charge_magnet.x;
         store_source(params.offsets2.x + index, float2(q, 0.0));
+        if (fields.x != 0u)
+        {
+            store_source(moments.y + index, float2(state.charge_magnet.y, 0.0));
+        }
         for (var axis = 0u; axis < 3u; axis += 1u)
         {
             store_source(params.offsets0.w + 3u * index + axis, float2(potential.dipole_charge[axis], 0.0));
             store_source(params.offsets2.y + 3u * index + axis, float2(state.dipole_charge[axis], 0.0));
+            if (fields.x != 0u)
+            {
+                store_source(fields.z + 3u * index + axis, float2(potential.dipole_magnet[axis], 0.0));
+                store_source(moments.z + 3u * index + axis, float2(state.dipole_magnet[axis], 0.0));
+            }
         }
         for (var axis = 0u; axis < 6u; axis += 1u)
         {
@@ -151,6 +169,21 @@ void gxtb_response_state_sources_main(uint3 gid : SV_DispatchThreadID)
             }
             store_source(params.offsets1.x + 6u * index + axis, float2(field, 0.0));
             store_source(params.offsets2.z + 6u * index + axis, float2(moment, 0.0));
+            if (fields.x != 0u)
+            {
+                if (axis < 4u)
+                {
+                    moment = state.quadrupole_magnet0[axis];
+                    field = potential.quadrupole_magnet0[axis];
+                }
+                else
+                {
+                    moment = state.quadrupole_magnet1[axis - 4u];
+                    field = potential.quadrupole_magnet1[axis - 4u];
+                }
+                store_source(fields.w + 6u * index + axis, float2(field, 0.0));
+                store_source(moments.w + 6u * index + axis, float2(moment, 0.0));
+            }
         }
         let rep = constants[index].repulsion;
         let polynomial = add_ds(mul_scalar(float2(rep.z, 0.0), q), float2(-rep.y, 0.0));

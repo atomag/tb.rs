@@ -158,6 +158,7 @@ void gxtb_scf_shell_potential_resident_main(uint3 gid : SV_DispatchThreadID)
     }
 
     let residual = cpu_shell[shell];
+    // Keep the TB2 potential with the charge and spin potentials from the same cycle.
     packed_shell[shell] = float4(residual.x + charge_potential + aes_scalar[atom] + repulsion_atom[atom].y,
-                                 residual.y + magnet_potential, 0.0, 0.0);
+                                 residual.y + magnet_potential, second_potential, 0.0);
 }

@@ -147,7 +147,7 @@ impl AcpModel {
         let images = self.periodic_projector_images(structure, basis)?;
         let naux = self.auxiliary_count(structure)?;
         let mut blocks = Vec::new();
-        let mut terms = 0usize;
+        let mut overlap_values = Vec::new();
         let ntypes = basis.nsh_id.len().max(1);
         let mut aux_offset = 0usize;
         for aux_atom in 0..structure.natoms {
@@ -182,13 +182,14 @@ impl AcpModel {
                             }
                         }
                         if let Some(values) = sum {
-                            terms = terms.checked_add(values.len()).ok_or_else(|| {
-                                Error::InvalidInput("ACP projection extent overflow".into())
-                            })?;
+                            let start = overlap_values.len();
+                            overlap_values.extend(values.iter().copied());
                             blocks.push(AcpProjectorOverlapBlock {
                                 ao_offset: basis.iao_sh[shell],
                                 aux_offset,
-                                values,
+                                start,
+                                rows: values.nrows(),
+                                cols: values.ncols(),
                             });
                         }
                     }
@@ -200,7 +201,7 @@ impl AcpModel {
             nao: basis.nao,
             naux,
             overlap_blocks: blocks,
-            projection_terms_per_target: terms,
+            overlap_values,
             weights: Array1::from_vec(self.auxiliary_weights(structure, cn)?),
             periodic_images: Some(images),
         })

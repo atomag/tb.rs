@@ -1072,43 +1072,29 @@ fn gxtb_h0_gradient_partial_for_range_with_spin<S: H0SpinContraction>(
                         if has_direct_weights {
                             let mut unused_dcni = 0.0;
                             let mut unused_dcnj = 0.0;
-                            multipole_grad_cgto_h0_weighted_contract_spd_into(
-                                multipole_cgto_j,
-                                multipole_cgto_i,
-                                r2,
-                                &vec,
-                                multipole_basis.intcut,
-                                &atom_potentials.vdp[iat],
-                                &atom_potentials.vdp[jat],
-                                &atom_potentials.vqp[iat],
-                                &atom_potentials.vqp[jat],
-                                direct_workspace.cart_dstmp_coeff(),
-                                direct_workspace.cart_density(),
-                                0.0,
-                                0.0,
-                                0.0,
-                                &[0.0; 3],
-                                &mut d_g,
-                                &mut unused_dcni,
-                                &mut unused_dcnj,
-                            );
-                            if let Some((derivative_j, derivative_i)) = normal_derivatives {
-                                let (row_adjoint, column_adjoint) =
-                                    multipole_coefficient_derivative_h0_weighted_contract_spd(
-                                        multipole_cgto_j,
-                                        multipole_cgto_i,
-                                        derivative_j,
-                                        derivative_i,
-                                        r2,
-                                        &vec,
-                                        multipole_basis.intcut,
-                                        &atom_potentials.vdp[iat],
-                                        &atom_potentials.vdp[jat],
-                                        &atom_potentials.vqp[iat],
-                                        &atom_potentials.vqp[jat],
-                                        direct_workspace.cart_dstmp_coeff(),
-                                        direct_workspace.cart_density(),
-                                    );
+                            let (row_adjoint, column_adjoint) =
+                                crate::integral::multipole_grad::multipole_grad_and_coefficient_adjoints_spd_into(
+                                    multipole_cgto_j,
+                                    multipole_cgto_i,
+                                    r2,
+                                    &vec,
+                                    multipole_basis.intcut,
+                                    &atom_potentials.vdp[iat],
+                                    &atom_potentials.vdp[jat],
+                                    &atom_potentials.vqp[iat],
+                                    &atom_potentials.vqp[jat],
+                                    direct_workspace.cart_dstmp_coeff(),
+                                    direct_workspace.cart_density(),
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    &[0.0; 3],
+                                    &mut d_g,
+                                    &mut unused_dcni,
+                                    &mut unused_dcnj,
+                                    normal_derivatives,
+                                );
+                            if normal_derivatives.is_some() {
                                 partial.normal_qeff_adjoint[iat] += column_adjoint;
                                 partial.normal_qeff_adjoint[jat] += row_adjoint;
                             }
@@ -2369,31 +2355,21 @@ fn gxtb_diatomic_scaled_overlap_block_with_raw_gradient_and_basis_derivatives(
     }
 
     let mut scaled_doverlap = block_doverlap;
-    let transform_vec = *rvec;
-    // Only s, p, and d shells have diatomic scale factors. A larger frame
-    // changes the released transverse pole convention for the scaled blocks.
-    diat_trafo_grad_tblite_source(
-        &mut block_overlap,
-        &mut scaled_doverlap,
-        &transform_vec,
+    let scales = [
         h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
         h0.get_diatomic_scale(type_j, type_i, BondType::Pi),
         h0.get_diatomic_scale(type_j, type_i, BondType::Delta),
-        nsh_j.min(3),
-        nsh_i.min(3),
-    );
-    for block in [&mut derivative_i_block, &mut derivative_j_block] {
-        if let Some(block) = block.as_mut() {
-            diat_trafo_gxtb_ordered(
-                block,
-                &transform_vec,
-                h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
-                h0.get_diatomic_scale(type_j, type_i, BondType::Pi),
-                h0.get_diatomic_scale(type_j, type_i, BondType::Delta),
-                nsh_j,
-                nsh_i,
-            );
-        }
+    ];
+    if let (Some(left), Some(right)) = (&mut derivative_j_block, &mut derivative_i_block) {
+        crate::ceh::diat_trafo::scale_gxtb_bond_derivatives(
+            &mut block_overlap, &mut scaled_doverlap, left, right,
+            rvec, scales, [nsh_j, nsh_i],
+        );
+    } else {
+        diat_trafo_grad_tblite_source(
+            &mut block_overlap, &mut scaled_doverlap, rvec,
+            scales[0], scales[1], scales[2], nsh_j.min(3), nsh_i.min(3),
+        );
     }
     Ok(GxtbDiatomicOverlapGradientBlock {
         scaled_overlap: block_overlap,

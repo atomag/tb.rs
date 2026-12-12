@@ -20,7 +20,6 @@ pub(crate) fn xtb_singlepoint_with_runtime_impl(
 }
 
 use super::*;
-use crate::xtb::gxtb;
 
 fn xtb_singlepoint_with_runtime_impl_inner(
     mol: &Structure,
@@ -30,6 +29,10 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     runtime: &mut SinglepointExecutionRuntime,
     collect_electronic_matrices: Option<bool>,
 ) -> Result<(SinglepointOutput, Option<ElectronicMatrices>)> {
+    let device_total = accuracy.gxtb_execution.scf.uses_resident_scf();
+    if device_total && accuracy.atom_energy_mode == AtomEnergyMode::Atomwise {
+        require_resident_atom_partition(calc)?;
+    }
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_SINGLEPOINT_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
     let mut stage_started = collect_timing.then(Instant::now);
@@ -46,8 +49,18 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         .then(|| mol.central_cell_canonicalized())
         .transpose()?;
     let mol = canonical_mol.as_ref().unwrap_or(mol);
-    let target_occupation = reference_electron_occupation(&xtb_calc.h0, &xtb_calc.basis, mol);
-    let target_electrons = target_occupation.round().max(0.0) as usize;
+    #[cfg(feature = "webgpu")]
+    let molecular_electrons = (device_total && xtb_calc.h0.is_gxtb() && mol.periodic == PeriodicBoundary::None)
+        .then(|| crate::xtb::gxtb::scf::webgpu::molecular_electron_count(mol))
+        .transpose()?;
+    #[cfg(not(feature = "webgpu"))]
+    let molecular_electrons: Option<usize> = None;
+    let (target_electrons, target_occupation) = if let Some(count) = molecular_electrons {
+        (count, count as Real)
+    } else {
+        let occupation = reference_electron_occupation(&xtb_calc.h0, &xtb_calc.basis, mol);
+        (occupation.round().max(0.0) as usize, occupation)
+    };
     let spin = resolve_runtime_spin(
         mol,
         calc,
@@ -57,11 +70,36 @@ fn xtb_singlepoint_with_runtime_impl_inner(
 
     // 1. Initialize wavefunction if needed.
     let can_reuse_restart = wavefunction_matches_system(wfn, &xtb_calc.basis, mol);
-    if !can_reuse_restart {
-        *wfn = ElectronicState::new(&xtb_calc.basis, mol)?;
-    }
-    if can_reuse_restart {
+    if molecular_electrons.is_some() && can_reuse_restart {
+        // The resident driver retains the magnetic channel even after the seed is removed.
+        let channels = if spin.nuhf != 0 || wfn.nspin == 2 { 2 } else { spin.nspin };
+        let counts = [spin.nalpha as Real, spin.nbeta as Real];
+        if wfn.nspin != channels {
+            if runtime.resident_restart {
+                return Err(Error::InvalidInput("resident restart changed the spin dimension".into()));
+            }
+            // A change of spin layout resets the host restart to zero density and populations.
+            // The device fills both occupation channels.
+            let basis = &xtb_calc.basis;
+            let n = basis.nao();
+            *wfn = ElectronicState::from_loaded_channels(
+                basis, mol, wfn.kt, target_occupation, spin.nuhf as Real, channels, counts.to_vec(),
+                std::mem::take(&mut wfn.n0at), std::mem::take(&mut wfn.n0sh),
+                vec![Array2::zeros((n, n)); channels], vec![Array2::eye(n); channels],
+                vec![Array1::zeros(n); channels], vec![Array1::zeros(n); 2],
+                vec![Array1::zeros(mol.natoms); channels], vec![Array1::zeros(basis.nsh); channels],
+                vec![Array2::zeros((3, mol.natoms)); channels], vec![Array2::zeros((6, mol.natoms)); channels],
+            );
+        } else {
+            wfn.nocc = target_occupation;
+            wfn.nuhf = spin.nuhf as Real;
+            wfn.nel.clear();
+            wfn.nel.extend(counts);
+        }
+    } else if can_reuse_restart {
         configure_wavefunction_spin_occupation(wfn, target_occupation, spin);
+    } else if molecular_electrons.is_none() || wfn.nocc > 0.0 {
+        *wfn = ElectronicState::new(&xtb_calc.basis, mol)?;
     }
     if let Some(started) = stage_started.replace(Instant::now()) {
         eprintln!(
@@ -91,8 +129,6 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         runtime.join_host_integrals()?;
         return Ok((debug_stage_result(), None));
     }
-    let device_total =
-        accuracy.gxtb_execution.scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired;
     let host_classical_energy = if device_total {
         None
     } else {
@@ -116,7 +152,8 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     }
 
     // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
-    let seed_spin = (spin.nspin == 2 && calc.spin_polarization.is_none())
+    // The molecular driver reads the moment seed directly.
+    let seed_spin = (molecular_electrons.is_none() && spin.nspin == 2 && calc.spin_polarization.is_none())
         .then(|| SpinPolarization::new(mol, &calc.basis));
     let spin_polarization = calc.spin_polarization.as_ref().or(seed_spin.as_ref());
     let scf_result =
@@ -148,7 +185,14 @@ fn xtb_singlepoint_with_runtime_impl_inner(
             ))
         }
     };
-    let energies = if accuracy.atom_energy_mode == AtomEnergyMode::Atomwise {
+    let energies = if accuracy.atom_energy_mode != AtomEnergyMode::Atomwise {
+        Array1::zeros(0)
+    } else if device_total {
+        runtime.scf.gxtb_runtime_mut()
+            .and_then(|prepared| prepared.resident_atom_energies.take())
+            .filter(|values| values.len() == mol.natoms)
+            .ok_or_else(|| Error::InvalidInput("missing resident atom energies".into()))?
+    } else {
         compute_singlepoint_energies_fortran(
             mol,
             xtb_calc,
@@ -158,8 +202,6 @@ fn xtb_singlepoint_with_runtime_impl_inner(
             runtime,
             spin_polarization,
         )?
-    } else {
-        Array1::zeros(0)
     };
     if let Some(started) = stage_started.replace(Instant::now()) {
         eprintln!(
@@ -180,18 +222,13 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
     let (gradient, stress) = if accuracy.compute_gradient && !runtime.defer_gradient {
-        if !resident_periodic_response_requested(mol, calc, &accuracy)? {
-            wfn.ensure_derivative_buffers();
-        }
-        let derivs = compute_final_derivatives(
+        let derivs = accepted_derivatives(
             mol,
             calc,
             wfn,
             H0FinalPotentialRef::Scratch(&scf_result.final_potential),
             &accuracy,
             runtime,
-            false,
-            None,
         )?;
         (Some(derivs.gradient), Some(derivs.sigma))
     } else {

@@ -1037,14 +1037,13 @@ pub fn overlap_grad_and_right_coefficient_derivative_weighted_contract_cgto(
             // The 1D factors depend only on (axis, l_j, l_i); tabulate them
             // once per primitive pair instead of once per Cartesian pair.
             for k in 0..3 {
-                for lj in 0..=cgto_j.angular {
-                    for li in 0..=cgto_i.angular {
-                        let (v, g) =
-                            overlap_grad_1d(rpj[k], rpi[k], cgto_i.exponents[ip], lj, li, &s1d);
-                        v1d_table[k][lj][li] = v;
-                        g1d_table[k][lj][li] = g;
-                    }
-                }
+                overlap_axis::<true>(
+                    rpj[k], rpi[k], cgto_i.exponents[ip], cgto_j.angular, cgto_i.angular, &s1d,
+                    |j, i, v, g| {
+                        v1d_table[k][j][i] = v;
+                        g1d_table[k][j][i] = g;
+                    },
+                );
             }
 
             for mli in 0..cart_cols {
@@ -1094,43 +1093,63 @@ pub fn overlap_grad_and_right_coefficient_derivative_weighted_contract_cgto(
     Ok((gradient_adjoint, coefficient_adjoint))
 }
 
-/// One Cartesian axis of [`overlap_grad_3d_with_convention::<false>`]: the 1D
-/// overlap factor and its center-`i` derivative, with the same operation order.
-#[inline(always)]
-fn overlap_grad_1d(
-    rpj: Real,
-    rpi: Real,
-    ai: Real,
-    lj: usize,
-    li: usize,
-    s1d: &[Real],
-) -> (Real, Real) {
-    let mut vv = [0.0; MAXL2 + 1];
-    let mut gg = [0.0; MAXL2 + 1];
-    let mut vi = [0.0; MAXL + 1];
-    let mut vj = [0.0; MAXL + 1];
-    let mut gi = [0.0; MAXL + 1];
-
-    vi[li] = 1.0;
-    vj[lj] = 1.0;
-    gi[li + 1] = 2.0 * ai;
-    if li > 0 {
-        gi[li - 1] = -(li as Real);
+// Gaussian integration removes every odd power, including the degree-five
+// term where the two product conventions differ. Keep the even sums in the
+// order of form_product for both the overlap and the center derivative.
+#[inline]
+fn even_overlap(a: &[Real; MAXL + 1], b: &[Real; MAXL + 1], degree: usize, m: &[Real]) -> Real {
+    let mut value = a[0] * b[0];
+    if degree >= 2 {
+        value += m[2] * (a[0] * b[2] + a[2] * b[0] + a[1] * b[1]);
     }
-
-    horizontal_shift(rpi, li.saturating_sub(1), &mut gi);
-    horizontal_shift(rpi, li + 1, &mut gi);
-    horizontal_shift(rpi, li, &mut vi);
-    horizontal_shift(rpj, lj, &mut vj);
-    form_product(&vi, &vj, li, lj, &mut vv);
-    form_product(&gi, &vj, li + 1, lj, &mut gg);
-    let mut v1d = 0.0;
-    let mut g1d = 0.0;
-    for l in 0..=li + lj + 1 {
-        v1d += s1d[l] * vv[l];
-        g1d += s1d[l] * gg[l];
+    if degree >= 4 {
+        let fourth = a[0] * b[4] + a[4] * b[0] + (a[1] * b[3] + a[3] * b[1]) + a[2] * b[2];
+        value += m[4] * fourth;
     }
-    (v1d, g1d)
+    if degree >= 6 {
+        value += m[6] * (a[2] * b[4] + a[4] * b[2] + a[3] * b[3]);
+    }
+    if degree >= 8 {
+        value += m[8] * (a[4] * b[4]);
+    }
+    value
+}
+
+// Each shifted polynomial depends on one center only. Reuse it across all
+// powers of the other center. The derivative uses 2 ai x^(i+1) - i x^(i-1).
+#[inline]
+fn overlap_axis<const GRADIENT: bool>(
+    rpj: Real, rpi: Real, ai: Real, lj: usize, li: usize, moments: &[Real],
+    mut write: impl FnMut(usize, usize, Real, Real),
+) {
+    let mut left = [[0.0; MAXL + 1]; MAXL + 1];
+    for (j, b) in left.iter_mut().enumerate().take(lj + 1) {
+        b[j] = 1.0;
+        horizontal_shift(rpj, j, b);
+    }
+    for i in 0..=li {
+        let mut a = [0.0; MAXL + 1];
+        a[i] = 1.0;
+        horizontal_shift(rpi, i, &mut a);
+        let mut derivative = [0.0; MAXL + 1];
+        if GRADIENT {
+            derivative[i + 1] = 2.0 * ai;
+            if i > 0 {
+                derivative[i - 1] = -(i as Real);
+                horizontal_shift(rpi, i - 1, &mut derivative);
+            }
+            horizontal_shift(rpi, i + 1, &mut derivative);
+        }
+        for (j, b) in left.iter().enumerate().take(lj + 1) {
+            let value = even_overlap(&a, b, i + j, moments);
+            let gradient = if GRADIENT {
+                even_overlap(&derivative, b, i + j + 1, moments)
+            } else {
+                0.0
+            };
+            write(j, i, value, gradient);
+        }
+    }
 }
 
 /// Compute left- and right-contraction coefficient derivatives in one
@@ -1266,6 +1285,8 @@ pub fn overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
         std::array::from_fn(|_| Array2::zeros((cart_rows, cart_cols)));
     let mut cart_left = Array2::zeros((cart_rows, cart_cols));
     let mut cart_right = Array2::zeros((cart_rows, cart_cols));
+    // The angular limit above includes s through f.
+    let mut factors = [[[(0.0, 0.0); 4]; 4]; 3];
 
     for ip in 0..cgto_i.nprim {
         for jp in 0..cgto_j.nprim {
@@ -1292,6 +1313,13 @@ pub fn overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
             let left_cc = cgto_i.coefficients[ip] * derivative_cgto_j.coefficients[jp] * pre;
             let right_cc = derivative_cgto_i.coefficients[ip] * cgto_j.coefficients[jp] * pre;
 
+            // All components with the same powers share the same axial factors.
+            for k in 0..3 {
+                overlap_axis::<true>(
+                    rpj[k], rpi[k], ai, cgto_j.angular, cgto_i.angular, &s1d,
+                    |j, i, v, g| factors[k][j][i] = (v, g),
+                );
+            }
             for mli in 0..cart_cols {
                 let li = [
                     LX[0][mli + LMAP[cgto_i.angular]],
@@ -1304,8 +1332,11 @@ pub fn overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
                         LX[1][mlj + LMAP[cgto_j.angular]],
                         LX[2][mlj + LMAP[cgto_j.angular]],
                     ];
-                    let (ordered_contraction_value, gradient) =
-                        overlap_grad_3d_with_convention::<true>(&rpj, &rpi, ai, &lj, &li, &s1d);
+                    let (x, dx) = factors[0][lj[0]][li[0]];
+                    let (y, dy) = factors[1][lj[1]][li[1]];
+                    let (z, dz) = factors[2][lj[2]][li[2]];
+                    let ordered_contraction_value = x * y * z;
+                    let gradient = [dx * y * z, x * dy * z, x * y * dz];
                     // `ordered_contraction_value` is also the ordinary overlap value.
                     // The released/source distinction is activated only for
                     // the gradient polynomial, whose center-i degree is
@@ -1457,8 +1488,42 @@ pub fn overlap_cgto_cartesian(
     vec: &[Real; 3],
     intcut: Real,
 ) -> Array2<Real> {
-    // Cartesian overlap storage
     let mut s3d = Array2::zeros((MLAO[cgto_j.angular], MLAO[cgto_i.angular]));
+    accumulate_cartesian(cgto_j, cgto_i, r2, vec, intcut, &mut s3d);
+    s3d
+}
+
+/// Reuse Cartesian storage for consecutive shell pairs. The transform reads
+/// only the active rectangle and writes the complete spherical block.
+pub fn overlap_cgto_into(
+    cgto_j: &Cgto,
+    cgto_i: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    cart: &mut Array2<Real>,
+    output: &mut [Real],
+) {
+    let (j, i) = (cgto_j.angular, cgto_i.angular);
+    assert_eq!(output.len(), MSAO[j] * MSAO[i]);
+    let (rows, cols) = (MLAO[j], MLAO[i]);
+    if cart.nrows() < rows || cart.ncols() < cols {
+        *cart = Array2::zeros((rows.max(cart.nrows()), cols.max(cart.ncols())));
+    } else {
+        cart.fill(0.0);
+    }
+    accumulate_cartesian(cgto_j, cgto_i, r2, vec, intcut, cart);
+    transform0_row_major_into(j, i, cart, output);
+}
+
+fn accumulate_cartesian(
+    cgto_j: &Cgto,
+    cgto_i: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    s3d: &mut Array2<Real>,
+) {
     // Every primitive pair rewrites each entry it reads.
     let mut v1d_table = [[[0.0; MAXL + 1]; MAXL + 1]; 3];
 
@@ -1490,11 +1555,10 @@ pub fn overlap_cgto_cartesian(
             // The 1D factors of `overlap_3d` depend only on (axis, l_j, l_i);
             // tabulate them once per primitive pair.
             for (k, table) in v1d_table.iter_mut().enumerate() {
-                for (lj, row) in table.iter_mut().enumerate().take(cgto_j.angular + 1) {
-                    for (li, value) in row.iter_mut().enumerate().take(cgto_i.angular + 1) {
-                        *value = overlap_1d_factor(rpj[k], rpi[k], lj, li, &s1d);
-                    }
-                }
+                overlap_axis::<false>(
+                    rpj[k], rpi[k], 0.0, cgto_j.angular, cgto_i.angular, &s1d,
+                    |j, i, v, _| table[j][i] = v,
+                );
             }
 
             for mli in 0..MLAO[cgto_i.angular] {
@@ -1517,26 +1581,6 @@ pub fn overlap_cgto_cartesian(
             }
         }
     }
-
-    s3d
-}
-
-/// One Cartesian axis of [`overlap_3d`], with the same operation order.
-#[inline(always)]
-fn overlap_1d_factor(rpj: Real, rpi: Real, lj: usize, li: usize, s1d: &[Real]) -> Real {
-    let mut vv = [0.0; MAXL2 + 1];
-    let mut vi = [0.0; MAXL + 1];
-    let mut vj = [0.0; MAXL + 1];
-    vi[li] = 1.0;
-    vj[lj] = 1.0;
-    horizontal_shift(rpi, li, &mut vi);
-    horizontal_shift(rpj, lj, &mut vj);
-    form_product(&vi, &vj, li, lj, &mut vv);
-    let mut v1d = 0.0;
-    for l in 0..=li + lj {
-        v1d += s1d[l] * vv[l];
-    }
-    v1d
 }
 
 #[inline]
@@ -1795,6 +1839,50 @@ fn for_each_trafo_term(l: usize, row: usize, mut f: impl FnMut(usize, Real)) {
             }
         }
     }
+}
+
+/// Compute the first spherical self-overlap and its charge derivative.
+/// At one center all shifts vanish. Only the powers in the first harmonic
+/// contribute. Preserve the primitive and transformation order of transform0.
+pub fn shell_norm_and_derivative(
+    shell: &Cgto,
+    derivative: &[Real],
+) -> (Real, Real) {
+    let angular = shell.angular;
+    assert!(is_supported_trafo_moment(angular));
+    assert_eq!(shell.nprim, derivative.len());
+    let mut norm = 0.0;
+    let mut change = 0.0;
+    for_each_trafo_term(angular, 0, |j, tj| {
+        let mut sum = 0.0;
+        let mut grad = 0.0;
+        for_each_trafo_term(angular, 0, |i, ti| {
+            let powers: [usize; 3] = std::array::from_fn(|axis| {
+                LX[axis][LMAP[angular] + i] + LX[axis][LMAP[angular] + j]
+            });
+            if powers.iter().any(|l| l % 2 != 0) {
+                return;
+            }
+            let mut value = 0.0;
+            let mut response = 0.0;
+            for p in 0..shell.nprim {
+                for (q, &dc) in derivative.iter().enumerate() {
+                    let alpha = shell.exponents[p] + shell.exponents[q];
+                    let prefactor = SQRT_PI3 * (1.0 / alpha).sqrt().powi(3);
+                    let [x, y, z] = powers.map(|l| overlap_1d(l, alpha));
+                    let moment = x * y * z;
+                    let c = shell.coefficients[p];
+                    value += (c * shell.coefficients[q] * prefactor) * moment;
+                    response += (c * dc * prefactor) * moment;
+                }
+            }
+            sum += value * ti;
+            grad += response * ti;
+        });
+        norm += tj * sum;
+        change += tj * grad;
+    });
+    (norm, 2.0 * change)
 }
 
 /// Back-transform two row-major spherical AO-pair weight blocks into Cartesian AO-pair weights.

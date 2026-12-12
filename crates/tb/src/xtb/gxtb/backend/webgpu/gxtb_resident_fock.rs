@@ -21,8 +21,10 @@ struct ResidentShellParamsGpu {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ResidentElectricFieldParamsGpu {
+    // The fourth component holds the conserved molecular charge.
     field: [f32; 4],
     counts: [u32; 4],
+    low: [f32; 4],
 }
 
 pub(super) struct GxtbResidentDensityFockGraph {
@@ -32,7 +34,7 @@ pub(super) struct GxtbResidentDensityFockGraph {
     _shell_params: wgpu::Buffer,
     _cpu_shell: wgpu::Buffer,
     _cpu_atom: wgpu::Buffer,
-    _repulsion_atom: wgpu::Buffer,
+    pub(super) repulsion_atom: wgpu::Buffer,
     mulliken_dispatch: ResidentDispatch,
     repulsion: Option<GxtbResidentRepulsionGraph>,
     d4: Option<GxtbResidentD4Graph>,
@@ -57,7 +59,7 @@ impl GxtbResidentDensityFockGraph {
         extra_energy: &wgpu::Buffer,
         repulsion_energy_slot: usize,
         d4_energy_slot: usize,
-        external_field: Option<([f32; 3], usize)>,
+        external_field: Option<([[f32; 2]; 4], usize)>,
     ) -> Result<Self> {
         let mut graph = Self::new_with_density_impl(
             context,
@@ -70,11 +72,18 @@ impl GxtbResidentDensityFockGraph {
             d4_input.map(|input| (input, extra_energy, d4_energy_slot)),
         )?;
         if let Some((field, energy_slot)) = external_field {
-            if !field.iter().all(|value| value.is_finite()) {
-                return Err(Error::InvalidInput("resident electric field must be finite".into()));
+            let geometry = potential.finite_plan.as_ref()
+                .and_then(|plan| plan.geometry.upgrade())
+                .ok_or_else(|| Error::InvalidInput("missing molecular field geometry".into()))?;
+            if !field.iter().flatten().all(|value| value.is_finite())
+                || graph.repulsion.is_none()
+                || geometry.data.size() != super::gxtb_periodic::finite_geometry_bytes(potential.atom_count)
+            {
+                return Err(Error::InvalidInput("invalid molecular field or split coordinates".into()));
             }
             let params = ResidentElectricFieldParamsGpu {
-                field: [field[0], field[1], field[2], 0.0],
+                field: field.map(|v| v[0]),
+                low: field.map(|v| v[1]),
                 counts: [
                     to_u32(potential.atom_count, "electric field atom count")?,
                     to_u32(energy_slot, "electric field energy slot")?, 0, 0,
@@ -89,13 +98,14 @@ impl GxtbResidentDensityFockGraph {
             let dispatch = resident_dispatch(
                 context, "resident electric field", "gxtb_resident_electric_field_main",
                 &[
-                    (0, &buffer), (1, &potential.positions),
-                    (2, &graph.mulliken.atom_output), (3, &potential.aes_scalar_output),
+                    (0, &buffer), (1, &geometry.data),
+                    (2, &graph.mulliken.atom_output), (3, &graph.repulsion_atom),
                     (4, &fock.atom_buffer), (5, extra_energy),
                 ],
                 [1, 1, 1],
             )?;
-            // AES first, then the external field, then vat-to-vsh assembly.
+            // Repulsion resets the per-atom scalar before D4 and the field add to it.
+            // The AES scalar must exclude the field from its bilinear energy.
             let mut dispatches = graph.potential_dispatches.into_vec();
             dispatches.insert(1, dispatch);
             graph.potential_dispatches = dispatches.into_boxed_slice();
@@ -108,11 +118,13 @@ impl GxtbResidentDensityFockGraph {
         self.external_field.is_some()
     }
 
-    pub(super) fn update_external_field(&mut self, context: &WebGpuContext, field: Option<[f32; 3]>) {
+    pub(super) fn update_external_field(&mut self, context: &WebGpuContext, field: Option<[[f32; 2]; 4]>) {
         if let (Some((buffer, params)), Some(field)) = (self.external_field.as_mut(), field) {
-            let value = [field[0], field[1], field[2], 0.0];
-            if params.field != value {
+            let value = field.map(|v| v[0]);
+            let low = field.map(|v| v[1]);
+            if params.field != value || params.low != low {
                 params.field = value;
+                params.low = low;
                 context.write_buffer(buffer, 0, bytemuck::bytes_of(params));
             }
         }
@@ -179,7 +191,7 @@ impl GxtbResidentDensityFockGraph {
         let mulliken_dispatch = resident_dispatch(
             context,
             "resident direct g-xTB Mulliken",
-            "gxtb_resident_mulliken_main",
+            "gxtb_resident_mulliken_indexed_main",
             &[
                 (0, &mulliken.params),
                 (1, &density_buffer),
@@ -329,7 +341,7 @@ impl GxtbResidentDensityFockGraph {
             _shell_params: shell_params,
             _cpu_shell: cpu_shell,
             _cpu_atom: cpu_atom,
-            _repulsion_atom: repulsion_atom,
+            repulsion_atom,
             mulliken_dispatch,
             repulsion,
             d4,
@@ -342,6 +354,10 @@ impl GxtbResidentDensityFockGraph {
 
     pub(super) fn final_atom_scalar(&self) -> &wgpu::Buffer {
         &self.final_atom_scalar
+    }
+
+    pub(super) fn field_uniform(&self) -> Option<&wgpu::Buffer> {
+        self.external_field.as_ref().map(|(buffer, _)| buffer)
     }
 
     pub(super) fn encode_final_atom_scalar(

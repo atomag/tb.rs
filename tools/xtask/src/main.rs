@@ -76,11 +76,11 @@ fn workspace_root() -> Result<PathBuf, String> {
 
 fn read_manifest(root: &Path) -> Result<Vec<ModuleSpec>, String> {
     let mut modules = read_modules(&root.join(MANIFEST_PATH), Catalog::SingleEntry, 32)?;
-    modules.extend(read_modules(&root.join(GXTB_MANIFEST), Catalog::Gxtb, 113)?);
+    modules.extend(read_modules(&root.join(GXTB_MANIFEST), Catalog::Gxtb, 133)?);
     modules.extend(read_modules(
         &root.join(DISPERSION_MANIFEST),
         Catalog::Dispersion,
-        57,
+        58,
     )?);
     Ok(modules)
 }
@@ -305,6 +305,19 @@ fn compile_all(
         let output_path = temp.join(format!("{index}.wgsl"));
         let mut command = Command::new(compiler);
         command.arg(&source_path).args(["-target", "wgsl"]);
+        // Slang 2026.13 folds single-use terms into larger expressions by default.
+        // Preserve the separate f32 terms in the Fock matrix and EEQ response.
+        // Line directives would embed local paths in the generated source.
+        if matches!(
+            spec.canonical_source.as_str(),
+            "d4/shaders/eeq2019.slang"
+                | "gxtb_kfock_finalize_complete_main.slang"
+                | "gxtb_scf_kfock_combine_main.slang"
+                | "gxtb_scf_atom_potential_resident_main.slang"
+                | "gxtb_scf_fock_main.slang"
+        ) {
+            command.args(["-g3", "-line-directive-mode", "none"]);
+        }
         let mut label = format!("Slang source `{}`", spec.canonical_source);
         if spec.catalog == Catalog::SingleEntry {
             let entry = spec.entries.keys().next().unwrap();

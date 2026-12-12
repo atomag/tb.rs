@@ -1,6 +1,6 @@
 use super::super::{gxtb_periodic::PeriodicBasis, gxtb_resident_response::Step};
 use super::*;
-use crate::xtb::acp::AcpParameters;
+use crate::xtb::gxtb_xtb_param_data as table;
 
 #[derive(Debug)]
 pub(in crate::scf::f32_native::webgpu) struct PeriodicAcp {
@@ -13,6 +13,7 @@ pub(in crate::scf::f32_native::webgpu) struct PeriodicAcp {
     pub(in crate::scf::f32_native::webgpu) prepared_primitives: wgpu::Buffer,
     pub(in crate::scf::f32_native::webgpu) overlap: wgpu::Buffer,
     pub(in crate::scf::f32_native::webgpu) weights: wgpu::Buffer,
+    shared_primitives: bool,
     steps: [Step; 3],
 }
 
@@ -23,13 +24,9 @@ impl PeriodicAcp {
         basis: &PeriodicBasis,
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        encoder.copy_buffer_to_buffer(
-            &basis.response,
-            0,
-            &self.prepared_primitives,
-            0,
-            basis.response.size(),
-        );
+        if !self.shared_primitives {
+            encoder.copy_buffer_to_buffer(&basis.response, 0, &self.prepared_primitives, 0, basis.response.size());
+        }
         for step in &self.steps {
             step.encode(context, encoder);
         }
@@ -45,8 +42,10 @@ impl WebGpuContext {
         geometry: &wgpu::Buffer,
         positions: &wgpu::Buffer,
         hamiltonian: &wgpu::Buffer,
+        status: &wgpu::Buffer,
+        encoder: &mut wgpu::CommandEncoder,
     ) -> Result<PeriodicAcp> {
-        let table = AcpParameters::from_gxtb_tables();
+        let finite = structure.periodic == mctc::io::PeriodicBoundary::None;
         let mut shells = normal.layout.clone();
         let mut offsets = basis
             .iao_sh
@@ -57,13 +56,12 @@ impl WebGpuContext {
         let mut levels = Vec::new();
         let mut projectors = Vec::new();
         for (atom, element) in structure.elements.iter().enumerate() {
-            let params = table
-                .elements
-                .iter()
-                .find(|p| p.atomic_number == usize::from(element.atomic_number()))
+            let z = usize::from(element.atomic_number()).wrapping_sub(1);
+            let channels = *table::ACP_NCHANNELS.get(z)
                 .ok_or_else(|| Error::InvalidInput("missing periodic ACP parameters".into()))?;
-            for channel in &params.channels {
-                let angular = to_u32(channel.angular, "ACP angular momentum")?;
+            for channel in 0..channels {
+                let angular = to_u32(table::ACP_ANGULAR[z][channel], "ACP angular momentum")?;
+                let exponent = table::ACP_EXPONENT[z][channel];
                 let index = to_u32(atom, "ACP atom index")?;
                 shells.push([
                     to_u32(normal.nprim + projectors.len(), "ACP primitive offset")?,
@@ -72,37 +70,35 @@ impl WebGpuContext {
                     index,
                 ]);
                 offsets.push(to_u32(levels.len(), "ACP magnetic offset")?);
-                minimum.push(channel.exponent);
-                let exponent = channel.exponent as f32;
-                projectors.push([
-                    exponent,
-                    gxtb_acp_primitive_normalization_f32(angular, exponent)?,
-                    0.0,
-                    0.0,
-                ]);
+                if finite {
+                    let [high, low] = super::super::gxtb_periodic::packed_words(exponent);
+                    projectors.push([high, low, 0.0, 0.0]);
+                } else {
+                    minimum.push(exponent);
+                    let exponent = exponent as f32;
+                    projectors.push([exponent, gxtb_acp_primitive_normalization_f32(angular, exponent)?, 0.0, 0.0]);
+                }
                 for _ in 0..2 * angular + 1 {
                     levels.push([
-                        channel.coefficient as f32,
+                        table::ACP_LEVEL[z][channel] as f32,
                         index as f32,
-                        params.average_coordination_number as f32,
-                        table.global.coefficient_cn_scale as f32,
+                        table::CN_AVERAGE[z] as f32,
+                        table::ACP_COEFFICIENT_CN_SCALE as f32,
                     ]);
                 }
             }
         }
-        let ao = minimum[..basis.nsh]
-            .iter()
-            .copied()
-            .fold(f64::INFINITY, f64::min);
-        let aux = minimum[basis.nsh..]
-            .iter()
-            .copied()
-            .fold(f64::INFINITY, f64::min);
-        let radius = (basis.intcut * (ao.recip() + aux.recip())).sqrt();
-        let images = cell_images(structure, radius)?;
+        let images = if finite {
+            vec![[0.0; 3]]
+        } else {
+            let ao = minimum[..basis.nsh].iter().copied().fold(f64::INFINITY, f64::min);
+            let aux = minimum[basis.nsh..].iter().copied().fold(f64::INFINITY, f64::min);
+            let radius = (basis.intcut * (ao.recip() + aux.recip())).sqrt();
+            cell_images(structure, radius)?
+        };
         let translations = images
             .iter()
-            .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32, 0.0])
+            .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32, if finite { 1.0 } else { 0.0 }])
             .collect::<Vec<_>>();
         let naux = to_u32(levels.len(), "ACP auxiliary extent")?;
         let nao = to_u32(basis.nao(), "ACP AO extent")?;
@@ -136,13 +132,27 @@ impl WebGpuContext {
         let shell_buffer = self.create_storage("periodic ACP combined shells", &shells)?;
         let offsets = self.create_storage("periodic ACP shell offsets", &offsets)?;
         let shifts = self.create_storage("periodic ACP projector images", &translations)?;
-        let prepared_primitives =
-            self.create_output::<[f32; 4]>("periodic ACP response primitives", count)?;
+        let prepared_primitives = if finite {
+            // The normal basis writes only the prefix. Each projector owns one tail record.
+            if normal.response.size() != 16 * count as u64 {
+                return Err(Error::InvalidInput("finite ACP primitive extent mismatch".into()));
+            }
+            normal.response.clone()
+        } else {
+            self.create_output::<[f32; 4]>("periodic ACP response primitives", count)?
+        };
         self.write_buffer(
             &prepared_primitives,
-            normal.response.size(),
+            16 * normal.nprim as u64,
             bytemuck::cast_slice(&projectors),
         );
+        if finite {
+            let extent = to_u32(projectors.len(), "finite ACP projector count")?;
+            let shape = self.create_uniform("finite ACP template dimensions", &[extent, nsh, 0, 0]);
+            Step::new(self, "gxtb_finite_acp_templates_main", &[
+                (0, &shape), (2, &shell_buffer), (7, &prepared_primitives), (8, status),
+            ], linear_workgroups_2d(div_ceil(extent, 64)))?.encode(self, encoder);
+        }
         let overlap =
             self.create_output::<f32>("periodic ACP response overlap", values as usize)?;
         let level_params = self.create_uniform(
@@ -163,7 +173,7 @@ impl WebGpuContext {
                     (1, &shell_buffer),
                     (2, &prepared_primitives),
                     (3, &offsets),
-                    (4, positions),
+                    (4, if finite { geometry } else { positions }),
                     (5, &overlap),
                     (6, &shifts),
                 ],
@@ -202,6 +212,7 @@ impl WebGpuContext {
             prepared_primitives,
             overlap,
             weights,
+            shared_primitives: finite,
             steps,
         })
     }

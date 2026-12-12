@@ -1,5 +1,5 @@
 //! Time g-xTB energy + gradient for an xyz file.
-//! usage: gxtb_bench_xyz INPUT.xyz CHARGE REPS
+//! usage: gxtb_bench_xyz INPUT.xyz CHARGE REPS [UNPAIRED]
 //! GXTB_BENCH_DUMP=path writes the gradient-call energy and gradient.
 //! GXTB_BENCH_GRAD_ONLY skips the energy call; GXTB_BENCH_LOOSE loosens SCF convergence.
 //! GXTB_BENCH_GPU=1 (build with `--features webgpu`) runs the resident GPU SCF on the adapter
@@ -39,6 +39,9 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let mut s = read_structure(std::path::Path::new(&args[1]), None, CoordinateUnit::Angstrom)?;
     s.total_charge = args[2].parse()?;
+    if let Some(unpaired) = args.get(4) {
+        s.num_unpaired = unpaired.parse()?;
+    }
     let reps: usize = args[3].parse()?;
     let natoms = s.positions.len();
     let grad_only = std::env::var_os("GXTB_BENCH_GRAD_ONLY").is_some();
@@ -48,20 +51,25 @@ fn main() -> anyhow::Result<()> {
         ScfOptions::default()
     };
     for rep in 0..reps {
-        let t0 = Instant::now();
-        let mut calc = method(true)?.prepare(s.clone())?;
-        let tp = t0.elapsed().as_secs_f64();
-        let (e_total, it_e) = if grad_only {
-            (0.0, 0)
+        let (e_total, it_e, te) = if grad_only {
+            (0.0, 0, 0.0)
         } else {
+            let t0 = Instant::now();
+            let mut calc = method(true)?.prepare(s.clone())?;
             let e = calc.energy(&options)?;
-            (e.total, e.convergence.iterations)
+            (e.total, e.convergence.iterations, t0.elapsed().as_secs_f64())
         };
-        let te = if grad_only { 0.0 } else { t0.elapsed().as_secs_f64() };
         let t1 = Instant::now();
         let mut calc = method(false)?.prepare(s.clone())?;
+        let tp = t1.elapsed().as_secs_f64();
         let g = calc.gradient(&options)?;
         let tg = t1.elapsed().as_secs_f64();
+        anyhow::ensure!(g.energy.convergence.converged, "gradient SCF did not converge");
+        let nao = calc.nao();
+        #[cfg(feature = "webgpu")]
+        if std::env::var_os("GXTB_BENCH_TELEMETRY").is_some() {
+            eprintln!("{:?}", calc.gpu_telemetry());
+        }
         if let Ok(path) = std::env::var("GXTB_BENCH_DUMP") {
             let mut text = format!("{:.12}\n", g.energy.total);
             for row in g.gradient.rows() {
@@ -71,7 +79,7 @@ fn main() -> anyhow::Result<()> {
         }
         let gmax = g.gradient.iter().fold(0.0f64, |a, b| a.max(b.abs()));
         println!(
-            "{{\"rep\":{rep},\"natoms\":{natoms},\"prepare_s\":{tp:.4},\"energy_s\":{te:.4},\"grad_s\":{tg:.4},\"E\":{:.10},\"E_grad\":{:.10},\"gmax\":{gmax:.3e},\"it_e\":{},\"it_g\":{}}}",
+            "{{\"rep\":{rep},\"nao\":{nao},\"natoms\":{natoms},\"prepare_s\":{tp:.9},\"energy_s\":{te:.9},\"grad_s\":{tg:.9},\"E\":{:.10},\"E_grad\":{:.10},\"gmax\":{gmax:.3e},\"it_e\":{},\"it_g\":{}}}",
             e_total, g.energy.total, it_e, g.energy.convergence.iterations
         );
     }

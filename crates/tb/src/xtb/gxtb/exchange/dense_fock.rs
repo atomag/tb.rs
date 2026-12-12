@@ -518,22 +518,6 @@ impl Fock {
         Ok(self)
     }
 
-    /// Publish the source read from the same resident SCF generation as X/P.
-    /// The derivative ladder must consume this value without a host Fock rebuild.
-    pub(crate) fn retain_resident_derivative_handoff(
-        &mut self,
-        handoff: &[f32],
-        shell_count: usize,
-    ) -> Result<()> {
-        if handoff.len() != shell_count || handoff.iter().any(|value| !value.is_finite()) {
-            return Err(Error::InvalidInput(
-                "resident exchange derivative handoff must be finite and match the shell count".into(),
-            ));
-        }
-        self.last_shell_potential_handoff = Some(Array1::from_iter(handoff.iter().copied().map(Real::from)));
-        Ok(())
-    }
-
     pub fn new(mfx: MullikenFock, ofx: gxtb::exchange::onsite::Fock) -> Result<Self> {
         Self::with_term_weights(mfx, ofx, GxtbExchangeTermWeights::mfx_ofx_only())
     }
@@ -4624,6 +4608,12 @@ impl DenseFockContribution for Fock {
                     charge_qsh.len(),
                     input.basis.nsh
                 )));
+            }
+            // The EEQ guess can have shell charges but no density. Exchange is
+            // linear in P and its shell response is quadratic in P.
+            if !cache_hit && input.density[..input.nspin].iter().all(|p| p.iter().all(|&x| x == 0.0)) {
+                self.last_shell_potential_handoff = Some(Array1::zeros(input.basis.nsh));
+                return Ok(());
             }
             let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
             let total_started = crate::time::Instant::now();

@@ -170,6 +170,18 @@ pub(crate) fn xtb_singlepoint_with_runtime(
 mod pipeline;
 pub(crate) use pipeline::xtb_singlepoint_with_runtime_impl;
 
+pub(crate) fn require_resident_atom_partition(calc: &impl PreparedXtbSystem) -> Result<()> {
+    // The quadratic charge kernel covers only the SCF term. Installed interactions
+    // supply non-SCF atom energies through the host Real interface.
+    if calc.has_interactions() {
+        return Err(Error::UnsupportedProperty(
+            "Installed interactions lack a resident g-xTB partition of non-SCF energy by atom."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 fn debug_exit_after_stage(stage: &str) -> bool {
     diagnostic_env_var_os!("TB_DEBUG_EXIT_AFTER_STAGE")
         .map(|value| value == stage)
@@ -1673,7 +1685,11 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         GxtbQvszpNormalAdjointSource::ReconstructedDiagnostic => None,
     };
     let rebuilt_normal_derivative_cgtos = if prepared_normal_derivative_cgtos.is_none() {
-        Some(qvszp_descriptor_derivative_cgtos(mol, qeff, false)?)
+        Some(if runtime_fused_owner {
+            prepared_qvszp_derivatives(mol, components, false)?
+        } else {
+            Cow::Owned(qvszp_descriptor_derivative_cgtos(mol, qeff, false)?)
+        })
     } else {
         None
     };
@@ -1692,7 +1708,13 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
     let need_h0_derivative_cgtos = prepared_h0_basis_response.is_none()
         || diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some();
     let h0_derivative_cgtos = need_h0_derivative_cgtos
-        .then(|| qvszp_descriptor_derivative_cgtos(mol, h0_qeff, true))
+        .then(|| {
+            if runtime_fused_owner {
+                prepared_qvszp_derivatives(mol, components, true)
+            } else {
+                qvszp_descriptor_derivative_cgtos(mol, h0_qeff, true).map(Cow::Owned)
+            }
+        })
         .transpose()?;
     if diagnostic_env_var_os!("TB_DEBUG_QVSZP_ADJOINT").is_some() {
         eprintln!(
@@ -5362,6 +5384,7 @@ mod runtime_guard_tests {
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
         calc.dispersion
+            .host(&structure).unwrap()
             .update(&structure, &mut runtime.dispersion_cache)
             .unwrap();
         calc.interactions

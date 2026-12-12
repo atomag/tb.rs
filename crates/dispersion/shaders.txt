@@ -29,6 +29,7 @@ d4/shaders/gxtb_response_d4_geometry.slang gxtb_response_d4_pair_main d4/shaders
 d4/shaders/gxtb_response_d4_geometry.slang gxtb_response_d4_atm_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
 d4/shaders/gxtb_response_d4_geometry.slang d4_molecular_neighbors_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
 d4/shaders/gxtb_response_d4_geometry.slang d4_molecular_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
+d4/shaders/gxtb_response_d4_geometry.slang d4_molecular_compact_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
 d4/shaders/gxtb_response_d4_geometry.slang gxtb_d4_lattice_matrix_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
 d4/shaders/gxtb_response_d4_geometry.slang gxtb_d4_lattice_atm_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
 d4/shaders/gxtb_response_d4_geometry.slang gxtb_d4_lattice_pair_main d4/shaders/gxtb_response_d4_geometry.wgsl 64 1 1
@@ -39,7 +40,7 @@ d4/shaders/eeq2019.slang eeq_matrix d4/shaders/eeq2019.wgsl 64 1 1
 d4/shaders/eeq2019.slang eeq_init d4/shaders/eeq2019.wgsl 64 1 1
 d4/shaders/eeq2019.slang eeq_start d4/shaders/eeq2019.wgsl 1 1 1
 d4/shaders/eeq2019.slang eeq_matvec d4/shaders/eeq2019.wgsl 64 1 1
-d4/shaders/eeq2019.slang eeq_step d4/shaders/eeq2019.wgsl 1 1 1
+d4/shaders/eeq2019.slang eeq_step d4/shaders/eeq2019.wgsl 64 1 1
 d4/shaders/eeq2019.slang eeq_finalize d4/shaders/eeq2019.wgsl 1 1 1
 d4/shaders/eeq2019.slang eeq_import_d4_potential d4/shaders/eeq2019.wgsl 64 1 1
 d4/shaders/eeq2019.slang eeq_response d4/shaders/eeq2019.wgsl 64 1 1

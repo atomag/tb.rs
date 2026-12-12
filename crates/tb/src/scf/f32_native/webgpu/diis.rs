@@ -1,5 +1,7 @@
 use super::*;
-use crate::scf::fock_diis::{FockDiisSettings, GxtbScfPolicy};
+use crate::scf::fock_diis::FockDiisSettings;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use crate::scf::fock_diis::GxtbScfPolicy;
 use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
@@ -28,6 +30,7 @@ struct ResidentFockDiisStateGpu {
     reserved2: f32,
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ResidentFockDiisStepF32 {
     pub(crate) mixed_fock: Vec<f32>,
@@ -47,7 +50,6 @@ pub(super) struct ResidentFockDiisGraph {
     current_fock: wgpu::Buffer,
     coefficients: wgpu::Buffer,
     previous_mixed_fock: wgpu::Buffer,
-    latest_error: wgpu::Buffer,
     _raw_history: wgpu::Buffer,
     _error_history: wgpu::Buffer,
     _gram_history: wgpu::Buffer,
@@ -62,6 +64,7 @@ const DIIS_ELEMENTS_PER_GROUP: usize = 2048;
 const DIIS_PARTIAL_SLOTS: usize = 8;
 
 impl ResidentFockDiisGraph {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn new(
         context: &WebGpuContext,
         vector_len: usize,
@@ -219,7 +222,6 @@ impl ResidentFockDiisGraph {
             current_fock,
             coefficients,
             previous_mixed_fock,
-            latest_error,
             _raw_history: raw_history,
             _error_history: error_history,
             _gram_history: gram_history,
@@ -266,16 +268,8 @@ impl ResidentFockDiisGraph {
         &self.previous_mixed_fock
     }
 
-    pub(super) fn latest_error(&self) -> &wgpu::Buffer {
-        &self.latest_error
-    }
-
     pub(super) fn coefficients(&self) -> &wgpu::Buffer {
         &self.coefficients
-    }
-
-    pub(super) fn vector_len(&self) -> usize {
-        self.vector_len
     }
 
     pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
@@ -296,11 +290,6 @@ impl ResidentFockDiisGraph {
         }
     }
 
-    pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
-        let mut cursor = ResidentDispatchCursor::direct();
-        self.encode_in_pass_with_cursor(context, pass, &mut cursor);
-    }
-
     pub(super) fn encode_with_cursor(
         &self,
         context: &WebGpuContext,
@@ -314,6 +303,7 @@ impl ResidentFockDiisGraph {
         self.encode_in_pass_with_cursor(context, &mut pass, cursor);
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
         let mut cursor = ResidentDispatchCursor::direct();
         self.encode_with_cursor(context, encoder, &mut cursor);
@@ -430,6 +420,7 @@ fn packed_gpu_diis_matches_dense_history_through_rollover_and_reset() {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
 impl WebGpuContext {
     pub(crate) fn resident_fock_diis_sequence_f32(
         &self,

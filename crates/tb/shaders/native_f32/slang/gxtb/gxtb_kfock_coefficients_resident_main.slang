@@ -16,6 +16,45 @@ struct Params
 [[vk::binding(4, 0)]] StructuredBuffer<float2> coefficients;
 [[vk::binding(5, 0)]] RWStructuredBuffer<float> invariant_scale;
 [[vk::binding(6, 0)]] RWStructuredBuffer<float2> shell_scales;
+[[vk::binding(7, 0)]] StructuredBuffer<uint4> molecular_shells;
+
+// Only onsite pairs carry Lambda. Offsite pairs carry the BO correction
+// in the SP coefficient. The reverse triangle holds radial derivatives.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_kfock_molecular_coefficients_main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    let index = (group.x + group.y * 65535u) * 64u + lane;
+    let n = params.shell_count;
+    if (index >= n * n)
+    {
+        return;
+    }
+    let i = index / n;
+    let j = index % n;
+    if (i > j)
+    {
+        return;
+    }
+    let pair = pair_base_sp[index];
+    var invariant = pair.x;
+    var scales = float2(pair.y, 0.0);
+    if (molecular_shells[i].x == molecular_shells[j].x)
+    {
+        let q = coefficients[i].x * shell_state[i].x + coefficients[j].x * shell_state[j].x;
+        let lambda = pair.y * (1.0 - 0.5 * q);
+        let rotation = select(i == j, 2.0 * (lambda * coefficients[i].y), 0.0);
+        invariant = (pair.x + 0.5 * lambda) - rotation;
+        scales = float2(pair.x - rotation, lambda);
+    }
+    invariant_scale[index] = invariant;
+    shell_scales[index] = scales;
+    if (i != j)
+    {
+        invariant_scale[j * n + i] = invariant;
+        shell_scales[j * n + i] = scales;
+    }
+}
 
 [shader("compute")]
 [numthreads(64, 1, 1)]

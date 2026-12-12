@@ -6,6 +6,11 @@
 
 use std::borrow::Cow;
 
+mod source;
+pub(crate) use source::SystemDispersion;
+#[cfg(feature = "webgpu")]
+pub(crate) use source::ResidentD4;
+
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3, ArrayView1};
@@ -180,11 +185,6 @@ impl D4Dispersion {
     #[inline]
     pub const fn damping(&self) -> RationalDampingParameters {
         self.inner.damping()
-    }
-
-    #[inline]
-    pub(crate) fn lattice_kernel_parameters(&self) -> ([[f32; 4]; 2], [f32; 2], f32) {
-        self.inner.lattice_kernel_parameters()
     }
 
     #[inline]
@@ -478,7 +478,7 @@ impl D4Dispersion {
             .map_err(map_d4_error)
     }
 
-    #[cfg(feature = "webgpu")]
+    #[cfg(all(test, feature = "webgpu"))]
     pub(crate) fn prepare_d4srev_resident_f32(
         &self,
         structure: &Structure,

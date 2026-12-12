@@ -481,7 +481,7 @@ impl Eeqbc2025Model {
     /// to the matrix-free sparse Jacobi-preconditioned BiCGSTAB solver instead
     /// of allocating dense `(N+1) x (N+1)` `cmat`/`amat` matrices and running
     /// $O(N^3)$ LU factorization.
-    const EEQBC_PCG_MIN_NATOMS: usize = 256;
+    pub(crate) const EEQBC_PCG_MIN_NATOMS: usize = 256;
 
     /// Solve the finite EEQBC2025 constrained charge system.
     pub fn solve_charges(

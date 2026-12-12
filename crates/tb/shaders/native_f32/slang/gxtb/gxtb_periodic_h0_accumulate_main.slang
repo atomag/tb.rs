@@ -92,6 +92,7 @@ struct MembershipParams
 
 [[vk::binding(9, 0)]] ConstantBuffer<MembershipParams> membership;
 [[vk::binding(10, 0)]] RWStructuredBuffer<uint> membership_words;
+[[vk::binding(11, 0)]] StructuredBuffer<float4> finite_bounds;
 
 groupshared float2 precise_overlap[100];
 groupshared float h0_transform[256];
@@ -283,6 +284,42 @@ float2 poverlap_1d(uint li, uint lj, float2 rpi, float2 rpj, float2 inv)
 bool less_than(float2 left, float2 right)
 {
     return left.x < right.x || (left.x == right.x && left.y < right.y);
+}
+
+// Both bases use image zero. Their ranges share one immutable image bit.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_finite_image_membership_main(uint3 id : SV_DispatchThreadID, uint3 grid_size : NUM_WORKGROUPS)
+{
+    let nat = membership.counts.x;
+    let index = id.x + grid_size.x * 64u * id.y;
+    let first = index / nat;
+    let second = index % nat;
+    if (first >= nat || second > first)
+    {
+        return;
+    }
+    let owner = first * (first + 1u) / 2u + second;
+    let owners = membership.counts.y;
+    let start = 4u * owners;
+    if (owner == 0u)
+    {
+        membership_words[start] = 1u;
+    }
+    let delta = periodic_displacement(second, first, 0u);
+    let dx = psum(delta[0].x, delta[1].x);
+    let dy = psum(delta[0].y, delta[1].y);
+    let dz = psum(delta[0].z, delta[1].z);
+    let distance = padd(padd(pmul(dx, dx), pmul(dy, dy)), pmul(dz, dz));
+    for (var role = 0u; role < 2u; role++)
+    {
+        let limits = finite_bounds[role];
+        let active = first == second ? role == 0u :
+            !less_than(distance, limits.zw) && !less_than(limits.xy, distance);
+        let slot = 2u * (owner + role * owners);
+        membership_words[slot] = start;
+        membership_words[slot + 1u] = start + select(active, 1u, 0u);
+    }
 }
 
 [shader("compute")]
@@ -595,7 +632,8 @@ void gxtb_periodic_h0_accumulate_main(uint3 workgroup_id : SV_GroupID, uint lane
     let col_position = position_start + 2u * group.atom_meta.y;
     let row_cn = periodic_data[row_position].w;
     let col_cn = periodic_data[col_position].w;
-    let range = uint2(periodic_ranges[2u * owner], periodic_ranges[2u * owner + 1u]);
+    let slot = 2u * (owner + group.atom_meta.w);
+    let range = uint2(periodic_ranges[slot], periodic_ranges[slot + 1u]);
     for (var element = lane; element < element_count; element += 64u)
     {
         h0_accum[element] = 0.0;
@@ -723,7 +761,7 @@ void gxtb_periodic_h0_accumulate_main(uint3 workgroup_id : SV_GroupID, uint lane
                              shell_polynomial(shell_col, distance, radius_sum);
             let level_row = shell_row.level_cn.x - shell_row.level_cn.y * row_cn;
             let level_col = shell_col.level_cn.x - shell_col.level_cn.y * col_cn;
-            let hscale = hscale_rows[owner * 4u + local_row][local_col];
+            let hscale = hscale_rows[select(group.atom_meta.w == 0u, owner * 4u, 0u) + local_row][local_col];
             h0_accum[element] += scaled_overlap * (0.5 * (level_row + level_col) * hscale * polynomial);
         }
         GroupMemoryBarrierWithGroupSync();

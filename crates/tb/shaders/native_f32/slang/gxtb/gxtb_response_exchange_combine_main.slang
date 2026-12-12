@@ -31,9 +31,9 @@ float2 add_ds(float2 a, float2 b)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void gxtb_response_exchange_combine_main(uint3 gid : SV_DispatchThreadID)
+void gxtb_response_exchange_combine_main(uint3 gid : SV_DispatchThreadID, uint3 grid : NUM_WORKGROUPS)
 {
-    let i = gid.x;
+    let i = gid.x + gid.y * grid.x * 64u;
     if (i < params.n * params.n)
     {
         accumulator[i] = add_ds(accumulator[i], product[i]);

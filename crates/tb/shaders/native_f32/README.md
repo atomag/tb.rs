@@ -1,17 +1,50 @@
 # Native-f32 shaders
 
-Edit the Slang sources. Commit the generated WGSL with each source change.
-Normal Cargo builds use the checked-in WGSL without running Slang.
+Native WebGPU builds use Slang 2026.13 by default. This includes workspace builds with `--features tb/webgpu`.
+Set `SLANGC=/path/to/slangc` if the compiler is outside `PATH`.
+CPU-only builds of `tb` do not require Slang.
 
-| Manifest | Source | WGSL output | Compilation unit |
+The shared build helper in `crates/tb-shaders/native.rs` compiles each Slang module once.
+It emits SPIR-V directly with the `spirv_1_4` profile and `-fvk-use-entrypoint-name`.
+SPIR-V 1.4 permits Slang's scalar `OpSelect` conditions for vector results.
+This profile applies to the compiler output. For Vulkan, wgpu uses Naga to emit SPIR-V for the device's Vulkan version.
+With `-O2 -fp-mode precise`, Slang reuses the orbital count across the two density loops.
+This avoids a temporary pointer that Naga cannot store in a local variable.
+Before Naga reads SPIR-V, `loop_exits.rs` removes Slang's default-only switches that intercept loop exits.
+It preserves branch destinations and phi predecessors. The build rejects any remaining intercepted loop exit.
+Naga validates the module before the build registers its compute entries.
+On Metal, the TB and dispersion loaders parse each SPIR-V module once with Naga.
+The shared helper in `crates/tb-shaders/metal.rs` keeps loop updates in scope with their input values.
+This prevents the Metal writer from expanding shared expressions at each use.
+wgpu validates the resulting Naga IR and generates Metal Shading Language for the selected pipeline.
+The native Slang path does not use WGSL.
+
+WebAssembly builds use checked-in WGSL. Set `TB_SHADER_TARGET=wgsl` for the same portable path on native targets.
+A missing or incompatible compiler stops a native build. The build does not switch targets automatically.
+
+| Manifest | Slang source | Portable WGSL output | WGSL file contents |
 | --- | --- | --- | --- |
 | `manifest.txt` | `slang/` | `generated/wgsl/` | One entry point |
 | `gxtb.txt` | `slang/gxtb/` | `wgsl/` | One module with all its entry points |
 
-The `wgsl/` directory also contains hand-written SCF and matrix kernels.
+The `wgsl/` directory also contains hand-written SCF and matrix kernels for both targets.
 Four g-xTB modules still include the algebra crate's rounded FloatFloat functions.
 The `tb-shaders` build script expands these includes and registers the compute entries.
 
+The direct catalog contains 248 entries. The `precompiled-shaders` feature packages 252 entries as SPIR-V without shader source text.
+Naga emits each separate pack entry from validated multi-entry modules and converts the remaining WGSL.
+The `external-shader-pack` feature loads `tb-shaders.spvpack` from `ATOMLI_TB_SHADER_DIR` or `TB_SHADER_PACK_DIR`.
+Set `TB_SHADER_PACK_EXPORT_DIR` during a precompiled build to export the pack.
+The reader checks the `TBSPVPK1` count, ordered compute names and workgroup sizes before it returns any entry.
+The TB and dispersion `DSPVPK01` readers also check every module for captured loop exits before use.
+They reject loops whose only exit is Naga's safety counter.
+The TB reader rejects previous 253-entry packs because the terminal solver no longer uses a separate frame metric kernel.
+Binding 4 of `gxtb_resident_mulliken_indexed_main` contains indexed AO lists for shells and atoms.
+The entry name distinguishes this layout from older packs that stored one owner pair per AO.
+
+## Portable WGSL maintenance
+
+Edit the Slang sources. Commit the generated WGSL with each source change.
 Use Slang 2026.13 for generation and comparison.
 
 ```text
@@ -22,13 +55,16 @@ cargo xtask shaders validate
 
 `generate` compiles the TB and dispersion manifests and validates each module with Naga.
 `check` reports stale output. `validate` checks the generated WGSL without running Slang.
-Set `SLANGC=/path/to/slangc` if the compiler is outside `PATH`.
 
 Use `[[vk::binding(binding, 0)]]` to preserve the host buffer layout.
 Use `uint3 grid : NUM_WORKGROUPS` for two-dimensional dispatch.
 The generator maps this input to the WGSL `num_workgroups` builtin.
+The native helper maps the location-zero input to SPIR-V `BuiltIn NumWorkgroups`.
+Naga maps this builtin to Metal `threadgroups_per_grid`.
 The resident g-xTB runtime requests the device limits.
 Some Fock kernels require more than eight storage buffers.
+
+## Kernel coverage
 
 The first dedicated g-xTB theory module currently covers the onsite shell spin
 energy/potential and atom-resolved fourth-order charge confinement. Every listed

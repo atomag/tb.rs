@@ -36,13 +36,7 @@ pub(crate) use periodic::AcpPeriodicResponse;
 const ACP_PROJECT_MIN_TERMS_PER_WORKER: usize = 500_000;
 /// Fixed auxiliary-atom chunks of the projector block build.
 const ACP_ATOM_CHUNKS: usize = 128;
-/// Screened AO-shell by auxiliary-channel candidates per block-build worker.
-const ACP_SHELL_PAIRS_PER_WORKER: usize = 20_000;
-/// Projector blocks per fixed chunk of the derivative traversal.
-const ACP_GRADIENT_BLOCKS_PER_CHUNK: usize = 512;
 const ACP_GRADIENT_MAX_CHUNKS: usize = 256;
-/// Projector blocks (one primitive-overlap derivative each) per worker.
-const ACP_GRADIENT_BLOCKS_PER_WORKER: usize = 2_000;
 
 /// Global atomic correction potential parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -136,7 +130,19 @@ pub struct AcpModel {
 struct AcpProjectorOverlapBlock {
     ao_offset: usize,
     aux_offset: usize,
-    values: Array2<Real>,
+    start: usize,
+    rows: usize,
+    cols: usize,
+}
+
+impl AcpProjectorOverlapBlock {
+    fn len(&self) -> usize {
+        self.rows * self.cols
+    }
+
+    fn values<'a>(&self, source: &'a AcpProjectorSource) -> &'a [Real] {
+        &source.overlap_values[self.start..self.start + self.len()]
+    }
 }
 
 /// Recovered finite ACP source product.
@@ -151,8 +157,8 @@ pub struct AcpProjectorSource {
     nao: usize,
     naux: usize,
     overlap_blocks: Vec<AcpProjectorOverlapBlock>,
-    /// Number of sparse multiply-add terms needed for one output AO row.
-    projection_terms_per_target: usize,
+    /// Row-major blocks in projector order. The projection has the same offsets.
+    overlap_values: Vec<Real>,
     /// CN-scaled signed auxiliary weights, one value per auxiliary column.
     pub weights: Array1<Real>,
     /// Exact image support used by the periodic forward projector.
@@ -179,10 +185,10 @@ impl AcpProjectorSource {
     pub fn materialize_overlap(&self) -> Array2<Real> {
         let mut overlap = Array2::zeros((self.nao, self.naux));
         for block in &self.overlap_blocks {
-            for aux in 0..block.values.nrows() {
-                for ao in 0..block.values.ncols() {
+            for aux in 0..block.rows {
+                for ao in 0..block.cols {
                     overlap[[block.ao_offset + ao, block.aux_offset + aux]] =
-                        block.values[[aux, ao]];
+                        block.values(self)[aux * block.cols + ao];
                 }
             }
         }
@@ -205,7 +211,7 @@ impl AcpProjectorSource {
             ));
         }
         let mut projected = Array2::zeros((self.nao, self.naux));
-        let total_terms = self.nao.saturating_mul(self.projection_terms_per_target);
+        let total_terms = self.nao.saturating_mul(self.overlap_values.len());
         let density = density.as_standard_layout();
         let density_data = density.as_slice().expect("standard-layout ACP density");
         let workers =
@@ -235,12 +241,9 @@ impl AcpProjectorSource {
         debug_assert_eq!(density_data.len(), self.nao * self.nao);
         debug_assert_eq!(output_data.len(), row_count * self.naux);
         for block in &self.overlap_blocks {
-            let nsource = block.values.ncols();
-            let naux_block = block.values.nrows();
-            let block_data = block
-                .values
-                .as_slice()
-                .expect("ACP sparse overlap blocks must be standard-layout");
+            let nsource = block.cols;
+            let naux_block = block.rows;
+            let block_data = block.values(self);
             for local_target in 0..row_count {
                 let target_ao = first_target + local_target;
                 let density_row = &density_data[target_ao * self.nao..(target_ao + 1) * self.nao];
@@ -357,9 +360,9 @@ impl AcpProjectorSource {
         }
         let mut density_projection = Array1::<Real>::zeros(self.naux);
         for block in &self.overlap_blocks {
-            for aux in 0..block.values.nrows() {
-                for ao in 0..block.values.ncols() {
-                    density_projection[block.aux_offset + aux] += block.values[[aux, ao]]
+            for aux in 0..block.rows {
+                for ao in 0..block.cols {
+                    density_projection[block.aux_offset + aux] += block.values(self)[aux * block.cols + ao]
                         * projected[[block.ao_offset + ao, block.aux_offset + aux]];
                 }
             }
@@ -504,14 +507,14 @@ impl AcpModel {
         if structure.periodic != PeriodicBoundary::None {
             return self.periodic_projector_source(structure, basis, coordination_numbers);
         }
-        let (naux, projection_terms_per_target, overlap_blocks) =
+        let (naux, overlap_values, overlap_blocks) =
             self.projector_overlap_blocks(structure, basis, coordination_numbers)?;
         let weights = Array1::from_vec(self.auxiliary_weights(structure, coordination_numbers)?);
         Ok(AcpProjectorSource {
             nao: basis.nao,
             naux,
             overlap_blocks,
-            projection_terms_per_target,
+            overlap_values,
             weights,
             periodic_images: None,
         })
@@ -710,24 +713,15 @@ impl AcpModel {
         // Fixed block chunks, each with private per-atom partials summed in
         // chunk order: the result does not depend on the worker count.
         let blocks = &source.overlap_blocks;
-        let chunks = blocks.len().div_ceil(ACP_GRADIENT_BLOCKS_PER_CHUNK).clamp(1, ACP_GRADIENT_MAX_CHUNKS);
-        let mut chunk_projected_offset = Vec::with_capacity(chunks + 1);
-        let mut offset = 0usize;
-        for chunk in 0..chunks {
-            chunk_projected_offset.push(offset);
-            offset += blocks[crate::parallel::chunk_range(blocks.len(), chunks, chunk)]
-                .iter()
-                .map(|block| block.values.len())
-                .sum::<usize>();
-        }
-        if offset != projected.len() {
+        // Projected values share the immutable offsets of their source blocks.
+        let chunks = nat.clamp(1, ACP_GRADIENT_MAX_CHUNKS);
+        if source.overlap_values.len() != projected.len() {
             return Err(support_error());
         }
-        let workers = crate::parallel::thread_count(chunks, blocks.len(), ACP_GRADIENT_BLOCKS_PER_WORKER);
+        let workers = crate::parallel::thread_count(chunks, chunks, 1);
         let parts = crate::parallel::map_chunks(chunks, workers, |chunk| -> Result<(Vec<[Real; 3]>, Vec<Real>)> {
             let mut gradient = vec![[0.0; 3]; nat];
             let mut basis_derivative = vec![0.0; nat];
-            let mut projected_offset = chunk_projected_offset[chunk];
             for block in &blocks[crate::parallel::chunk_range(blocks.len(), chunks, chunk)] {
                 let channel = channel_at_column
                     .get(block.aux_offset)
@@ -740,14 +734,13 @@ impl AcpModel {
                 let aux_atom = channel.atom;
                 let naux_channel = MSAO[channel.cgto.angular];
                 let nao_shell = basis.nao_sh[basis.ish_at[ao_atom] + local_shell];
-                if block.values.dim() != (naux_channel, nao_shell) {
+                if (block.rows, block.cols) != (naux_channel, nao_shell) {
                     return Err(support_error());
                 }
                 let ao_cgto = acp_ao_shell_cgto(basis, ao_atom, local_shell)?;
                 let vec = position_difference(structure, ao_atom, aux_atom);
                 let r2 = dot(vec, vec);
-                let projected_block = &projected[projected_offset..projected_offset + block.values.len()];
-                projected_offset += block.values.len();
+                let projected_block = &projected[block.start..block.start + block.len()];
 
                 const MAX_SPHERICAL_PAIR: usize = MSAO[4] * MSAO[4];
                 let weight_count = naux_channel * nao_shell;
@@ -907,13 +900,13 @@ impl AcpModel {
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<Array2<Real>> {
-        let (naux, projection_terms_per_target, overlap_blocks) =
+        let (naux, overlap_values, overlap_blocks) =
             self.projector_overlap_blocks(structure, basis, coordination_numbers)?;
         Ok(AcpProjectorSource {
             nao: basis.nao,
             naux,
             overlap_blocks,
-            projection_terms_per_target,
+            overlap_values,
             weights: Array1::zeros(naux),
             periodic_images: None,
         }
@@ -925,27 +918,24 @@ impl AcpModel {
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
-    ) -> Result<(usize, usize, Vec<AcpProjectorOverlapBlock>)> {
+    ) -> Result<(usize, Vec<Real>, Vec<AcpProjectorOverlapBlock>)> {
         self.validate_inputs(structure, basis, coordination_numbers)?;
 
         let naux = self.auxiliary_count(structure)?;
         if naux == 0 {
-            return Ok((0, 0, Vec::new()));
+            return Ok((0, Vec::new(), Vec::new()));
         }
 
         let channels = self.auxiliary_channels(structure)?;
         let nat = structure.natoms;
         let chunks = nat.min(ACP_ATOM_CHUNKS);
-        let workers = crate::parallel::thread_count(
-            chunks,
-            channels.list.len().saturating_mul(basis.nsh),
-            ACP_SHELL_PAIRS_PER_WORKER,
-        );
-        // Fixed auxiliary-atom chunks concatenated in order: the block list is
-        // the same for every worker count.
+        // Each auxiliary atom owns independent integrals and a private workspace.
+        let workers = crate::parallel::thread_count(chunks, chunks, 1);
         let parts = crate::parallel::map_chunks(chunks, workers, |chunk| {
             let atoms = crate::parallel::chunk_range(nat, chunks, chunk);
             let mut blocks = Vec::new();
+            let mut values = Vec::new();
+            let mut cart = Array2::zeros((0, 0));
             for channel in &channels.list[channels.atom_start[atoms.start]..channels.atom_start[atoms.end]] {
                 for ao_atom in 0..nat {
                     let vec = position_difference(structure, ao_atom, channel.atom);
@@ -960,28 +950,36 @@ impl AcpModel {
                             continue;
                         }
                         let global_shell = basis.ish_at[ao_atom] + local_shell;
-                        let block = overlap_cgto(&channel.cgto, ao_cgto, r2, &vec, basis.intcut);
-                        debug_assert_eq!(
-                            block.dim(),
-                            (MSAO[channel.cgto.angular], basis.nao_sh[global_shell])
+                        let rows = MSAO[channel.cgto.angular];
+                        let cols = basis.nao_sh[global_shell];
+                        let start = values.len();
+                        values.resize(start + rows * cols, 0.0);
+                        ::integral::tblite::overlap::overlap_cgto_into(
+                            &channel.cgto, ao_cgto, r2, &vec, basis.intcut,
+                            &mut cart, &mut values[start..],
                         );
                         blocks.push(AcpProjectorOverlapBlock {
                             ao_offset: basis.iao_sh[global_shell],
                             aux_offset: channel.offset,
-                            values: block,
+                            start,
+                            rows,
+                            cols,
                         });
                     }
                 }
             }
-            Ok::<_, Error>(blocks)
-        });
-        let mut overlap_blocks = Vec::new();
-        for part in parts {
-            overlap_blocks.append(&mut part?);
+            Ok::<_, Error>((blocks, values))
+        }).into_iter().collect::<Result<Vec<_>>>()?;
+        let mut overlap_blocks = Vec::with_capacity(parts.iter().map(|p| p.0.len()).sum());
+        let mut overlap_values = Vec::with_capacity(parts.iter().map(|p| p.1.len()).sum());
+        for (mut blocks, mut values) in parts {
+            for block in &mut blocks {
+                block.start += overlap_values.len();
+            }
+            overlap_blocks.append(&mut blocks);
+            overlap_values.append(&mut values);
         }
-        let projection_terms_per_target = overlap_blocks.iter().map(|block| block.values.len()).sum();
-
-        Ok((naux, projection_terms_per_target, overlap_blocks))
+        Ok((naux, overlap_values, overlap_blocks))
     }
 
     /// Auxiliary projector channels `theta_A,l` (SI Eq. 79) in column order.

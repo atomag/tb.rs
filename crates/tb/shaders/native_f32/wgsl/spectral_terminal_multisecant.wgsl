@@ -31,7 +31,9 @@ fn spectral_terminal_multisecant_tangent_main(@builtin(global_invocation_id) gid
     let di=h[i*params.n+i];let dj=h[j*params.n+j];let gap=dj-di;
     let eta=0.0013810679*(1.0+max(abs(di),abs(dj)));
     let hij=0.5*(h[index]+h[j*params.n+i]);
-    var k=clamp(hij*gap/(gap*gap+eta*eta),-0.015625,0.015625);
+    // The secant needs the full change in K. Clipping two residuals at the
+    // same bound erases their difference. Only the applied rotation is bounded.
+    var k=hij*gap/(gap*gap+eta*eta);
     if i==j || (i<params.occupied)==(j<params.occupied) {k=0.0;}
     if history.scalar.y!=0.0 {
         let slot=history.counts.y%4u;
@@ -44,7 +46,6 @@ fn spectral_terminal_multisecant_tangent_main(@builtin(global_invocation_id) gid
         }
     }
     history.data[index]=k;
-    direction[index]=-2.0*k;
 }
 @compute @workgroup_size(128)
 fn spectral_terminal_multisecant_reduce_main(@builtin(local_invocation_index) lane:u32) {

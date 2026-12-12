@@ -598,6 +598,7 @@ impl Expansion {
         &self.third_order
     }
 
+    #[cfg(feature = "webgpu")]
     pub(crate) fn translations(&self) -> ArrayView2<'_, Real> {
         self.translations.view()
     }

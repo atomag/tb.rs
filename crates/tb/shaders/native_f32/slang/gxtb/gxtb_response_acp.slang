@@ -47,6 +47,28 @@ struct Response
 [[vk::binding(7, 0)]] StructuredBuffer<Shell> shells;
 [[vk::binding(8, 0)]] StructuredBuffer<float4> positions;
 [[vk::binding(9, 0)]] RWStructuredBuffer<Response> output;
+[[vk::binding(10, 0)]] ConstantBuffer<uint4> window;
+[[vk::binding(11, 0)]] RWStructuredBuffer<Pair> window_pairs;
+[[vk::binding(12, 0)]] StructuredBuffer<float4> periodic_data;
+#include "common/periodic_geometry.slang"
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_finite_acp_window_main(uint3 id : SV_DispatchThreadID, uint3 grid : NUM_WORKGROUPS)
+{
+    let index = id.x + id.y * grid.x * 64u;
+    if (index >= window.y)
+    {
+        return;
+    }
+    let ordinal = window.x + index;
+    Pair pair = (Pair)0;
+    pair.info.xy = uint2(ordinal % window.z, window.z + ordinal / window.z);
+    pair.info.z = 32u;
+    let parts = periodic_displacement(shells[pair.info.x].indices.x, shells[pair.info.y].indices.x, 0u);
+    pair.image_scale.xyz = asint(parts[0] + parts[1]);
+    window_pairs[index] = pair;
+}
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -90,9 +112,13 @@ void gxtb_response_acp_contract_main(uint3 id : SV_DispatchThreadID, uint3 grid 
     }
     let row = shells[pair.info.x].indices;
     let col = shells[pair.info.y].indices;
-    let image = float3(pair.image_scale.xyz);
-    let r = positions[col.x].xyz - positions[row.x].xyz - params.cell0.xyz * image.x -
+    var r = asfloat(pair.image_scale.xyz);
+    if ((pair.info.z & 32u) == 0u)
+    {
+        let image = float3(pair.image_scale.xyz);
+        r = positions[col.x].xyz - positions[row.x].xyz - params.cell0.xyz * image.x -
             params.cell1.xyz * image.y - params.cell2.xyz * image.z;
+    }
     Response result = (Response)0;
     var g = float3(0.0);
     var ge = float3(0.0);
@@ -108,7 +134,7 @@ void gxtb_response_acp_contract_main(uint3 id : SV_DispatchThreadID, uint3 grid 
             let aux = col.y + a;
             let pb = projected[mu * params.counts.y + aux];
             let w = weights[aux];
-            let jet = jets[index * params.counts.w + 19u * (i * col.z + a)];
+            let jet = jets[index * params.counts.w + i * col.z + a];
             let gy = 2.0 * pb * w.x * jet.g.yzw - ge;
             let gt = g + gy;
             ge = (gt - g) - gy;

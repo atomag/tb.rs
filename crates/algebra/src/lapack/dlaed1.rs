@@ -113,10 +113,26 @@ pub(crate) fn dlaed1_with_scratch_vector_limit(
 
     if k != 0 {
         let requested = vector_limit.min(n);
-        let updated_limit = requested.min(k);
-        let s_len = k.max(k.saturating_mul(updated_limit));
-        let mut s = frame.zeros::<Real>(s_len);
 
+        // DLAED3 has all roots before it reconstructs any vectors. Merge
+        // them with the deflated tail there, using the same tie order.
+        let mut select = |values: &[Real]| -> Result<usize> {
+            dlamrg(k, n - k, values, 1, -1, &mut indxq[..n]);
+            for index in &mut indxq[..n] {
+                *index = index.checked_sub(1).ok_or_else(|| {
+                    Error::Numerical("DLAED1: DLAMRG returned a zero index".to_string())
+                })?;
+            }
+            // The active roots enter the merged prefix in increasing index order.
+            let prefix = &indxq[..requested];
+            let count = prefix.iter().filter(|&&source| source < k).count();
+            if prefix.iter().any(|&source| source < k && source >= count) {
+                return Err(Error::Numerical(
+                    "DLAED1: requested prefix references an omitted secular vector".to_string(),
+                ));
+            }
+            Ok(count)
+        };
         dlaed3_with_scratch_vector_limit(
             k,
             d,
@@ -127,34 +143,13 @@ pub(crate) fn dlaed1_with_scratch_vector_limit(
             &indxc[..n],
             &coltyp[..n.max(4)],
             &mut w[..n],
-            &mut s[..s_len],
-            updated_limit,
+            None,
+            requested.min(k),
+            Some(&mut select),
             n,
             cutpnt,
             frame,
         )?;
-
-        let mut merged = frame.zeros::<usize>(n);
-        dlamrg(k, n - k, d, 1, -1, &mut merged[..n]);
-        for i in 0..n {
-            indxq[i] = merged[i].checked_sub(1).ok_or_else(|| {
-                Error::Numerical("DLAED1: DLAMRG returned a zero index".to_string())
-            })?;
-        }
-
-        // D(0:K) is sorted increasingly, while the deflated tail is merged as
-        // a second sorted sequence.  Therefore every updated eigenpair present
-        // in the requested merged prefix belongs to the updated prefix already
-        // reconstructed above.  Keep this invariant executable at the boundary
-        // where omitted columns would otherwise become observable.
-        if indxq[..requested]
-            .iter()
-            .any(|&source| source < k && source >= updated_limit)
-        {
-            return Err(Error::Numerical(
-                "DLAED1: requested prefix references an omitted secular vector".to_string(),
-            ));
-        }
     } else {
         for (i, value) in indxq.iter_mut().take(n).enumerate() {
             *value = i;

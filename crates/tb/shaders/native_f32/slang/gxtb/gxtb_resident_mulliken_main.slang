@@ -33,6 +33,43 @@ struct AtomMullikenState
 [[vk::binding(7, 0)]] RWStructuredBuffer<float4> shell_state;
 [[vk::binding(8, 0)]] RWStructuredBuffer<AtomMullikenState> atom_state;
 
+struct SeedParams
+{
+    uint atoms;
+    uint eeqbc;
+    uint magnetic;
+    uint reserved;
+};
+
+[[vk::binding(9, 0)]] ConstantBuffer<SeedParams> seed;
+[[vk::binding(10, 0)]] StructuredBuffer<float4> eeq_states;
+[[vk::binding(11, 0)]] StructuredBuffer<uint4> laws;
+[[vk::binding(12, 0)]] StructuredBuffer<float> moments;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_molecular_seed_main(uint3 gid : SV_DispatchThreadID)
+{
+    let atom = gid.x;
+    if (atom >= seed.atoms) { return; }
+    // EEQBC stores the constrained solution in State.solve.z.
+    let charge = select(seed.eeqbc != 0u, eeq_states[4u * atom + 2u].z, 0.0);
+    // The input moment is an electron population. Mulliken channels store charge.
+    let magnet = select(seed.magnetic != 0u, -moments[atom], 0.0);
+    AtomMullikenState state = (AtomMullikenState)0;
+    state.charge_magnet = float4(charge, magnet, 0.0, 0.0);
+    atom_state[atom] = state;
+    let range = laws[2u * atom].xy;
+    let neutral = reference_atom[atom];
+    for (var k = 0u; k < range.y; k++)
+    {
+        let shell = range.x + k;
+        var weight = 0.0;
+        if (neutral != 0.0) { weight = reference_shell[shell] / neutral; }
+        shell_state[shell] = float4(weight * state.charge_magnet.xy, 0.0, 0.0);
+    }
+}
+
 uint integrals_length()
 {
     uint count, stride;
@@ -79,8 +116,6 @@ Float4Array2 fortran_quadrupole(float4 q0, float2 q1)
 // One workgroup owns each shell/atom. Ten charge/multipole channels and
 // two logical-spin twofold accumulators fit in 10 KiB of shared storage.
 groupshared float4 work[640];
-groupshared Atomic<uint> owner_min;
-groupshared Atomic<uint> owner_max;
 
 float4 merge_spin(float4 a, float4 b)
 {
@@ -113,45 +148,21 @@ uint tile_start(uint row, uint col, uint side)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void gxtb_resident_mulliken_main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+void gxtb_resident_mulliken_indexed_main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     let owner = group.x;
     let is_dense = integrals_length() == params.n * params.n;
     let side = select(is_dense, 0u, asuint(integrals[0][0]));
+    // Absolute offsets delimit the shell (x) and atom (y) lists.
+    // Both lists retain the original increasing mu order.
+    let ao_begin = ao_owners[owner];
+    let ao_end = ao_owners[owner + 1u];
     if (owner < params.shell_count)
     {
-        if (lane == 0u)
-        {
-            owner_min.store(params.n);
-            owner_max.store(0u);
-        }
-        GroupMemoryBarrierWithGroupSync();
-        var local_min = params.n;
-        var local_max = 0u;
-        for (var mu = lane; mu < params.n; mu += 64u)
-        {
-            if (ao_owners[mu].x == owner)
-            {
-                local_min = min(local_min, mu);
-                local_max = max(local_max, mu + 1u);
-            }
-        }
-        if (local_min < local_max)
-        {
-            owner_min.min(local_min);
-            owner_max.max(local_max);
-        }
-        GroupMemoryBarrierWithGroupSync();
-        let mu_start = owner_min.load();
-        let mu_end = owner_max.load();
-
         var population = float4(0.0);
-        for (var mu = mu_start; mu < mu_end; mu += 1u)
+        for (var slot = ao_begin.x; slot < ao_end.x; slot += 1u)
         {
-            if (ao_owners[mu].x != owner)
-            {
-                continue;
-            }
+            let mu = ao_owners[slot].x;
             for (var nu = lane; nu < params.n; nu += 64u)
             {
                 let index = mu * params.n + nu;
@@ -197,38 +208,10 @@ void gxtb_resident_mulliken_main(uint3 group : SV_GroupID, uint lane : SV_GroupI
     {
         return;
     }
-    if (lane == 0u)
-    {
-        owner_min.store(params.n);
-        owner_max.store(0u);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    var atom_min = params.n;
-    var atom_max = 0u;
-    for (var mu = lane; mu < params.n; mu += 64u)
-    {
-        if (ao_owners[mu].y == owner)
-        {
-            atom_min = min(atom_min, mu);
-            atom_max = max(atom_max, mu + 1u);
-        }
-    }
-    if (atom_min < atom_max)
-    {
-        owner_min.min(atom_min);
-        owner_max.max(atom_max);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    let atom_mu_start = owner_min.load();
-    let atom_mu_end = owner_max.load();
-
     float4 sums[10] = {};
-    for (var mu = atom_mu_start; mu < atom_mu_end; mu += 1u)
+    for (var slot = ao_begin.y; slot < ao_end.y; slot += 1u)
     {
-        if (ao_owners[mu].y != owner)
-        {
-            continue;
-        }
+        let mu = ao_owners[slot].y;
         for (var nu = lane; nu < params.n; nu += 64u)
         {
             float values[10] = {};

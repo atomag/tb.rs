@@ -6,8 +6,7 @@ typedef float4 Float4Array3[3];
 // An adaptive orthonormal frame replaces singular polar-angle derivatives. The
 // roll is arbitrary: equal pi and delta scaling makes the transformed physical
 // Gaussian block gauge independent. f functions are unchanged by the model.
-// Jet ABI matches gxtb_response_integrals.wgsl. Input channels are strided by 19;
-// output has one scaled-overlap Jet per spherical AO pair. No CPU rotation/dO.
+// Both input and output contain one overlap Jet per spherical AO pair.
 struct Jet
 {
     float4 g;
@@ -253,7 +252,7 @@ void gxtb_response_diatomic_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORK
         return;
     }
     let pair = pairs[index];
-    if (pair.info.z == 0xffffffffu)
+    if (pair.info.z == 0xffffffffu || (pair.info.z & 1u) == 0u)
     {
         return;
     }
@@ -268,12 +267,12 @@ void gxtb_response_diatomic_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORK
     let lc = sc.indices.y;
     let nr = 2u * lr + 1u;
     let nc = 2u * lc + 1u;
-    if (index > 0xffffffffu / params.counts.w || index > 0xffffffffu / (19u * params.counts.w))
+    if (index > 0xffffffffu / params.counts.w)
     {
         status[0].or (1u);
         return;
     }
-    let input_base = index * 19u * params.counts.w;
+    let input_base = index * params.counts.w;
     let output_base = index * params.counts.w;
     if (lr > 3u || lc > 3u || sr.indices.x >= params.counts.z || sc.indices.x >= params.counts.z ||
         input_base > input_length() || output_base > output_length())
@@ -281,14 +280,18 @@ void gxtb_response_diatomic_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORK
         status[0].or (1u);
         return;
     }
-    if (19u * nr * nc > input_length() - input_base || nr * nc > output_length() - output_base)
+    if (nr * nc > input_length() - input_base || nr * nc > output_length() - output_base)
     {
         status[0].or (1u);
         return;
     }
-    let image = float3(pair.image_scale.xyz);
-    let r = positions[sc.indices.x].xyz - positions[sr.indices.x].xyz - params.cell0.xyz * image.x -
+    var r = asfloat(pair.image_scale.xyz);
+    if ((pair.info.z & 32u) == 0u)
+    {
+        let image = float3(pair.image_scale.xyz);
+        r = positions[sc.indices.x].xyz - positions[sr.indices.x].xyz - params.cell0.xyz * image.x -
             params.cell1.xyz * image.y - params.cell2.xyz * image.z;
+    }
     // Only common sigma/pi/delta channels enter this shell block. H and He
     // have no pi channel: their zero table entries must never form 0/0.
     // Central blocks and f-shell blocks use the unscaled CPU convention.
@@ -337,7 +340,7 @@ void gxtb_response_diatomic_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORK
         {
             for (var row = 0u; row < nr; row += 1u)
             {
-                sum = jadd(sum, jmul(input[input_base + 19u * (row * nc + c)], row_rotation[row * nr + a]));
+                sum = jadd(sum, jmul(input[input_base + row * nc + c], row_rotation[row * nr + a]));
             }
         }
         stage0[lane] = sum;

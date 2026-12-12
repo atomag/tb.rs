@@ -39,3 +39,6 @@ default = []
 # the same portable one with or without it.
 portable-math = []
 system-openblas = []
+
+[lints]
+workspace = true

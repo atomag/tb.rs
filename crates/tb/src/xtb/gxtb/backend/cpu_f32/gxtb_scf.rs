@@ -8,6 +8,7 @@ pub(crate) struct GxtbAesPotentialF32 {
 }
 
 /// Borrowed geometry-static inputs for resident AO-density Mulliken projection.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GxtbMullikenInputF32<'a> {
     pub(crate) overlap: &'a [f32],
@@ -29,6 +30,7 @@ pub(crate) struct GxtbMullikenReferenceF32<'a> {
     pub(crate) reference_atom: &'a [f32],
 }
 
+#[cfg(test)]
 impl<'a> GxtbMullikenInputF32<'a> {
     pub(crate) fn reference(self) -> GxtbMullikenReferenceF32<'a> {
         GxtbMullikenReferenceF32 {

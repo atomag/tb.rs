@@ -27,11 +27,6 @@ pub(super) fn build_singlepoint_runtime(
     Ok(runtime)
 }
 
-#[cfg(feature = "webgpu")]
-type D4ResidentSlot = Option<crate::scf::f32_native::ScfDispersion>;
-#[cfg(not(feature = "webgpu"))]
-type D4ResidentSlot = Option<()>;
-
 pub(super) fn prepare_singlepoint_runtime(
     runtime: &mut SinglepointExecutionRuntime,
     mol: &Structure,
@@ -54,10 +49,8 @@ pub(super) fn prepare_singlepoint_runtime(
     runtime.join_host_integrals()
 }
 
-/// Like `prepare_singlepoint_runtime`, but with `overlap_host_integrals` a resident
-/// g-xTB gradient leaves the device-to-host integral decode running on a thread.
-/// The caller must run the SCF and then `runtime.join_host_integrals()` before any
-/// reader of the host integrals.
+/// The SCF pipeline keeps finite integrals on the device. Bulk host response
+/// consumers can overlap the integral transfer with the SCF.
 pub(super) fn prepare_singlepoint_runtime_overlapped(
     runtime: &mut SinglepointExecutionRuntime,
     mol: &Structure,
@@ -94,7 +87,19 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
     if !gamma_cpu {
         runtime.derivative_context = None;
     }
-    if runtime.retain_geometry && runtime.preparation.is_some_and(|saved| saved.supports(key)) {
+    // The single-point pipeline requests overlap. Standalone fixed-density
+    // response uses the host cache and has no accepted SCF device state.
+    let resident_scf = calc.h0.is_gxtb() && gxtb_scf_policy.uses_resident_scf()
+        && overlap_host_integrals;
+    let finite_resident = resident_scf && mol.periodic == PeriodicBoundary::None;
+    #[cfg(feature = "webgpu")]
+    let same_d4_owner = resident_scf == runtime.scf.gxtb_runtime()
+        .is_some_and(|g| g.resident_d4.is_some());
+    #[cfg(not(feature = "webgpu"))]
+    let same_d4_owner = true;
+    if runtime.retain_geometry && same_d4_owner
+        && runtime.preparation.is_some_and(|saved| saved.supports(key))
+    {
         // User interactions may read externally controlled parameters. Retain
         // built-in geometry products, while refreshing their classical cache.
         if calc.has_interactions() {
@@ -116,13 +121,43 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
     }
     if calc.family() == XtbFamily::Gxtb {
         let requested = ResponseLevel::for_nuclear_derivatives(compute_derivatives);
-        let components = if let Some(prepared) = calc.prepared_gxtb_components(mol, requested)? {
+        // Upgrade on the same device. The generic capability upgrade builds host descriptors.
+        let initial = if resident_scf {
+            calc.resident_gxtb_components(mol)?
+        } else {
+            // The explicit response must differentiate the same EEQBC solution
+            // that supplied its Mulliken integrals, including after an upgrade.
+            #[cfg(feature = "webgpu")]
+            let response = runtime.response_geometry.as_ref();
+            #[cfg(not(feature = "webgpu"))]
+            let response: Option<&Arc<PreparedSystem>> = None;
+            match response {
+                Some(owner) => Some(Arc::clone(owner)),
+                None => calc.prepared_gxtb_components(mol, requested)?,
+            }
+        };
+        let components = if let Some(prepared) = initial {
+            #[cfg(feature = "webgpu")]
+            // Finite preparation already records both forward and reverse primitives.
+            let prepared = if resident_scf && !finite_resident
+                && !prepared.derivative_capability.supports(requested)
+            {
+                let context = runtime.webgpu.as_ref().ok_or_else(|| {
+                    Error::InvalidInput("resident response upgrade requires its device".into())
+                })?;
+                let model = Model::from_prepared_source(mol, &prepared)?;
+                Arc::new(model.prepare_resident_pre_scf_components(mol, requested, context)?)
+            } else {
+                prepared
+            };
             // CPU SCF needs host H0; a device-only resident geometry cannot serve it.
             if !gxtb_scf_policy.uses_resident_scf() && prepared.one_electron.hamiltonian.is_empty() {
                 Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
             } else {
                 prepared
             }
+        } else if resident_scf {
+            return Err(Error::InvalidInput("missing resident g-xTB components".into()));
         } else {
             Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
         };
@@ -131,7 +166,7 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
             gxtb_webgpu_signature = Some(gxtb_prepared_identity(&components));
         }
         #[cfg(feature = "webgpu")]
-        let components = if compute_derivatives
+        let components = if compute_derivatives && !finite_resident
             && (mol.periodic != PeriodicBoundary::Bulk
                 || calc.is_spin_polarized()
                 || mol.num_unpaired != 0)
@@ -223,10 +258,10 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
-        runtime.scf.set_cn(Some(
-            components.state.coordination_numbers().internal().to_vec(),
-        ));
-        if compute_derivatives {
+        runtime.scf.set_cn((!finite_resident).then(|| {
+            components.state.coordination_numbers().internal().to_vec()
+        }));
+        if compute_derivatives && !finite_resident {
             components
                 .internal_coordination_derivatives
                 .as_ref()
@@ -271,78 +306,68 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
         }
         runtime.coord = None;
     }
-    // The g-xTB D4 owner and its geometry cache do not depend on the SCF runtime;
-    // build them while the host SCF runtime (exchange owner, shell expansion) is
-    // constructed.
+    let host_d4 = !resident_scf || diagnostic_env_var_os!("TB_DEBUG_RESIDENT_PARITY").is_some();
+    let source = &calc.dispersion;
     let dispersion_request = compute_derivatives || gxtb_scf_policy.uses_resident_scf();
-    let d4_source = calc.dispersion.scf_d4();
-    let (scf_prepared, d4) = {
-        #[cfg(feature = "webgpu")]
-        let SinglepointExecutionRuntime { scf, dispersion_cache, webgpu, .. } = &mut *runtime;
-        #[cfg(not(feature = "webgpu"))]
-        let SinglepointExecutionRuntime { scf, dispersion_cache, .. } = &mut *runtime;
-        // The finite resident D4 kernel matrix is a pure function of the geometry and
-        // the D4 cache; the resident driver builds it when this slot is empty.
-        #[cfg(feature = "webgpu")]
-        let d4_device = (gxtb_scf_policy.uses_resident_scf()
-            && mol.periodic == PeriodicBoundary::None)
-            .then(|| webgpu.as_ref())
-            .flatten();
-        #[cfg(not(feature = "webgpu"))]
-        let d4_device: Option<&()> = None;
-        std::thread::scope(|scope| {
-            let d4 = calc.h0.is_gxtb().then(|| {
-                scope.spawn(|| -> Result<(Option<crate::disp::d4::D4Dispersion>, D4ResidentSlot)> {
-                    let started = collect_timing.then(Instant::now);
-                    let dispersion = d4_source
-                        .map(|dispersion| dispersion.rebuilt_for_geometry(mol))
-                        .transpose()?;
-                    #[cfg_attr(not(feature = "webgpu"), allow(unused_mut))]
-                    let mut resident = None;
-                    if let Some(dispersion) = dispersion.as_ref() {
-                        dispersion.update_for_request(mol, dispersion_cache, dispersion_request)?;
-                        #[cfg(feature = "webgpu")]
-                        if let Some(context) = d4_device {
-                            resident = Some(context.finite_scf_dispersion(
-                                dispersion.prepare_d4srev_resident_f32(mol, dispersion_cache)?,
-                            )?);
-                        }
-                        #[cfg(not(feature = "webgpu"))]
-                        let _ = d4_device;
-                    }
-                    if let Some(started) = started {
-                        eprintln!(
-                            "DBG_RUNTIME_TIMING name=scf_prepare.d4_thread total_ms={:.3} resident_prebuilt={}",
-                            1.0e3 * started.elapsed().as_secs_f64(),
-                            resident.is_some()
-                        );
-                    }
-                    Ok((dispersion, resident))
-                })
-            });
-            let prepared = scf.prepare(mol, &calc.basis, &calc.h0, calc.gfn2_coulomb());
-            let d4 = d4.map(|handle| match handle.join() {
-                Ok(result) => result,
-                Err(payload) => std::panic::resume_unwind(payload),
-            });
-            (prepared, d4)
-        })
+    #[cfg(feature = "webgpu")]
+    let device_source = resident_scf.then(|| source.resident()).transpose()?;
+    let d4 = {
+        let SinglepointExecutionRuntime {
+            scf,
+            dispersion_cache,
+            #[cfg(feature = "webgpu")]
+            response_geometry,
+            ..
+        } = &mut *runtime;
+        let host_model = |cache: &mut ContainerCache| -> Result<Option<crate::disp::d4::D4Dispersion>> {
+            let started = collect_timing.then(Instant::now);
+            let dispersion = source.host_scf_model(mol)?;
+            if let Some(dispersion) = dispersion.as_ref() {
+                dispersion.update_for_request(mol, cache, dispersion_request)?;
+            }
+            if let Some(started) = started {
+                eprintln!(
+                    "DBG_RUNTIME_TIMING name=scf_prepare.d4_thread total_ms={:.3} resident_prebuilt=false",
+                    1.0e3 * started.elapsed().as_secs_f64(),
+                );
+            }
+            Ok(dispersion)
+        };
+        if finite_resident {
+            #[cfg(feature = "webgpu")]
+            scf.prepare_finite_resident(mol)?;
+            #[cfg(not(feature = "webgpu"))]
+            return Err(Error::InvalidInput("resident molecular SCF requires WebGPU".into()));
+            #[cfg(feature = "webgpu")]
+            if host_d4 { host_model(dispersion_cache)? } else { None }
+        } else {
+            std::thread::scope(|scope| -> Result<_> {
+                let d4 = (calc.h0.is_gxtb() && host_d4)
+                    .then(|| scope.spawn(move || host_model(dispersion_cache)));
+                let (basis, h0) = calc.host_hamiltonian()?;
+                #[cfg(feature = "webgpu")]
+                let basis = response_geometry.as_ref().map_or(basis, |p| &p.acp_basis);
+                scf.prepare_with_dispersion(mol, basis, h0, calc.gfn2_coulomb(), || None)?;
+                match d4 {
+                    Some(handle) => match handle.join() {
+                        Ok(result) => result,
+                        Err(payload) => std::panic::resume_unwind(payload),
+                    },
+                    None => Ok(None),
+                }
+            })?
+        }
     };
-    scf_prepared?;
     if calc.h0.is_gxtb() {
-        // SCF and final energy/derivatives must use the same configured D4
-        // owner, including explicit numerical cutoff radii and switch widths.
-        // The outer runtime owns the geometry cache; do not allocate a second.
-        let (d4, d4_resident) = d4.expect("g-xTB D4 build was started")?;
+        // Both consumers use the calculator's damping, cutoffs and switch widths.
+        if !host_d4 {
+            runtime.dispersion_cache = ContainerCache::new();
+        }
         let prepared = runtime.scf.gxtb_runtime_mut().ok_or_else(|| {
             Error::InvalidInput("missing prepared g-xTB runtime for dispersion policy".into())
         })?;
         prepared.dispersion = d4;
         prepared.dispersion_cache = None;
-        #[cfg(feature = "webgpu")]
-        { prepared.resident_d4 = d4_resident; }
-        #[cfg(not(feature = "webgpu"))]
-        let _ = d4_resident;
         #[cfg(feature = "webgpu")]
         if gxtb_scf_policy.uses_resident_scf() {
             let context = runtime.webgpu.take();
@@ -355,6 +380,32 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
                 )?;
             if let Some(signature) = gxtb_webgpu_signature {
                 runtime.scf.ensure_gxtb_webgpu_geometry_signature(signature);
+            }
+            // A cold runtime can acquire its first device during configuration.
+            if resident_scf {
+                let prepared = runtime.scf.gxtb_runtime_mut().ok_or_else(|| {
+                    Error::InvalidInput("missing resident g-xTB runtime".into())
+                })?;
+                if prepared.resident_d4.is_none() {
+                    let context = prepared.webgpu.as_ref().ok_or_else(|| {
+                        Error::InvalidInput("resident D4 requires the SCF device".into())
+                    })?;
+                    let model = device_source.ok_or_else(|| {
+                        Error::InvalidInput("resident g-xTB requires D4S-rev".into())
+                    })?;
+                    prepared.resident_d4 = Some(if finite_resident {
+                        context.finite_scf_dispersion(mol, model, compute_derivatives)?
+                    } else {
+                        let components = prepared.pre_scf_components.as_deref().ok_or_else(|| {
+                            Error::InvalidInput("missing periodic D4 geometry".into())
+                        })?;
+                        crate::scf::f32_native::ScfDispersion::Bulk(
+                            crate::scf::f32_native::PeriodicD4::new(
+                                context, &prepared.model, components, mol, model,
+                            )?,
+                        )
+                    });
+                }
             }
         } else {
             runtime

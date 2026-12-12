@@ -10,7 +10,7 @@ struct Params
 {
     uint4 counts;
     uint4 offsets;
-}; // nat,role(0 normal/1 H0),add_rhs,0; normal/H0 adjoint offsets
+}; // nat,role(0 normal/1 H0),add_rhs,molecular; normal/H0 adjoint offsets
 struct State
 {
     float4 descriptor;
@@ -39,6 +39,8 @@ struct BasisAtom
 [[vk::binding(5, 0)]] RWStructuredBuffer<BasisAtom> basis_atoms;
 [[vk::binding(6, 0)]] RWStructuredBuffer<float4> response; // bar_EEQ,bar_CN,qeff_normal,qeff_H0
 [[vk::binding(7, 0)]] RWStructuredBuffer<Atomic<uint>> status;
+[[vk::binding(8, 0)]] RWStructuredBuffer<BasisAtom> h0_atoms;
+[[vk::binding(9, 0)]] StructuredBuffer<float4> geometry;
 
 uint basis_adjoints_length()
 {
@@ -92,6 +94,14 @@ float descriptor(float q, float c, float4 k)
     return k.x * (q - k.y * q * q) + k.z * (sqrt(c + 1.0e-12) - 1.0e-6) + k.w * c * q;
 }
 
+float4 charge_parameters(uint i, uint role)
+{
+    let table = constants[i];
+    if (role == 0u) return table.normal;
+    // Molecules supply the raw H0 scales. The quadratic scale is unity.
+    return params.counts.w == 1u ? table.normal * table.h0 : table.h0;
+}
+
 bool index_valid(uint i)
 {
     return i < states_length() && i < cn_length() && i < constants_length() && params.counts.y <= 1u &&
@@ -102,6 +112,40 @@ bool inputs_valid(uint i)
 {
     return finite4(float4(cn[i], states[i].solve.z, 0.0)) && finite4(constants[i].normal) &&
            finite4(constants[i].h0) && cn[i].x + cn[i].y + 1.0e-12 > 0.0;
+}
+
+// Both basis roles share the same charge and compensated basis CN.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_finite_qvszp_prepare_main(uint3 gid : SV_DispatchThreadID, uint3 grid : NUM_WORKGROUPS)
+{
+    let i = gid.x + gid.y * grid.x * 64u;
+    let n = params.counts.x;
+    if (i >= n) return;
+    uint h0_count, geometry_count, stride;
+    h0_atoms.GetDimensions(h0_count, stride);
+    geometry.GetDimensions(geometry_count, stride);
+    if (params.counts.w != 1u || !index_valid(i) || n > basis_atoms_length() || n > h0_count ||
+        1u + 3u * n > geometry_count)
+    {
+        status[0].or (1u);
+        return;
+    }
+    let first = 1u + n + 2u * i;
+    let internal_cn = float2(geometry[first].w, geometry[first + 1u].w);
+    let q = states[i].solve.z;
+    let c = cn[i].x + cn[i].y;
+    let normal = charge_parameters(i, 0u);
+    let h0 = charge_parameters(i, 1u);
+    let effective = float2(descriptor(q, c, normal), descriptor(q, c, h0));
+    let fields = float4(states[i].descriptor.w, q, effective);
+    if (!inputs_valid(i) || !finite4(float4(internal_cn, cn[i])) || !finite4(fields))
+    {
+        status[0].or (8u);
+        return;
+    }
+    basis_atoms[i] = BasisAtom(float4(q, c, q, effective.x), normal);
+    h0_atoms[i] = BasisAtom(float4(q, c, q, effective.y), h0);
 }
 
 [shader("compute")]
@@ -155,7 +199,7 @@ void gxtb_response_qvszp_reverse_main(uint3 gid : SV_DispatchThreadID, uint3 gri
         status[0].or (1u);
         return;
     }
-    response[i] = float4(0.0);
+    if (params.counts.w != 1u) response[i] = float4(0.0);
     if (!index_valid(i) || params.offsets.x > basis_adjoints_length() ||
         params.offsets.y > basis_adjoints_length() || i >= basis_adjoints_length() - params.offsets.x ||
         i >= basis_adjoints_length() - params.offsets.y)
@@ -181,7 +225,7 @@ void gxtb_response_qvszp_reverse_main(uint3 gid : SV_DispatchThreadID, uint3 gri
     var reverse = float2(0.0);
     for (var role = 0u; role < 2u; role += 1u)
     {
-        let k = select(role == 1u, constants[i].h0, constants[i].normal);
+        let k = charge_parameters(i, role);
         let adj = select(role == 1u, h0, normal);
         let b = adj.x + adj.y;
         reverse += b * float2(k.x * (1.0 - 2.0 * k.y * q) + k.w * c, 0.5 * k.z / root + k.w * q);
@@ -190,6 +234,17 @@ void gxtb_response_qvszp_reverse_main(uint3 gid : SV_DispatchThreadID, uint3 gri
     if (params.counts.z == 1u)
     {
         rhs += states[i].solve.y;
+    }
+    if (params.counts.w == 1u)
+    {
+        if (!finite4(float4(reverse, rhs, 0.0)))
+        {
+            status[0].or (8u);
+            return;
+        }
+        states[i].solve.y = rhs;
+        states[i].chain.w = reverse.y;
+        return;
     }
     let out_value =
         float4(reverse, descriptor(q, c, constants[i].normal), descriptor(q, c, constants[i].h0));

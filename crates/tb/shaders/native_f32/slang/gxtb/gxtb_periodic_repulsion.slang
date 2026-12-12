@@ -2,23 +2,11 @@ struct Params
 {
     uint4 dims;
     float2 cutoff;
-    float2 pad;
-};
-
-struct Species
-{
-    uint type_id;
-    float alpha;
-    float scale;
+    uint finite_layout;
     uint pad;
 };
 
-struct Pair
-{
-    float4 first;
-    float4 second;
-    float4 damping;
-};
+#include "common/repulsion_radial.slang"
 
 [[vk::binding(0, 0)]] ConstantBuffer<Params> params;
 [[vk::binding(1, 0)]] StructuredBuffer<float4> geometry;
@@ -60,25 +48,6 @@ Separation separation(uint left, uint right, uint image)
     return result;
 }
 
-float3 radial(float distance, float alpha, Pair pair)
-{
-    let inv = 1.0 / distance;
-    let scaled = pair.first.z * inv;
-    let squared = scaled * scaled;
-    let cubic = pair.second.x * scaled * squared;
-    let quartic = pair.second.y * squared * squared;
-    let kernel = 1.0 + pair.first.y * inv + pair.first.w * squared + cubic + quartic;
-    let shifted = distance + pair.first.x;
-    let primary = pow(shifted, pair.second.z);
-    let secondary = pair.damping.x * pow(shifted, pair.second.w);
-    let p = exp(-alpha * primary);
-    let q = pair.damping.y * exp(-alpha * secondary);
-    let dkernel = -inv * (pair.first.y * inv + 2.0 * pair.first.w * squared + 3.0 * cubic + 4.0 * quartic);
-    let dr = dkernel * (p + q) -
-             kernel * alpha / shifted * (pair.second.z * primary * p + pair.second.w * secondary * q);
-    return float3(kernel * (p + q), dr, -kernel * (primary * p + secondary * q));
-}
-
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void gxtb_periodic_repulsion_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORKGROUPS,
@@ -86,6 +55,39 @@ void gxtb_periodic_repulsion_main(uint3 group : SV_GroupID, uint3 grid : NUM_WOR
 {
     let nat = params.dims.x;
     let index = group.x + grid.x * group.y;
+    if (params.finite_layout != 0u)
+    {
+        let k = 64u * index + lane;
+        let i = k / nat;
+        let j = k % nat;
+        if (i >= nat || j > i)
+        {
+            return;
+        }
+        if (i == j)
+        {
+            matrix_value[k] = 0.0;
+            return;
+        }
+        let a0 = 1u + nat + 2u * i;
+        let b0 = 1u + nat + 2u * j;
+        let d2 = separation(a0, b0, 0u).square;
+        var energy = 0.0;
+        if (padd(d2, -params.cutoff).x <= 0.0 && d2.x >= 1.0e-12)
+        {
+            let ai = atomic_alpha(i, geometry[a0].w + geometry[a0 + 1u].w);
+            let aj = atomic_alpha(j, geometry[b0].w + geometry[b0 + 1u].w);
+            let law = pairs[species[j].type_id * params.dims.z + species[i].type_id];
+            energy = radial(sqrt(d2.x), ai * aj / (ai + aj), law).x;
+        }
+        if ((asuint(energy) & 0x7f800000u) == 0x7f800000u)
+        {
+            status[0].or (8u);
+        }
+        matrix_value[k] = energy;
+        matrix_value[j * nat + i] = energy;
+        return;
+    }
     let row = index / nat;
     let col = index % nat;
     if (row >= nat || col > row)

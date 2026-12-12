@@ -37,16 +37,28 @@ struct AesAtom_std430_0
 @binding(7) @group(0) var<storage, read_write> quadrupole1_output_0 : array<vec4<f32>>;
 
 var<private> FORTRAN_TO_INTERNAL_0 : array<u32, i32(6)> = array<u32, i32(6)>( u32(0), u32(1), u32(3), u32(2), u32(4), u32(5) );
+fn aes_round_0( v_0 : vec3<f32>) -> vec3<f32>
+{
+    return (bitcast<vec3<f32>>((((bitcast<vec3<u32>>((v_0))) ^ (vec3<u32>(params_0.reserved1_0))))));
+}
+
+fn aes_delta_0( a_0 : vec3<f32>,  b_0 : vec3<f32>,  low_a_0 : vec3<f32>,  low_b_0 : vec3<f32>) -> vec3<f32>
+{
+    var _S1 : vec3<f32> = aes_round_0(a_0 - b_0);
+    var _S2 : vec3<f32> = aes_round_0(_S1 - a_0);
+    return _S1 + aes_round_0(aes_round_0(aes_round_0(aes_round_0(a_0 - aes_round_0(_S1 - _S2)) + aes_round_0((vec3<f32>(0) - b_0) - _S2)) + low_a_0) - low_b_0);
+}
+
 fn portable_erf_0( value_0 : f32) -> f32
 {
-    var _S1 : f32 = abs(value_0);
-    if(_S1 == 0.0f)
+    var _S3 : f32 = abs(value_0);
+    if(_S3 == 0.0f)
     {
         return 0.0f;
     }
-    var _S2 : f32 = 1.0f / (1.0f + 0.32759109139442444f * _S1);
-    var _S3 : f32 = 1.0f - _S2 * (0.25482958555221558f + _S2 * (-0.2844967246055603f + _S2 * (1.42141377925872803f + _S2 * (-1.45315206050872803f + _S2 * 1.06140542030334473f)))) * exp(- _S1 * _S1);
-    return select(_S3, - _S3, value_0 < 0.0f);
+    var _S4 : f32 = 1.0f / (1.0f + 0.32759109139442444f * _S3);
+    var _S5 : f32 = 1.0f - _S4 * (0.25482958555221558f + _S4 * (-0.2844967246055603f + _S4 * (1.42141377925872803f + _S4 * (-1.45315206050872803f + _S4 * 1.06140542030334473f)))) * exp(- _S3 * _S3);
+    return select(_S5, - _S5, value_0 < 0.0f);
 }
 
 fn damping_0( amplitude_0 : f32,  slope_0 : f32,  distance_0 : f32,  reference_0 : f32) -> f32
@@ -54,77 +66,119 @@ fn damping_0( amplitude_0 : f32,  slope_0 : f32,  distance_0 : f32,  reference_0
     return 0.5f * amplitude_0 * (1.0f - portable_erf_0(- slope_0 * (distance_0 - reference_0)));
 }
 
-fn quadrupole_vector_0( q0_0 : vec4<f32>,  q1_0 : vec4<f32>,  v_0 : vec3<f32>) -> vec3<f32>
+struct AesRadial_0
 {
-    var _S4 : f32 = v_0.x;
-    var _S5 : f32 = q0_0.y;
-    var _S6 : f32 = v_0.y;
-    var _S7 : f32 = q0_0.w;
-    var _S8 : f32 = v_0.z;
-    var _S9 : f32 = q1_0.x;
-    return vec3<f32>(q0_0.x * _S4 + _S5 * _S6 + _S7 * _S8, _S5 * _S4 + q0_0.z * _S6 + _S9 * _S8, _S7 * _S4 + _S9 * _S6 + q1_0.y * _S8);
+     sd_0 : f32,
+     dd_0 : f32,
+     sq_0 : f32,
+     dq_0 : f32,
+     qq_0 : f32,
+};
+
+fn aes_radial_0( i_0 : u32,  j_0 : u32,  r2_0 : f32) -> AesRadial_0
+{
+    var result_0 : AesRadial_0;
+    if((params_0.reserved0_0) != u32(0))
+    {
+        var _S6 : u32 = u32(5) * (j_0 * (j_0 - u32(1)) / u32(2) + i_0);
+        result_0.sd_0 = reference_distance_0[_S6];
+        var _S7 : f32 = reference_distance_0[_S6 + u32(1)];
+        result_0.dd_0 = _S7;
+        result_0.sq_0 = _S7;
+        result_0.dq_0 = reference_distance_0[_S6 + u32(2)];
+        result_0.qq_0 = reference_distance_0[_S6 + u32(3)];
+    }
+    else
+    {
+        var _S8 : f32 = sqrt(r2_0);
+        var _S9 : f32 = _S8 * r2_0;
+        var _S10 : f32 = _S9 * r2_0;
+        var _S11 : f32 = _S10 * r2_0;
+        var _S12 : f32 = _S11 * r2_0;
+        var _S13 : f32 = reference_distance_0[i_0 * params_0.atom_count_0 + j_0];
+        var _S14 : f32 = damping_0(params_0.amplitudes_0.y, params_0.slopes_0.y, _S8, _S13);
+        var _S15 : f32 = damping_0(params_0.amplitudes_0.z, params_0.slopes_0.z, _S8, _S13);
+        var _S16 : f32 = damping_0(params_0.amplitudes_0.w, params_0.slopes_0.w, _S8, _S13);
+        result_0.sd_0 = params_0.weights0_0.x * damping_0(params_0.amplitudes_0.x, params_0.slopes_0.x, _S8, _S13) / _S9;
+        result_0.dd_0 = params_0.weights0_0.y * _S14 / _S10;
+        result_0.sq_0 = params_0.weights0_0.z * _S14 / _S10;
+        result_0.dq_0 = params_0.weights0_0.w * _S15 / _S11;
+        result_0.qq_0 = params_0.weights1_0.x * _S16 / (3.0f * _S12);
+    }
+    return result_0;
 }
 
-fn quadrupole_scalar_0( q0_1 : vec4<f32>,  q1_1 : vec4<f32>,  v_1 : vec3<f32>) -> f32
+fn quadrupole_vector_0( q0_0 : vec4<f32>,  q1_0 : vec4<f32>,  v_1 : vec3<f32>) -> vec3<f32>
 {
-    return dot(v_1, quadrupole_vector_0(q0_1, q1_1, v_1));
+    var _S17 : f32 = v_1.x;
+    var _S18 : f32 = q0_0.y;
+    var _S19 : f32 = v_1.y;
+    var _S20 : f32 = q0_0.w;
+    var _S21 : f32 = v_1.z;
+    var _S22 : f32 = q1_0.x;
+    return vec3<f32>(q0_0.x * _S17 + _S18 * _S19 + _S20 * _S21, _S18 * _S17 + q0_0.z * _S19 + _S22 * _S21, _S20 * _S17 + _S22 * _S19 + q1_0.y * _S21);
 }
 
-fn scalar_shape_0( v_2 : vec3<f32>,  _S10 : ptr<function, array<f32, i32(6)>>)
+fn quadrupole_scalar_0( q0_1 : vec4<f32>,  q1_1 : vec4<f32>,  v_2 : vec3<f32>) -> f32
 {
-    var _S11 : f32 = v_2.x;
-    var _S12 : f32 = 2.0f * _S11;
-    var _S13 : f32 = v_2.y;
-    var _S14 : f32 = _S12 * _S13;
-    var _S15 : f32 = _S13 * _S13;
-    var _S16 : f32 = v_2.z;
-    var _S17 : f32 = _S12 * _S16;
-    var _S18 : f32 = 2.0f * _S13 * _S16;
-    var _S19 : f32 = _S16 * _S16;
-    (*_S10)[i32(0)] = _S11 * _S11;
-    (*_S10)[i32(1)] = _S14;
-    (*_S10)[i32(2)] = _S15;
-    (*_S10)[i32(3)] = _S17;
-    (*_S10)[i32(4)] = _S18;
-    (*_S10)[i32(5)] = _S19;
+    return dot(v_2, quadrupole_vector_0(q0_1, q1_1, v_2));
+}
+
+fn scalar_shape_0( v_3 : vec3<f32>,  _S23 : ptr<function, array<f32, i32(6)>>)
+{
+    var _S24 : f32 = v_3.x;
+    var _S25 : f32 = 2.0f * _S24;
+    var _S26 : f32 = v_3.y;
+    var _S27 : f32 = _S25 * _S26;
+    var _S28 : f32 = _S26 * _S26;
+    var _S29 : f32 = v_3.z;
+    var _S30 : f32 = _S25 * _S29;
+    var _S31 : f32 = 2.0f * _S26 * _S29;
+    var _S32 : f32 = _S29 * _S29;
+    (*_S23)[i32(0)] = _S24 * _S24;
+    (*_S23)[i32(1)] = _S27;
+    (*_S23)[i32(2)] = _S28;
+    (*_S23)[i32(3)] = _S30;
+    (*_S23)[i32(4)] = _S31;
+    (*_S23)[i32(5)] = _S32;
     return;
 }
 
-fn vector_dot_shape_0( v_3 : vec3<f32>,  w_0 : vec3<f32>,  _S20 : ptr<function, array<f32, i32(6)>>)
+fn vector_dot_shape_0( v_4 : vec3<f32>,  w_0 : vec3<f32>,  _S33 : ptr<function, array<f32, i32(6)>>)
 {
-    var _S21 : f32 = v_3.x;
-    var _S22 : f32 = w_0.x;
-    var _S23 : f32 = v_3.y;
-    var _S24 : f32 = w_0.y;
-    var _S25 : f32 = _S23 * _S22 + _S21 * _S24;
-    var _S26 : f32 = _S23 * _S24;
-    var _S27 : f32 = v_3.z;
-    var _S28 : f32 = w_0.z;
-    var _S29 : f32 = _S27 * _S22 + _S21 * _S28;
-    var _S30 : f32 = _S27 * _S24 + _S23 * _S28;
-    var _S31 : f32 = _S27 * _S28;
-    (*_S20)[i32(0)] = _S21 * _S22;
-    (*_S20)[i32(1)] = _S25;
-    (*_S20)[i32(2)] = _S26;
-    (*_S20)[i32(3)] = _S29;
-    (*_S20)[i32(4)] = _S30;
-    (*_S20)[i32(5)] = _S31;
+    var _S34 : f32 = v_4.x;
+    var _S35 : f32 = w_0.x;
+    var _S36 : f32 = v_4.y;
+    var _S37 : f32 = w_0.y;
+    var _S38 : f32 = _S36 * _S35 + _S34 * _S37;
+    var _S39 : f32 = _S36 * _S37;
+    var _S40 : f32 = v_4.z;
+    var _S41 : f32 = w_0.z;
+    var _S42 : f32 = _S40 * _S35 + _S34 * _S41;
+    var _S43 : f32 = _S40 * _S37 + _S36 * _S41;
+    var _S44 : f32 = _S40 * _S41;
+    (*_S33)[i32(0)] = _S34 * _S35;
+    (*_S33)[i32(1)] = _S38;
+    (*_S33)[i32(2)] = _S39;
+    (*_S33)[i32(3)] = _S42;
+    (*_S33)[i32(4)] = _S43;
+    (*_S33)[i32(5)] = _S44;
     return;
 }
 
-fn trace_shape_0( q0_2 : vec4<f32>,  q1_2 : vec4<f32>,  _S32 : ptr<function, array<f32, i32(6)>>)
+fn trace_shape_0( q0_2 : vec4<f32>,  q1_2 : vec4<f32>,  _S45 : ptr<function, array<f32, i32(6)>>)
 {
-    var _S33 : f32 = 2.0f * q0_2.y;
-    var _S34 : f32 = q0_2.z;
-    var _S35 : f32 = 2.0f * q0_2.w;
-    var _S36 : f32 = 2.0f * q1_2.x;
-    var _S37 : f32 = q1_2.y;
-    (*_S32)[i32(0)] = q0_2.x;
-    (*_S32)[i32(1)] = _S33;
-    (*_S32)[i32(2)] = _S34;
-    (*_S32)[i32(3)] = _S35;
-    (*_S32)[i32(4)] = _S36;
-    (*_S32)[i32(5)] = _S37;
+    var _S46 : f32 = 2.0f * q0_2.y;
+    var _S47 : f32 = q0_2.z;
+    var _S48 : f32 = 2.0f * q0_2.w;
+    var _S49 : f32 = 2.0f * q1_2.x;
+    var _S50 : f32 = q1_2.y;
+    (*_S45)[i32(0)] = q0_2.x;
+    (*_S45)[i32(1)] = _S46;
+    (*_S45)[i32(2)] = _S47;
+    (*_S45)[i32(3)] = _S48;
+    (*_S45)[i32(4)] = _S49;
+    (*_S45)[i32(5)] = _S50;
     return;
 }
 
@@ -132,12 +186,12 @@ fn trace_shape_0( q0_2 : vec4<f32>,  q1_2 : vec4<f32>,  _S32 : ptr<function, arr
 @workgroup_size(64, 1, 1)
 fn gxtb_aes_atom_potential_main(@builtin(global_invocation_id) gid_0 : vec3<u32>)
 {
-    var _S38 : u32 = gid_0.x;
-    if(_S38 >= (params_0.atom_count_0))
+    var _S51 : u32 = gid_0.x;
+    if(_S51 >= (params_0.atom_count_0))
     {
         return;
     }
-    var _S39 : vec3<f32> = vec3<f32>(0.0f);
+    var _S52 : vec3<f32> = vec3<f32>(0.0f);
     var quadrupole_0 : array<f32, i32(6)>;
     quadrupole_0[i32(0)] = 0.0f;
     quadrupole_0[i32(1)] = 0.0f;
@@ -160,7 +214,7 @@ fn gxtb_aes_atom_potential_main(@builtin(global_invocation_id) gid_0 : vec3<u32>
     }
     var source_0 : u32 = u32(0);
     var scalar_0 : f32 = 0.0f;
-    var dipole_1 : vec3<f32> = _S39;
+    var dipole_1 : vec3<f32> = _S52;
     for(;;)
     {
         if(source_0 < (params_0.atom_count_0))
@@ -170,117 +224,86 @@ fn gxtb_aes_atom_potential_main(@builtin(global_invocation_id) gid_0 : vec3<u32>
         {
             break;
         }
-        if(source_0 == _S38)
+        if(source_0 == _S51)
         {
             source_0 = source_0 + u32(1);
             continue;
         }
-        var _S40 : u32 = min(_S38, source_0);
-        var _S41 : u32 = max(_S38, source_0);
-        var _S42 : AesAtom_std430_0 = atoms_0[_S40];
-        var _S43 : AesAtom_std430_0 = atoms_0[_S41];
-        var _S44 : vec3<f32> = positions_0[_S41].xyz - positions_0[_S40].xyz;
-        var _S45 : f32 = dot(_S44, _S44);
-        if(_S45 <= 9.99999968265522539e-21f)
+        var _S53 : u32 = min(_S51, source_0);
+        var _S54 : u32 = max(_S51, source_0);
+        var _S55 : AesAtom_std430_0 = atoms_0[_S53];
+        var _S56 : AesAtom_std430_0 = atoms_0[_S54];
+        var _S57 : vec3<f32> = positions_0[_S54].xyz - positions_0[_S53].xyz;
+        var rvec_0 : vec3<f32>;
+        if((params_0.reserved0_0) != u32(0))
         {
-            source_0 = source_0 + u32(1);
-            continue;
-        }
-        var _S46 : f32 = sqrt(_S45);
-        var _S47 : f32 = _S46 * _S45;
-        var _S48 : f32 = _S47 * _S45;
-        var _S49 : f32 = _S48 * _S45;
-        var _S50 : f32 = reference_distance_0[_S40 * params_0.atom_count_0 + _S41];
-        var _S51 : f32 = damping_0(params_0.amplitudes_0.y, params_0.slopes_0.y, _S46, _S50);
-        var _S52 : f32 = params_0.weights0_0.x * damping_0(params_0.amplitudes_0.x, params_0.slopes_0.x, _S46, _S50) / _S47;
-        var _S53 : f32 = params_0.weights0_0.y * _S51 / _S48;
-        var _S54 : f32 = params_0.weights0_0.z * _S51 / _S48;
-        var _S55 : f32 = params_0.weights0_0.w * damping_0(params_0.amplitudes_0.z, params_0.slopes_0.z, _S46, _S50) / _S49;
-        var _S56 : f32 = params_0.weights1_0.x * damping_0(params_0.amplitudes_0.w, params_0.slopes_0.w, _S46, _S50) / (3.0f * (_S49 * _S45));
-        var _S57 : f32 = _S42.charge_response_0.x;
-        var _S58 : f32 = _S43.charge_response_0.x;
-        var _S59 : f32 = _S42.charge_response_0.y;
-        var _S60 : f32 = _S43.charge_response_0.y;
-        var _S61 : vec3<f32> = _S42.dipole_0.xyz;
-        var _S62 : vec3<f32> = _S43.dipole_0.xyz;
-        var _S63 : f32 = dot(_S44, _S61);
-        var _S64 : f32 = dot(_S44, _S62);
-        var _S65 : f32 = quadrupole_scalar_0(_S42.quadrupole0_0, _S42.quadrupole1_0, _S44);
-        var _S66 : f32 = quadrupole_scalar_0(_S43.quadrupole0_0, _S43.quadrupole1_0, _S44);
-        var _S67 : vec3<f32> = quadrupole_vector_0(_S42.quadrupole0_0, _S42.quadrupole1_0, _S44);
-        var _S68 : vec3<f32> = quadrupole_vector_0(_S43.quadrupole0_0, _S43.quadrupole1_0, _S44);
-        var _S69 : array<f32, i32(6)>;
-        scalar_shape_0(_S44, &(_S69));
-        var _S70 : array<f32, i32(6)> = _S69;
-        var _S71 : array<f32, i32(6)>;
-        vector_dot_shape_0(_S44, _S62, &(_S71));
-        var _S72 : array<f32, i32(6)> = _S71;
-        var _S73 : array<f32, i32(6)>;
-        vector_dot_shape_0(_S44, _S61, &(_S73));
-        var _S74 : array<f32, i32(6)> = _S73;
-        var _S75 : array<f32, i32(6)>;
-        vector_dot_shape_0(_S44, _S68, &(_S75));
-        var _S76 : array<f32, i32(6)> = _S75;
-        var _S77 : array<f32, i32(6)>;
-        vector_dot_shape_0(_S44, _S67, &(_S77));
-        var _S78 : array<f32, i32(6)> = _S77;
-        var _S79 : array<f32, i32(6)>;
-        trace_shape_0(_S43.quadrupole0_0, _S43.quadrupole1_0, &(_S79));
-        var _S80 : array<f32, i32(6)> = _S79;
-        var _S81 : array<f32, i32(6)>;
-        trace_shape_0(_S42.quadrupole0_0, _S42.quadrupole1_0, &(_S81));
-        var _S82 : array<f32, i32(6)> = _S81;
-        var _S83 : f32 = _S42.quadrupole0_0.x + _S42.quadrupole0_0.z + _S42.quadrupole1_0.y;
-        var _S84 : f32 = _S43.quadrupole0_0.x + _S43.quadrupole0_0.z + _S43.quadrupole1_0.y;
-        var _S85 : f32 = _S45 * _S45;
-        var scalar_1 : f32;
-        var dipole_2 : vec3<f32>;
-        var _S86 : bool;
-        var _S87 : bool;
-        if(_S38 == _S40)
-        {
-            var _S88 : f32 = scalar_0 - _S60 * _S52 * _S64 + _S54 * _S66;
-            var _S89 : f32 = 2.0f * _S45;
-            var _S90 : vec3<f32> = dipole_1 + vec3<f32>((_S59 * _S52 * _S58)) * _S44 + vec3<f32>((_S59 * _S60 * _S53)) * (vec3<f32>(_S45) * _S62 - vec3<f32>((3.0f * _S64)) * _S44) + vec3<f32>((_S59 * _S55)) * (vec3<f32>((5.0f * _S66)) * _S44 - vec3<f32>(_S89) * _S68);
-            component_0 = u32(0);
-            for(;;)
-            {
-                if(component_0 < u32(6))
-                {
-                }
-                else
-                {
-                    break;
-                }
-                var _S91 : u32 = component_0;
-                if(component_0 == u32(0))
-                {
-                    _S86 = true;
-                }
-                else
-                {
-                    _S86 = component_0 == u32(2);
-                }
-                if(_S86)
-                {
-                    _S87 = true;
-                }
-                else
-                {
-                    _S87 = component_0 == u32(5);
-                }
-                var _S92 : f32 = select(0.0f, 1.0f, _S87);
-                quadrupole_0[FORTRAN_TO_INTERNAL_0[_S91]] = quadrupole_0[FORTRAN_TO_INTERNAL_0[_S91]] + _S58 * _S54 * _S70[component_0] - _S60 * _S55 * (5.0f * _S64 * _S70[component_0] - _S89 * _S72[component_0] - _S92 * _S45 * _S64) + _S56 * (35.0f * _S70[component_0] * _S66 - 20.0f * _S45 * _S76[component_0] + 3.0f * _S85 * _S80[component_0] - _S92 * (5.0f * _S45 * _S66 + _S85 * _S84));
-                component_0 = component_0 + u32(1);
-            }
-            scalar_1 = _S88;
-            dipole_2 = _S90;
+            rvec_0 = aes_delta_0(positions_0[_S54].xyz, positions_0[_S53].xyz, positions_0[params_0.atom_count_0 + _S54].xyz, positions_0[params_0.atom_count_0 + _S53].xyz);
         }
         else
         {
-            var _S93 : f32 = scalar_0 + _S59 * _S52 * _S63 + _S54 * _S65;
-            var _S94 : f32 = 2.0f * _S45;
-            var _S95 : vec3<f32> = dipole_1 - vec3<f32>((_S60 * _S52 * _S57)) * _S44 + vec3<f32>((_S59 * _S60 * _S53)) * (vec3<f32>(_S45) * _S61 - vec3<f32>((3.0f * _S63)) * _S44) - vec3<f32>((_S60 * _S55)) * (vec3<f32>((5.0f * _S65)) * _S44 - vec3<f32>(_S94) * _S67);
+            rvec_0 = _S57;
+        }
+        var _S58 : f32 = dot(rvec_0, rvec_0);
+        var _S59 : bool;
+        if((params_0.reserved0_0) == u32(0))
+        {
+            _S59 = _S58 <= 9.99999968265522539e-21f;
+        }
+        else
+        {
+            _S59 = false;
+        }
+        if(_S59)
+        {
+            source_0 = source_0 + u32(1);
+            continue;
+        }
+        var _S60 : AesRadial_0 = aes_radial_0(_S53, _S54, _S58);
+        var _S61 : f32 = _S55.charge_response_0.x;
+        var _S62 : f32 = _S56.charge_response_0.x;
+        var _S63 : f32 = _S55.charge_response_0.y;
+        var _S64 : f32 = _S56.charge_response_0.y;
+        var _S65 : vec3<f32> = _S55.dipole_0.xyz;
+        var _S66 : vec3<f32> = _S56.dipole_0.xyz;
+        var _S67 : f32 = dot(rvec_0, _S65);
+        var _S68 : f32 = dot(rvec_0, _S66);
+        var _S69 : f32 = quadrupole_scalar_0(_S55.quadrupole0_0, _S55.quadrupole1_0, rvec_0);
+        var _S70 : f32 = quadrupole_scalar_0(_S56.quadrupole0_0, _S56.quadrupole1_0, rvec_0);
+        var _S71 : vec3<f32> = quadrupole_vector_0(_S55.quadrupole0_0, _S55.quadrupole1_0, rvec_0);
+        var _S72 : vec3<f32> = quadrupole_vector_0(_S56.quadrupole0_0, _S56.quadrupole1_0, rvec_0);
+        var _S73 : array<f32, i32(6)>;
+        scalar_shape_0(rvec_0, &(_S73));
+        var _S74 : array<f32, i32(6)> = _S73;
+        var _S75 : array<f32, i32(6)>;
+        vector_dot_shape_0(rvec_0, _S66, &(_S75));
+        var _S76 : array<f32, i32(6)> = _S75;
+        var _S77 : array<f32, i32(6)>;
+        vector_dot_shape_0(rvec_0, _S65, &(_S77));
+        var _S78 : array<f32, i32(6)> = _S77;
+        var _S79 : array<f32, i32(6)>;
+        vector_dot_shape_0(rvec_0, _S72, &(_S79));
+        var _S80 : array<f32, i32(6)> = _S79;
+        var _S81 : array<f32, i32(6)>;
+        vector_dot_shape_0(rvec_0, _S71, &(_S81));
+        var _S82 : array<f32, i32(6)> = _S81;
+        var _S83 : array<f32, i32(6)>;
+        trace_shape_0(_S56.quadrupole0_0, _S56.quadrupole1_0, &(_S83));
+        var _S84 : array<f32, i32(6)> = _S83;
+        var _S85 : array<f32, i32(6)>;
+        trace_shape_0(_S55.quadrupole0_0, _S55.quadrupole1_0, &(_S85));
+        var _S86 : array<f32, i32(6)> = _S85;
+        var _S87 : f32 = _S55.quadrupole0_0.x + _S55.quadrupole0_0.z + _S55.quadrupole1_0.y;
+        var _S88 : f32 = _S56.quadrupole0_0.x + _S56.quadrupole0_0.z + _S56.quadrupole1_0.y;
+        var _S89 : f32 = _S58 * _S58;
+        var scalar_1 : f32;
+        var dipole_2 : vec3<f32>;
+        var _S90 : bool;
+        var _S91 : bool;
+        if(_S51 == _S53)
+        {
+            var _S92 : f32 = scalar_0 - _S64 * _S60.sd_0 * _S68 + _S60.sq_0 * _S70;
+            var _S93 : f32 = 2.0f * _S58;
+            var _S94 : vec3<f32> = dipole_1 + vec3<f32>((_S63 * _S60.sd_0 * _S62)) * rvec_0 + vec3<f32>((_S63 * _S64 * _S60.dd_0)) * (vec3<f32>(_S58) * _S66 - vec3<f32>((3.0f * _S68)) * rvec_0) + vec3<f32>((_S63 * _S60.dq_0)) * (vec3<f32>((5.0f * _S70)) * rvec_0 - vec3<f32>(_S93) * _S72);
             component_0 = u32(0);
             for(;;)
             {
@@ -291,37 +314,76 @@ fn gxtb_aes_atom_potential_main(@builtin(global_invocation_id) gid_0 : vec3<u32>
                 {
                     break;
                 }
-                var _S96 : u32 = component_0;
+                var _S95 : u32 = component_0;
                 if(component_0 == u32(0))
                 {
-                    _S86 = true;
+                    _S90 = true;
                 }
                 else
                 {
-                    _S86 = component_0 == u32(2);
+                    _S90 = component_0 == u32(2);
                 }
-                if(_S86)
+                if(_S90)
                 {
-                    _S87 = true;
+                    _S91 = true;
                 }
                 else
                 {
-                    _S87 = component_0 == u32(5);
+                    _S91 = component_0 == u32(5);
                 }
-                var _S97 : f32 = select(0.0f, 1.0f, _S87);
-                quadrupole_0[FORTRAN_TO_INTERNAL_0[_S96]] = quadrupole_0[FORTRAN_TO_INTERNAL_0[_S96]] + _S57 * _S54 * _S70[component_0] + _S59 * _S55 * (5.0f * _S63 * _S70[component_0] - _S94 * _S74[component_0] - _S97 * _S45 * _S63) + _S56 * (35.0f * _S65 * _S70[component_0] - 20.0f * _S45 * _S78[component_0] + 3.0f * _S85 * _S82[component_0] - _S97 * (5.0f * _S45 * _S65 + _S85 * _S83));
+                var _S96 : f32 = select(0.0f, 1.0f, _S91);
+                quadrupole_0[FORTRAN_TO_INTERNAL_0[_S95]] = quadrupole_0[FORTRAN_TO_INTERNAL_0[_S95]] + _S62 * _S60.sq_0 * _S74[component_0] - _S64 * _S60.dq_0 * (5.0f * _S68 * _S74[component_0] - _S93 * _S76[component_0] - _S96 * _S58 * _S68) + _S60.qq_0 * (35.0f * _S74[component_0] * _S70 - 20.0f * _S58 * _S80[component_0] + 3.0f * _S89 * _S84[component_0] - _S96 * (5.0f * _S58 * _S70 + _S89 * _S88));
                 component_0 = component_0 + u32(1);
             }
-            scalar_1 = _S93;
-            dipole_2 = _S95;
+            scalar_1 = _S92;
+            dipole_2 = _S94;
+        }
+        else
+        {
+            var _S97 : f32 = scalar_0 + _S63 * _S60.sd_0 * _S67 + _S60.sq_0 * _S69;
+            var _S98 : f32 = 2.0f * _S58;
+            var _S99 : vec3<f32> = dipole_1 - vec3<f32>((_S64 * _S60.sd_0 * _S61)) * rvec_0 + vec3<f32>((_S63 * _S64 * _S60.dd_0)) * (vec3<f32>(_S58) * _S65 - vec3<f32>((3.0f * _S67)) * rvec_0) - vec3<f32>((_S64 * _S60.dq_0)) * (vec3<f32>((5.0f * _S69)) * rvec_0 - vec3<f32>(_S98) * _S71);
+            component_0 = u32(0);
+            for(;;)
+            {
+                if(component_0 < u32(6))
+                {
+                }
+                else
+                {
+                    break;
+                }
+                var _S100 : u32 = component_0;
+                if(component_0 == u32(0))
+                {
+                    _S90 = true;
+                }
+                else
+                {
+                    _S90 = component_0 == u32(2);
+                }
+                if(_S90)
+                {
+                    _S91 = true;
+                }
+                else
+                {
+                    _S91 = component_0 == u32(5);
+                }
+                var _S101 : f32 = select(0.0f, 1.0f, _S91);
+                quadrupole_0[FORTRAN_TO_INTERNAL_0[_S100]] = quadrupole_0[FORTRAN_TO_INTERNAL_0[_S100]] + _S61 * _S60.sq_0 * _S74[component_0] + _S63 * _S60.dq_0 * (5.0f * _S67 * _S74[component_0] - _S98 * _S78[component_0] - _S101 * _S58 * _S67) + _S60.qq_0 * (35.0f * _S69 * _S74[component_0] - 20.0f * _S58 * _S82[component_0] + 3.0f * _S89 * _S86[component_0] - _S101 * (5.0f * _S58 * _S69 + _S89 * _S87));
+                component_0 = component_0 + u32(1);
+            }
+            scalar_1 = _S97;
+            dipole_2 = _S99;
         }
         scalar_0 = scalar_1;
         dipole_1 = dipole_2;
         source_0 = source_0 + u32(1);
     }
-    scalar_output_0[_S38] = scalar_0;
-    dipole_output_0[_S38] = vec4<f32>(dipole_1, 0.0f);
-    quadrupole0_output_0[_S38] = vec4<f32>(quadrupole_0[i32(0)], quadrupole_0[i32(1)], quadrupole_0[i32(2)], quadrupole_0[i32(3)]);
-    quadrupole1_output_0[_S38] = vec4<f32>(quadrupole_0[i32(4)], quadrupole_0[i32(5)], 0.0f, 0.0f);
+    scalar_output_0[_S51] = scalar_0;
+    dipole_output_0[_S51] = vec4<f32>(dipole_1, 0.0f);
+    quadrupole0_output_0[_S51] = vec4<f32>(quadrupole_0[i32(0)], quadrupole_0[i32(1)], quadrupole_0[i32(2)], quadrupole_0[i32(3)]);
+    quadrupole1_output_0[_S51] = vec4<f32>(quadrupole_0[i32(4)], quadrupole_0[i32(5)], 0.0f, 0.0f);
     return;
 }

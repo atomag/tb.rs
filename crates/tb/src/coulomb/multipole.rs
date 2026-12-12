@@ -798,6 +798,7 @@ mod tblite_impl {
     /// Dense `nat x nat` Ewald matrices are intentionally absent. Pair image
     /// topology, direct/reciprocal translations, and atomic positions are the
     /// only geometry-dependent payloads crossing the host/device boundary.
+    #[cfg(feature = "webgpu")]
     #[derive(Debug, Clone)]
     pub(crate) struct PeriodicMultipoleGeometryF32 {
         pub alpha: f32,
@@ -809,6 +810,7 @@ mod tblite_impl {
         pub pair_offsets: Vec<u32>,
     }
 
+    #[cfg(feature = "webgpu")]
     pub(crate) fn periodic_multipole_geometry_f32(
         structure: &Structure,
     ) -> Result<PeriodicMultipoleGeometryF32> {
@@ -817,6 +819,7 @@ mod tblite_impl {
         )
     }
 
+    #[cfg(feature = "webgpu")]
     pub(crate) fn periodic_multipole_geometry_f32_with_convention(
         structure: &Structure,
         convention: GxtbPeriodicMultipoleDerivativeConvention,

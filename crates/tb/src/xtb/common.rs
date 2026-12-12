@@ -7,7 +7,7 @@ use crate::basis::BasisSet;
 use crate::classical::halogen::HalogenCorrection;
 use crate::container::{InteractionList, InteractionType};
 use crate::coulomb::effective::EffectiveCoulomb;
-use crate::disp::{DispersionCorrection, DispersionKind};
+use crate::disp::{d4::SystemDispersion, DispersionKind};
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::properties::{
@@ -54,7 +54,7 @@ impl std::fmt::Display for XtbFamily {
 pub(crate) struct XtbCommon {
     pub(crate) basis: BasisSet,
     pub(crate) h0: CoreHamiltonian,
-    pub(crate) dispersion: DispersionCorrection,
+    pub(crate) dispersion: SystemDispersion,
     pub(crate) max_iter: usize,
     pub(crate) mixer_damping: Real,
     pub(crate) interactions: InteractionList,
@@ -127,6 +127,12 @@ impl XtbCommon {
 pub(crate) trait PreparedXtbSystem: Deref<Target = XtbCommon> + Sized {
     const FAMILY: XtbFamily;
 
+    // Host operators need normalized primitives and the full Hamiltonian tables.
+    // Resident SCF uses only the topology and reference occupations in XtbCommon.
+    fn host_hamiltonian(&self) -> Result<(&BasisSet, &CoreHamiltonian)> {
+        Ok((&self.basis, &self.h0))
+    }
+
     fn rebuild(&self, structure: &Structure) -> Result<Self>;
 
     fn classical_energy(&self, structure: &Structure) -> Result<Real>;
@@ -151,6 +157,11 @@ pub(crate) trait PreparedXtbSystem: Deref<Target = XtbCommon> + Sized {
         _requested: ResponseLevel,
     ) -> Result<Option<Arc<PreparedSystem>>> {
         Ok(None)
+    }
+
+    // Only resident execution can borrow a topology without host primitives.
+    fn resident_gxtb_components(&self, structure: &Structure) -> Result<Option<Arc<PreparedSystem>>> {
+        self.prepared_gxtb_components(structure, ResponseLevel::Energy)
     }
 
     fn family(&self) -> XtbFamily {

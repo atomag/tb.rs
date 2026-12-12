@@ -90,6 +90,23 @@ fn symmetrize_fock_storage(matrix: &mut Array2<f64>) {
     }
 }
 
+enum BaseFockLayout {
+    Symmetric,
+    BeforeExchange,
+}
+
+impl BaseFockLayout {
+    fn prepare(self, focks: &mut [Array2<f64>]) {
+        // DIIS resolves exact zeros from the opposite triangle after exchange.
+        // Mirroring the base first would change this fallback under cancellation.
+        if matches!(self, Self::Symmetric) {
+            for fock in focks {
+                symmetrize_fock_storage(fock);
+            }
+        }
+    }
+}
+
 struct RawFockBuild {
     focks: Vec<Array2<f64>>,
     potential: ScfPotentialScratch,
@@ -97,6 +114,7 @@ struct RawFockBuild {
 
 #[allow(clippy::too_many_arguments)]
 fn build_raw_focks_for_wavefunction_with_method_hooks(
+    layout: BaseFockLayout,
     wfn: &ElectronicState,
     hamiltonian: &CoreHamiltonian,
     gfn2_multipole_fallback: bool,
@@ -159,9 +177,7 @@ fn build_raw_focks_for_wavefunction_with_method_hooks(
         integrals,
         sparse_cache,
     )?;
-    for fock in &mut focks {
-        symmetrize_fock_storage(fock);
-    }
+    layout.prepare(&mut focks);
     Ok(RawFockBuild {
         focks,
         potential: scratch.scc_potential,

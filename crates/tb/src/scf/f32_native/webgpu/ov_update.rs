@@ -107,6 +107,31 @@ impl OvGemmGpu {
     }
 }
 
+pub(super) fn identity_dispatch(
+    context: &WebGpuContext,
+    n: u32,
+    output: &wgpu::Buffer,
+    unused: &wgpu::Buffer,
+) -> Result<ResidentDispatch> {
+    // Zero depth skips both factors. With SRC clear, only gamma I remains.
+    // The layout still requires all three read bindings, separate from output.
+    let spec = OvGemmGpu {
+        rows: n,
+        cols: n,
+        out: [0, n, 1, 0],
+        gamma: 1.0,
+        ..OvGemmGpu::zeroed()
+    };
+    let uniform = context.create_uniform("terminal identity parameters", &spec);
+    resident_dispatch(
+        context,
+        "terminal identity rotation",
+        "spectral_ov_gemm_main",
+        &[(20, &uniform), (21, unused), (22, unused), (23, unused), (24, output)],
+        spec.groups(),
+    )
+}
+
 struct Bound {
     /// Cold and warm decisions; cold cycles always take the full solve.
     init: [ResidentDispatch; 2],
@@ -575,11 +600,6 @@ impl OccupiedUpdateGraph {
         }
         Self::parent(context, pass, cursor, &bound.disarm);
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(super) fn status(&self) -> &wgpu::Buffer {
-        &self.status
     }
 }
 

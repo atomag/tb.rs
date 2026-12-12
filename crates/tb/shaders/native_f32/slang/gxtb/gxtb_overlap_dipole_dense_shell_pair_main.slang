@@ -6,7 +6,7 @@ typedef float FloatArray10[10];
 typedef float FloatArray70[70];
 typedef float FloatArray30[30];
 // Normal q-vSZP overlap and column-origin multipole integrals for H1 and SCF.
-// Every ordered shell pair writes one disjoint rectangle in the dense AO planes.
+// Each canonical shell pair owns both directed AO rectangles.
 
 static const float SQRT_PI3 = 5.568328;
 // pi^(3/2) - SQRT_PI3: the f32 constant alone scales every overlap by 1 - 1.7e-8.
@@ -67,7 +67,6 @@ struct GaussianPrimitive
 [[vk::binding(2, 0)]] StructuredBuffer<GaussianPrimitive> primitives;
 // Per-shell starts; each ordered pair is implicit in its workgroup index.
 [[vk::binding(3, 0)]] StructuredBuffer<uint> ao_starts;
-[[vk::binding(4, 0)]] StructuredBuffer<float4> positions;
 [[vk::binding(5, 0)]] RWStructuredBuffer<float> dense_overlap;
 
 struct AoIntegral
@@ -406,54 +405,6 @@ AoIntegral spherical_image(uint4 row_shell, uint4 col_shell, uint element)
     return AoIntegral(float4(sum.x, 0.0, 0.0, 0.0), float4(sum.yzw, 0.0),
                       1.5 * q0 - float4(half_trace, 0.0, 0.0, half_trace),
                       float4(1.5 * q1 - float2(0.0, half_trace), 0.0, 0.0));
-}
-
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void gxtb_overlap_dipole_dense_shell_pair_main(uint3 workgroup_id : SV_GroupID, uint lane : SV_GroupIndex)
-{
-    let pair_index = workgroup_id.x + workgroup_id.y * 65535u;
-    if (pair_index >= params.pair_count)
-    {
-        return;
-    }
-    let row_index = pair_index / params.shell_count;
-    let col_index = pair_index % params.shell_count;
-    let row_shell = shells[row_index].offset_count_angular_reserved;
-    let col_shell = shells[col_index].offset_count_angular_reserved;
-    if (lane == 0u)
-    {
-        live_integral_tile =
-            shell_has_integral_tile(ao_starts[row_index], ao_starts[col_index],
-                                    spherical_count(row_shell.z), spherical_count(col_shell.z));
-    }
-    before_uniform_load();
-    if (!uniform_load(live_integral_tile))
-    {
-        return;
-    }
-
-    evaluate_shell_image(row_shell, col_shell, positions[col_shell.w].xyz - positions[row_shell.w].xyz,
-                         lane);
-    let cols = spherical_count(col_shell.z);
-    if (lane < spherical_count(row_shell.z) * cols)
-    {
-        let row = ao_starts[row_index] + lane / cols;
-        let col = ao_starts[col_index] + lane % cols;
-        if (row < params.nao && col < params.nao)
-        {
-            var value = spherical_image(row_shell, col_shell, lane);
-            if (row_index == col_index)
-            {
-                // A normalized shell is orthonormal on its own center. The f32
-                // contraction cancels about tenfold and would leave a bias near
-                // 1e-7 that is identical for every atom of an element.
-                value.overlap_and_pad.x = select(row == col, 1.0, 0.0);
-            }
-            dense_overlap[row * params.nao + col] = value.overlap_and_pad.x;
-            store_integral(row, col, value);
-        }
-    }
 }
 
 // Header, atom fields, twofold positions and unique lattice translations.

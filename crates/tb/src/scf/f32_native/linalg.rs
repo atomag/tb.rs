@@ -1,3 +1,4 @@
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ScfSpectralOutputF32 {
     /// One ascending eigenvalue vector per logical spin channel.
@@ -14,6 +15,7 @@ pub(crate) struct ScfSpectralOutputF32 {
     pub mulliken: Option<super::GxtbMullikenStateF32>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GeneralizedEigenOutputF32 {
     /// Ascending generalized eigenvalues.

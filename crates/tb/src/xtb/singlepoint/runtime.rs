@@ -209,6 +209,9 @@ pub(crate) struct SinglepointExecutionRuntime {
     final_derivative_scratch: FinalDerivativeScratch,
     #[cfg(feature = "webgpu")]
     pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
+    // Only explicit molecular Fock operators bind the validated density ledger.
+    #[cfg(feature = "webgpu")]
+    pub(crate) response_geometry: Option<Arc<PreparedSystem>>,
     // Host decode of the device integrals, running while the resident SCF owns the GPU.
     #[cfg(feature = "webgpu")]
     pending_host_integrals: Option<std::thread::JoinHandle<Result<Arc<PreparedSystem>>>>,
@@ -261,7 +264,7 @@ impl SinglepointExecutionRuntime {
         let prepared = owner.pre_scf_components.as_deref().ok_or_else(|| Error::InvalidInput("missing g-xTB force geometry".into()))?;
         let d4 = owner.resident_d4.as_ref().ok_or_else(|| Error::InvalidInput("missing g-xTB force dispersion".into()))?;
         let key = self.preparation.ok_or_else(|| Error::InvalidInput("missing g-xTB preparation settings".into()))?;
-        context.gxtb_device_nuclear_gradient(&owner.model, prepared, structure, key.integral_cutoff, d4.bulk()?)
+        context.gxtb_device_nuclear_gradient(&owner.model, prepared, structure, key.integral_cutoff, d4)
     }
 
     #[cfg(feature="webgpu")]
@@ -300,6 +303,12 @@ impl SinglepointExecutionRuntime {
         self.preparations
     }
 
+    // A derivative upgrade can replace the SCF owner without changing the public system.
+    #[cfg(all(test, feature = "webgpu"))]
+    pub(crate) fn prepared_gxtb_for_test(&self) -> Option<&PreparedSystem> {
+        self.scf.gxtb_pre_scf_components()
+    }
+
     /// Drop interaction-dependent values while retaining geometry and device storage.
     pub(crate) fn invalidate_interactions(&mut self) {
         self.classical_prescf = None;
@@ -312,6 +321,7 @@ impl SinglepointExecutionRuntime {
         self.preparation = None;
         #[cfg(feature = "webgpu")]
         {
+            self.response_geometry = None;
             if let Some(context) = self.scf.take_gxtb_webgpu_context() {
                 self.webgpu = Some(context);
             }
@@ -350,6 +360,8 @@ impl Default for SinglepointExecutionRuntime {
             final_derivative_scratch: FinalDerivativeScratch::default(),
             #[cfg(feature = "webgpu")]
             webgpu: None,
+            #[cfg(feature = "webgpu")]
+            response_geometry: None,
             #[cfg(feature = "webgpu")]
             pending_host_integrals: None,
         }

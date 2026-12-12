@@ -306,6 +306,7 @@ fn isolated_trah_density_energy_difference<H: ScfMethodHooks + ?Sized>(
             }
         }
         let mut raw = build_raw_focks_for_wavefunction_with_method_hooks(
+            BaseFockLayout::Symmetric,
             &state,
             context.hamiltonian,
             false,

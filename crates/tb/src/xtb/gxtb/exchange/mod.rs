@@ -20,10 +20,9 @@ use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 #[cfg(feature = "gxtb-audit")]
-#[allow(unused_imports)]
-use ndarray::ShapeBuilder;
+use ndarray::ArrayView4;
 use ndarray::{
-    s, Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayView4,
+    s, Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3,
     ArrayViewMut1, ArrayViewMut2,
 };
 use std::sync::Arc;

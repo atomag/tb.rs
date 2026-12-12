@@ -29,6 +29,7 @@ struct Params
     float4 cell0;
     float4 cell1;
     float4 cell2;
+    uint4 magnetic; // P alpha minus beta, scalar, dipole and quadrupole offsets
 }; // pairs,shells,atoms,nao; P,W,Vs,VD; VQ,quad order,strain mode,0
 struct Atom
 {
@@ -70,6 +71,77 @@ struct Output
 [[vk::binding(6, 0)]] StructuredBuffer<Jet> scaled;
 [[vk::binding(7, 0)]] RWStructuredBuffer<Output> output;
 [[vk::binding(8, 0)]] RWStructuredBuffer<Atomic<uint>> status;
+
+struct Column
+{
+    uint4 indices; // atom, angular momentum, cumulative pair count, reserved
+    float4 scales;
+};
+
+[[vk::binding(9, 0)]] ConstantBuffer<uint4> window;
+[[vk::binding(10, 0)]] StructuredBuffer<Column> columns;
+[[vk::binding(11, 0)]] StructuredBuffer<uint> ranges;
+[[vk::binding(12, 0)]] StructuredBuffer<float4> angular_scale;
+[[vk::binding(13, 0)]] RWStructuredBuffer<Pair> window_pairs;
+[[vk::binding(14, 0)]] StructuredBuffer<float4> periodic_data;
+#include "common/periodic_geometry.slang"
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_finite_h0_window_main(uint3 id : SV_DispatchThreadID, uint3 grid : NUM_WORKGROUPS)
+{
+    let index = id.x + id.y * grid.x * 64u;
+    if (index >= window.y)
+    {
+        return;
+    }
+    let ordinal = window.x + index;
+    var lo = 0u;
+    var hi = window.z;
+    while (lo < hi)
+    {
+        let mid = lo + (hi - lo) / 2u;
+        if (columns[mid].indices.z <= ordinal)
+        {
+            lo = mid + 1u;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+    let col = lo;
+    var row = ordinal;
+    if (col != 0u)
+    {
+        row -= columns[col - 1u].indices.z;
+    }
+    let i = columns[col].indices;
+    let j = columns[row].indices;
+    Pair pair = (Pair)0;
+    pair.info = uint4(row, col, 0xffffffffu, 0u);
+    if (i.x == j.x)
+    {
+        // The normal derivative uses both directions. H1 needs one shell triangle.
+        pair.info.z = 32u | 10u | select(row <= col, 16u, 0u);
+    }
+    else
+    {
+        let slot = i.x * (i.x + 1u) + 2u * j.x;
+        let h0 = slot + window.w * (window.w + 1u);
+        let normal_live = ranges[slot] != ranges[slot + 1u];
+        let eht_live = ranges[h0] != ranges[h0 + 1u];
+        if (normal_live || eht_live)
+        {
+            pair.info.z = 32u | 4u | select(normal_live, 18u, 0u) | select(eht_live, 1u, 0u);
+            pair.info.w = asuint(2.0);
+            let parts = periodic_displacement(j.x, i.x, 0u);
+            pair.image_scale.xyz = asint(parts[0] + parts[1]);
+            pair.image_scale.w = asint(angular_scale[j.y][i.y]);
+        }
+    }
+    window_pairs[index] = pair;
+}
 
 uint atoms_length()
 {
@@ -156,7 +228,12 @@ bool layout_valid()
            source_range(params.offsets.z, params.counts.y) &&
            source_range(params.offsets.w, 3u * params.counts.z) &&
            source_range(params.more.x, 6u * params.counts.z) && params.more.y <= 1u &&
-           params.more.z <= 1u && params.more.w > 0u;
+           params.more.z <= 1u && params.more.w > 0u &&
+           (params.magnetic.x == 0u ||
+            (source_range(params.magnetic.x, n * n) &&
+             source_range(params.magnetic.y, params.counts.y) &&
+             source_range(params.magnetic.z, 3u * params.counts.z) &&
+             source_range(params.magnetic.w, 6u * params.counts.z)));
 }
 
 bool shell_valid(Shell s)
@@ -166,18 +243,31 @@ bool shell_valid(Shell s)
            finite4(s.parameters) && finite4(s.polynomial);
 }
 
-float field(uint atom, uint component, bool quadrupole)
+float moment_weight(uint atom, uint component, bool quadrupole, float p, float magnet)
 {
     if (!quadrupole)
     {
-        return value(params.offsets.w + 3u * atom + component) + atom_state(atom).field[component];
+        let slot = 3u * atom + component;
+        // The static H1 field couples to the total density only.
+        var weight = -0.5 * p * (value(params.offsets.w + slot) + atom_state(atom).field[component]);
+        if (params.magnetic.x != 0u)
+        {
+            weight -= 0.5 * magnet * value(params.magnetic.z + slot);
+        }
+        return weight;
     }
     var c = component;
     if (params.more.y == 0u)
     {
         c = UintArray6(0u, 1u, 3u, 2u, 4u, 5u)[component];
     }
-    return value(params.more.x + 6u * atom + c);
+    let slot = 6u * atom + c;
+    var weight = -0.5 * p * value(params.more.x + slot);
+    if (params.magnetic.x != 0u)
+    {
+        weight -= 0.5 * magnet * value(params.magnetic.w + slot);
+    }
+    return weight;
 }
 
 float2 polynomial(Shell s, float r, float rad)
@@ -262,9 +352,13 @@ void gxtb_response_h0_contract_main(uint3 group : SV_GroupID, uint3 grid : NUM_W
         status[0].or (1u);
         return;
     }
-    let image = float3(pair.image_scale.xyz);
-    let r = atom_state(i).position_cn.xyz - atom_state(j).position_cn.xyz - params.cell0.xyz * image.x -
+    var r = asfloat(pair.image_scale.xyz);
+    if ((pair.info.z & 32u) == 0u)
+    {
+        let image = float3(pair.image_scale.xyz);
+        r = atom_state(i).position_cn.xyz - atom_state(j).position_cn.xyz - params.cell0.xyz * image.x -
             params.cell1.xyz * image.y - params.cell2.xyz * image.z;
+    }
     let distance = length(r);
     let central = distance < 1.0e-12;
     let m = asfloat(pair.info.w);
@@ -309,21 +403,29 @@ void gxtb_response_h0_contract_main(uint3 group : SV_GroupID, uint3 grid : NUM_W
         {
             let base = normal_base + 19u * lane;
             Jet contraction = (Jet)0;
-            add_jet(contraction, normal[base], -0.5 * p * vs - w);
+            var magnet = 0.0;
+            var overlap = -0.5 * p * vs - w;
+            if (params.magnetic.x != 0u)
+            {
+                magnet = value(params.magnetic.x + matrix_value);
+                let vm = value(params.magnetic.y + si.indices.w) + value(params.magnetic.y + sj.indices.w);
+                overlap -= 0.5 * magnet * vm;
+            }
+            add_jet(contraction, normal[base], overlap);
             for (var c = 0u; c < 3u; c += 1u)
             {
-                add_jet(contraction, normal[base + 1u + c], -0.5 * p * field(i, c, false));
+                add_jet(contraction, normal[base + 1u + c], moment_weight(i, c, false, p, magnet));
                 if ((flags & 8u) == 0u)
                 {
-                    add_jet(contraction, normal[base + 10u + c], -0.5 * p * field(j, c, false));
+                    add_jet(contraction, normal[base + 10u + c], moment_weight(j, c, false, p, magnet));
                 }
             }
             for (var c = 0u; c < 6u; c += 1u)
             {
-                add_jet(contraction, normal[base + 4u + c], -0.5 * p * field(i, c, true));
+                add_jet(contraction, normal[base + 4u + c], moment_weight(i, c, true, p, magnet));
                 if ((flags & 8u) == 0u)
                 {
-                    add_jet(contraction, normal[base + 13u + c], -0.5 * p * field(j, c, true));
+                    add_jet(contraction, normal[base + 13u + c], moment_weight(j, c, true, p, magnet));
                 }
             }
             ge += m * float4(contraction.g.yzw, contraction.g.x);

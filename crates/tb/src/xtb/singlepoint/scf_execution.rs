@@ -120,6 +120,23 @@ pub(super) fn run_scf(
     // For XtbCalculator, we need to downcast to access xTB-specific setup.
     let xtb_calc = calc;
 
+    let molecular = mol.periodic == PeriodicBoundary::None && xtb_calc.h0.is_gxtb()
+        && accuracy.gxtb_execution.scf.uses_resident_scf();
+    if molecular && xtb_calc.has_interactions() {
+        return Err(Error::InvalidInput(
+            "molecular resident SCF requires device contributions for installed interactions".into(),
+        ));
+    }
+    #[cfg(all(feature = "webgpu", feature = "runtime-diagnostics"))]
+    if molecular && diagnostic_env_var_os!("TB_DEBUG_RESIDENT_PARITY").is_some() {
+        // The optional CPU comparison must use the same D4 cutoffs as the device.
+        let owner = runtime.scf.gxtb_runtime_mut()
+            .ok_or_else(|| Error::InvalidInput("missing resident diagnostic runtime".into()))?;
+        if owner.dispersion.is_none() {
+            owner.dispersion = xtb_calc.dispersion.host_scf_model(mol)?;
+        }
+    }
+
     let mut scf_settings = ScfSettings {
         convergence: crate::scf::convergence::ConvergenceCriteria {
             max_iter: accuracy.max_iter,
@@ -137,14 +154,6 @@ pub(super) fn run_scf(
             memory: accuracy.max_iter,
             damping: accuracy.damping.unwrap_or(xtb_calc.mixer_damping),
         });
-    let mut fallback_wfn = Some(std::mem::take(wfn));
-    if fallback_wfn
-        .as_ref()
-        .map(|owned| runtime.resident_restart || owned.is_initialized())
-        .unwrap_or(false)
-    {
-        scf_settings.restart_wfn = fallback_wfn.take();
-    }
     if let Some(initial_guess) = accuracy.initial_guess.as_ref() {
         scf_settings.initial_guess = initial_guess.clone();
     }
@@ -152,10 +161,12 @@ pub(super) fn run_scf(
     let electronic_temperature = effective_electronic_temperature(xtb_calc, accuracy)?;
     scf_settings.temperature = electronic_temperature;
     scf_settings.eigensolver = accuracy.eigensolver;
-    // Bulk resident response builds W in the accepted device graph; the generic
-    // flag also requests host W materialization and belongs to the CPU ladder.
-    scf_settings.build_xmat =
-        accuracy.compute_gradient && !resident_periodic_response_requested(mol, calc, accuracy)?;
+    // The solver must know that derivatives require a stationary state even
+    // when the device owns the energy-weighted density.
+    if accuracy.compute_gradient {
+        resident_periodic_response_requested(mol, calc, accuracy)?;
+    }
+    scf_settings.build_xmat = accuracy.compute_gradient;
     scf_settings.collect_info = false;
     scf_settings.external_electric_field = accuracy.external_electric_field;
     scf_settings.symmetrize_blocks = accuracy.symmetrize_blocks;
@@ -182,7 +193,7 @@ pub(super) fn run_scf(
     let scf_dispersion = if xtb_calc.h0.is_gxtb() {
         None
     } else {
-        xtb_calc.dispersion.scf_d4()
+        xtb_calc.dispersion.host(mol)?.scf_d4()
     };
     let scf_dispersion_cache = Some(&mut dispersion_cache);
     if let Some(prepared) = runtime.scf.gxtb_runtime_mut() {
@@ -190,6 +201,13 @@ pub(super) fn run_scf(
         prepared.defer_gradient = runtime.defer_gradient;
         prepared.resident_restart = runtime.resident_restart;
         prepared.resident_state_pending = false;
+        prepared.resident_atom_energies = (accuracy.gxtb_execution.scf.uses_resident_scf()
+            && accuracy.atom_energy_mode == AtomEnergyMode::Atomwise)
+            .then(|| Array1::zeros(0));
+    }
+    let initialized = if molecular { has_occupation_metadata(wfn) } else { wfn.is_initialized() };
+    if runtime.resident_restart || initialized {
+        scf_settings.restart_wfn = Some(std::mem::take(wfn));
     }
     let scf_result = run_prepared_coulomb_scf(
         mol,
@@ -232,11 +250,7 @@ pub(super) fn run_scf(
             })
         }
         Err(err) => {
-            if let Some(restored) = scf_settings
-                .restart_wfn
-                .take()
-                .or_else(|| fallback_wfn.take())
-            {
+            if let Some(restored) = scf_settings.restart_wfn.take() {
                 *wfn = restored;
             }
             Err(err)
@@ -400,6 +414,17 @@ pub(super) fn configure_wavefunction_spin_occupation(
     wfn.set_fractional_electron_occupation(total_electrons);
 }
 
+fn has_occupation_metadata(wfn: &ElectronicState) -> bool {
+    // Valid alpha and beta counts are nonnegative. Preserve the general test
+    // for imported state with a different layout or invalid counts.
+    match wfn.nel.as_slice() {
+        &[alpha, beta] if alpha >= 0.0 && beta >= 0.0 => {
+            wfn.nocc > 0.0 && (alpha > 0.0 || beta > 0.0)
+        }
+        _ => wfn.is_initialized(),
+    }
+}
+
 pub(super) fn wavefunction_matches_system(
     wfn: &ElectronicState,
     basis: &BasisSet,
@@ -408,7 +433,7 @@ pub(super) fn wavefunction_matches_system(
     let nao = basis.nao();
     let nsh = basis.nsh();
     let nat = mol.natoms;
-    wfn.is_initialized()
+    has_occupation_metadata(wfn)
         && wfn.density.first().map(|density| density.nrows()) == Some(nao)
         && wfn.density.first().map(|density| density.ncols()) == Some(nao)
         && wfn.coeff.first().map(|coeff| coeff.nrows()) == Some(nao)

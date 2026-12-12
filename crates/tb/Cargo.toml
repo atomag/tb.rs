@@ -32,7 +32,7 @@ naga = { workspace = true, optional = true }
 tb-gfn2.workspace = true
 tb-gxtb.workspace = true
 tb-gxtb-scalar = { path = "../tb-gxtb-scalar" }
-anyhow.workspace = true
+anyhow = { workspace = true, optional = true }
 mctc.workspace = true
 algebra.workspace = true
 spg = { path = "../spg.rs" }
@@ -48,7 +48,7 @@ bytemuck = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { workspace = true, optional = true }
-wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "spirv", "metal", "vulkan", "dx12", "gles"] }
+wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "spirv", "naga-ir", "metal", "vulkan", "dx12", "gles"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"] }
@@ -56,12 +56,10 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"]
 [features]
 default = ["runtime-diagnostics"]
 runtime-diagnostics = ["tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]
-# Native-f32 WGSL kernels, WebGPU dispatch, and CPU validation oracle.
-# Note: wgpu/webgpu is currently not maintained while optimization focuses on g-xTB.
+# Native builds load validated SPIR-V and hand-written WGSL. Browsers use WGSL.
 webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:tb-shaders", "dep:naga", "dep:atomio-device"]
-# Native product builds compile checked-in WGSL to SPIR-V in build.rs and do
-# not retain the shader text in the linked binary.
-precompiled-shaders = ["webgpu", "tb-shaders/precompiled-shaders"]
+# Source-free builds also package hand-written WGSL as SPIR-V.
+precompiled-shaders = ["webgpu", "tb-shaders/precompiled-shaders", "wgpu/spirv"]
 external-shader-pack = ["precompiled-shaders", "tb-shaders/external-shader-pack"]
 openblas-eigensolver = ["algebra/system-openblas"]
 fixture-json = ["fixtures", "serde", "serde_json"]
@@ -72,8 +70,11 @@ post-processing = ["param-io"]
 restart-json = ["serde", "serde_json"]
 pyscf-checkpoint = ["serde_json"]
 serde = ["dep:serde"]
+# The memory-phases-bench binary requires serde_json and uses anyhow for errors.
+serde_json = ["dep:serde_json", "dep:anyhow"]
 
 [dev-dependencies]
+anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

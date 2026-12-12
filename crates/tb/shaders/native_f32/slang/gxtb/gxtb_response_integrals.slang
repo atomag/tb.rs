@@ -23,7 +23,7 @@ struct Params
     float4 cell0;
     float4 cell1;
     float4 cell2;
-}; // pair,shell,atom,primitive; intcut
+}; // pair,shell,atom,primitive; intcut,cart stride,spherical stride,role
 struct Shell
 {
     uint4 indices;
@@ -202,7 +202,7 @@ float transform(uint l, uint s, uint c)
 
 // Normalized Gaussian moment I(a,b): raise the column power, then the row.
 // s/p/d/f plus a quadratic operator and one derivative require at most 7*6 values.
-Float2Array5 axis_moments(uint li, uint lj, float r, float ai, float aj)
+Float2Array5 axis_moments(uint li, uint lj, float r, float ai, float aj, uint order)
 {
     let inverse = 1.0 / (ai + aj);
     let half = 0.5 * inverse;
@@ -210,7 +210,7 @@ Float2Array5 axis_moments(uint li, uint lj, float r, float ai, float aj)
     let pb = r * ai * inverse;
     float moments[42] = {};
     moments[0] = 1.0;
-    for (var a = 1u; a <= li + 3u; a += 1u)
+    for (var a = 1u; a <= li + 1u + order; a += 1u)
     {
         var v = pa * moments[(a - 1u) * 6u];
         if (a > 1u)
@@ -219,9 +219,9 @@ Float2Array5 axis_moments(uint li, uint lj, float r, float ai, float aj)
         }
         moments[a * 6u] = v;
     }
-    for (var b = 1u; b <= lj + 2u; b += 1u)
+    for (var b = 1u; b <= lj + order; b += 1u)
     {
-        for (var a = 0u; a <= li + 3u; a += 1u)
+        for (var a = 0u; a <= li + 1u + order; a += 1u)
         {
             var v = pb * moments[a * 6u + b - 1u];
             if (a > 0u)
@@ -236,7 +236,7 @@ Float2Array5 axis_moments(uint li, uint lj, float r, float ai, float aj)
         }
     }
     float2 values[5] = {};
-    for (var channel = 0u; channel < 5u; channel += 1u)
+    for (var channel = 0u; channel <= 2u * order; channel += 1u)
     {
         var a = li;
         var b = lj;
@@ -300,6 +300,18 @@ bool shell_valid(Shell s)
            s.indices.y <= params.counts.w && s.indices.z <= params.counts.w - s.indices.y;
 }
 
+// Role zero is the full standalone integral. EHT and ACP consume only overlap.
+uint channels()
+{
+    return select(params.values.w == 1.0 || params.values.w == 3.0, 1u, 19u);
+}
+
+bool skip_integral(uint flags)
+{
+    return flags == 0xffffffffu || (params.values.w == 1.0 && (flags & 1u) == 0u) ||
+           (params.values.w == 2.0 && (flags & 18u) == 0u);
+}
+
 bool pair_valid(Pair pair, uint index)
 {
     if (pair.info.x >= params.counts.y || pair.info.y >= params.counts.y)
@@ -321,9 +333,11 @@ bool pair_valid(Pair pair, uint index)
     }
     let cart_base = index * cart_stride;
     let spherical_base = index * spherical_stride;
-    return cart_base <= cartesian_length() && spherical_base <= spherical_length() &&
-           19u * ncart(row.indices.w) * ncart(col.indices.w) <= cartesian_length() - cart_base &&
-           19u * nsph(row.indices.w) * nsph(col.indices.w) <= spherical_length() - spherical_base;
+    let cart_count = channels() * ncart(row.indices.w) * ncart(col.indices.w);
+    let sph_count = channels() * nsph(row.indices.w) * nsph(col.indices.w);
+    return cart_count <= cart_stride && sph_count <= spherical_stride &&
+           cart_base <= cartesian_length() && spherical_base <= spherical_length() &&
+           cart_count <= cartesian_length() - cart_base && sph_count <= spherical_length() - spherical_base;
 }
 
 bool layout_valid()
@@ -350,7 +364,7 @@ void gxtb_response_integral_cartesian_main(uint3 group : SV_GroupID, uint3 grid 
         return;
     }
     let pair = pairs[index];
-    if (pair.info.z == 0xffffffffu)
+    if (skip_integral(pair.info.z))
     {
         return;
     }
@@ -363,20 +377,25 @@ void gxtb_response_integral_cartesian_main(uint3 group : SV_GroupID, uint3 grid 
     let si = shells[pair.info.y];
     let nj = ncart(sj.indices.w);
     let ni = ncart(si.indices.w);
+    let width = channels();
+    let order = select(width == 1u, 0u, 2u);
     let cart_base = index * uint(params.values.y);
     for (var element = lane; element < ni * nj; element += 64u)
     {
-        for (var ch = 0u; ch < 19u; ch += 1u)
+        var r = asfloat(pair.image_scale.xyz);
+        if ((pair.info.z & 32u) == 0u)
         {
-            Jet zero = (Jet)0;
-            cartesian[cart_base + 19u * element + ch] = zero;
-        }
-        let image = float3(pair.image_scale.xyz);
-        let r = positions[si.indices.x].xyz - positions[sj.indices.x].xyz - params.cell0.xyz * image.x -
+            let image = float3(pair.image_scale.xyz);
+            r = positions[si.indices.x].xyz - positions[sj.indices.x].xyz - params.cell0.xyz * image.x -
                 params.cell1.xyz * image.y - params.cell2.xyz * image.z;
+        }
         if (!finite4(float4(r, params.values.x)) || params.values.x <= 0.0)
         {
             status[0].or (4u);
+            for (var ch = 0u; ch < width; ch += 1u)
+            {
+                cartesian[cart_base + width * element + ch] = (Jet)0;
+            }
             continue;
         }
         let li = powers(si.indices.w, element % ni);
@@ -403,10 +422,10 @@ void gxtb_response_integral_cartesian_main(uint3 group : SV_GroupID, uint3 grid 
                 let pre = 5.568327996831708 * exp(-est) / (p * sqrt(p));
                 let cc = pre * pi.y * pj.y;
                 let cq = pre * float4(pi.z * pj.y, pi.y * pj.z, 0.0, 0.0);
-                let xm = axis_moments(li.x, lj.x, r.x, pi.x, pj.x);
-                let ym = axis_moments(li.y, lj.y, r.y, pi.x, pj.x);
-                let zm = axis_moments(li.z, lj.z, r.z, pi.x, pj.x);
-                for (var ch = 0u; ch < 19u; ch += 1u)
+                let xm = axis_moments(li.x, lj.x, r.x, pi.x, pj.x, order);
+                let ym = axis_moments(li.y, lj.y, r.y, pi.x, pj.x, order);
+                let zm = axis_moments(li.z, lj.z, r.z, pi.x, pj.x, order);
+                for (var ch = 0u; ch < width; ch += 1u)
                 {
                     let power = moment_power(ch);
                     let row_origin = ch >= 10u;
@@ -425,16 +444,17 @@ void gxtb_response_integral_cartesian_main(uint3 group : SV_GroupID, uint3 grid 
                 }
             }
         }
-        for (var ch = 0u; ch < 19u; ch += 1u)
+        for (var ch = 0u; ch < width; ch += 1u)
         {
             let v = Jet(sums[ch].g - errors[ch].g, sums[ch].q - errors[ch].q);
             if (!finite4(v.g) || !finite4(v.q))
             {
                 status[0].or (8u);
+                cartesian[cart_base + width * element + ch] = (Jet)0;
             }
             else
             {
-                cartesian[cart_base + 19u * element + ch] = v;
+                cartesian[cart_base + width * element + ch] = v;
             }
         }
     }
@@ -456,7 +476,7 @@ void gxtb_response_integral_spherical_main(uint3 group : SV_GroupID, uint3 grid 
         return;
     }
     let pair = pairs[index];
-    if (pair.info.z == 0xffffffffu)
+    if (skip_integral(pair.info.z))
     {
         return;
     }
@@ -469,6 +489,7 @@ void gxtb_response_integral_spherical_main(uint3 group : SV_GroupID, uint3 grid 
     let si = shells[pair.info.y];
     let nr = nsph(sj.indices.w);
     let nc = nsph(si.indices.w);
+    let width = channels();
     let cart_base = index * uint(params.values.y);
     let spherical_base = index * uint(params.values.z);
     for (var element = lane; element < nr * nc; element += 64u)
@@ -488,15 +509,15 @@ void gxtb_response_integral_spherical_main(uint3 group : SV_GroupID, uint3 grid 
                 {
                     continue;
                 }
-                for (var ch = 0u; ch < 19u; ch += 1u)
+                for (var ch = 0u; ch < width; ch += 1u)
                 {
-                    let v = cartesian[cart_base + 19u * (r * ncart(si.indices.w) + c) + ch];
+                    let v = cartesian[cart_base + width * (r * ncart(si.indices.w) + c) + ch];
                     values[ch].g += coeff * v.g;
                     values[ch].q += coeff * v.q;
                 }
             }
         }
-        for (var origin = 0u; origin < 2u; origin += 1u)
+        for (var origin = 0u; origin < 2u && width == 19u; origin += 1u)
         {
             let base = 4u + 9u * origin;
             let tr = Jet(values[base].g + values[base + 2u].g + values[base + 5u].g,
@@ -512,14 +533,14 @@ void gxtb_response_integral_spherical_main(uint3 group : SV_GroupID, uint3 grid 
                 }
             }
         }
-        for (var ch = 0u; ch < 19u; ch += 1u)
+        for (var ch = 0u; ch < width; ch += 1u)
         {
             let v = values[ch];
             if (!finite4(v.g) || !finite4(v.q))
             {
                 status[0].or (8u);
             }
-            spherical[spherical_base + 19u * element + ch] = v;
+            spherical[spherical_base + width * element + ch] = v;
         }
     }
 }

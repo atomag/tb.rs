@@ -69,10 +69,38 @@ pub(crate) struct Gfn2SinglepointScfRuntime {
     pub(crate) third_order: ThirdOrderInteraction,
 }
 
+// CPU hooks borrow these fields independently. Molecular SCF returns through
+// the resident driver before any CPU hook can borrow a numerical component.
+pub(crate) struct HostComponent<T>(Option<T>);
+
+impl<T> HostComponent<T> {
+    pub(crate) fn as_ref(&self) -> Option<&T> {
+        self.0.as_ref()
+    }
+
+    pub(crate) fn as_mut(&mut self) -> Option<&mut T> {
+        self.0.as_mut()
+    }
+}
+
+impl<T> Deref for HostComponent<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.as_ref().expect("CPU hook requires host preparation")
+    }
+}
+
+impl<T> DerefMut for HostComponent<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.as_mut().expect("CPU hook requires host preparation")
+    }
+}
+
 pub(crate) struct GxtbSinglepointScfRuntime {
-    pub(crate) aes: Electrostatics,
-    pub(crate) shell_tb_runtime: Expansion,
-    pub(crate) spin_polarization: spin::Polarization,
+    pub(crate) aes: HostComponent<Electrostatics>,
+    pub(crate) shell_tb_runtime: HostComponent<Expansion>,
+    pub(crate) spin_polarization: HostComponent<spin::Polarization>,
     pub(crate) dispersion: Option<D4Dispersion>,
     pub(crate) dispersion_cache: Option<ContainerCache>,
     /// Static factors belong to this geometry; `prepare` rebuilds this owner.
@@ -80,7 +108,7 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) resident_d4: Option<crate::scf::f32_native::ScfDispersion>,
     pub(crate) pre_scf_components: Option<Arc<PreparedSystem>>,
     pub(crate) model: Model,
-    pub(crate) model_cache: RuntimeCache,
+    pub(crate) model_cache: HostComponent<RuntimeCache>,
     pub(crate) dense_fock: Option<Box<dyn DenseFockContribution>>,
     pub(crate) dense_fock_auto: bool,
     pub(crate) webgpu_policy: gxtb::scf::IterationPolicy,
@@ -88,6 +116,8 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) defer_gradient: bool,
     pub(crate) resident_restart: bool,
     pub(crate) resident_state_pending: bool,
+    /// An empty array requests a report. The resident solver replaces it with the accepted values.
+    pub(crate) resident_atom_energies: Option<Array1<Real>>,
     #[cfg(feature = "webgpu")]
     pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
 }
@@ -353,12 +383,74 @@ impl PreparedSinglepointScfState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare<'a>(
         &mut self,
         structure: &Structure,
         basis: &BasisSet,
         hamiltonian: &CoreHamiltonian,
         coulomb: impl Into<Option<&'a EffectiveCoulomb>>,
+    ) -> Result<()> {
+        self.prepare_with_dispersion(structure, basis, hamiltonian, coulomb, || {
+            Some(D4Dispersion::from_gxtb(structure))
+        })
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn prepare_finite_resident(&mut self, structure: &Structure) -> Result<()> {
+        let prepared = self.shared_gxtb_pre_scf_components()
+            .ok_or_else(|| Error::InvalidInput("missing resident molecular geometry".into()))?;
+        if structure.periodic != PeriodicBoundary::None || prepared.device_one_electron.is_none()
+            || prepared.acp_basis.nsh_at.len() != structure.natoms
+            || prepared.state.atomic_numbers().len() != structure.natoms
+        {
+            return Err(Error::InvalidInput("incomplete resident molecular descriptors".into()));
+        }
+        if self.pending_dense_fock_override.is_some()
+            || self.gxtb_runtime().is_some_and(|r| !r.dense_fock_auto && r.dense_fock.is_some())
+        {
+            return Err(Error::InvalidInput("resident molecular SCF cannot use a host Fock override".into()));
+        }
+        let mut model = Model::molecular_device_tables(structure)?;
+        model.set_local_response(prepared.local_response_table.clone());
+        model.set_gamma_exchange_truncation(prepared.gamma_exchange_truncation);
+        let webgpu = self.take_gxtb_webgpu_context();
+        self.geometry = None;
+        self.shell_selfenergy = None;
+        self.dsedcn = None;
+        self.pending_gxtb_pre_scf_components = None;
+        self.method_runtime = Some(PreparedMethodScfRuntime::Gxtb(GxtbSinglepointScfRuntime {
+            aes: HostComponent(None),
+            shell_tb_runtime: HostComponent(None),
+            spin_polarization: HostComponent(None),
+            dispersion: None,
+            dispersion_cache: None,
+            resident_d4: None,
+            pre_scf_components: Some(prepared),
+            model,
+            model_cache: HostComponent(None),
+            dense_fock: None,
+            dense_fock_auto: true,
+            webgpu_policy: gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
+            defer_resident_state: false,
+            defer_gradient: false,
+            resident_restart: false,
+            resident_state_pending: false,
+            resident_atom_energies: None,
+            webgpu,
+        }));
+        Ok(())
+    }
+
+    // The single-point pipeline supplies its configured dispersion after preparation.
+    // Direct SCF tests use the default g-xTB model.
+    pub(crate) fn prepare_with_dispersion<'a>(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        hamiltonian: &CoreHamiltonian,
+        coulomb: impl Into<Option<&'a EffectiveCoulomb>>,
+        dispersion: impl FnOnce() -> Option<D4Dispersion>,
     ) -> Result<()> {
         let coulomb = coulomb.into();
         let cn_owned = self.cn.take();
@@ -502,20 +594,20 @@ impl PreparedSinglepointScfState {
                     };
                     self.method_runtime =
                         Some(PreparedMethodScfRuntime::Gxtb(GxtbSinglepointScfRuntime {
-                            aes: Electrostatics::from_gxtb_tables_with_coordination_numbers(
+                            aes: HostComponent(Some(Electrostatics::from_gxtb_tables_with_coordination_numbers(
                                 structure, cn,
-                            )?,
-                            shell_tb_runtime,
-                            spin_polarization: spin::Polarization::from_gxtb_tables(
+                            )?)),
+                            shell_tb_runtime: HostComponent(Some(shell_tb_runtime)),
+                            spin_polarization: HostComponent(Some(spin::Polarization::from_gxtb_tables(
                                 structure, basis,
-                            )?,
-                            dispersion: Some(D4Dispersion::from_gxtb(structure)),
+                            )?)),
+                            dispersion: dispersion(),
                             dispersion_cache: None,
                             #[cfg(feature = "webgpu")]
                             resident_d4: None,
                             pre_scf_components,
                             model,
-                            model_cache,
+                            model_cache: HostComponent(Some(model_cache)),
                             dense_fock,
                             dense_fock_auto,
                             webgpu_policy: gxtb::scf::IterationPolicy::CpuF64,
@@ -523,6 +615,7 @@ impl PreparedSinglepointScfState {
                             defer_gradient: false,
                             resident_restart: false,
                             resident_state_pending: false,
+                            resident_atom_energies: None,
                             #[cfg(feature = "webgpu")]
                             webgpu: retained_gxtb_webgpu,
                         }));

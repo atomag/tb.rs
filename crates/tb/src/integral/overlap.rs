@@ -509,6 +509,7 @@ mod tests {
 
     #[test]
     fn overlap_coefficient_derivative_kernels_match_independent_kernels_through_f() {
+        let mut scratch = Array2::zeros((0, 0));
         let vector: [Real; 3] = [0.73, -0.41, 0.29];
         let r2 = vector.iter().map(|value| value * value).sum();
         for angular_j in 0..=3 {
@@ -535,7 +536,24 @@ mod tests {
                     coefficients: vec![-0.13, 0.47],
                     ..cgto_i.clone()
                 };
+                if angular_j == angular_i {
+                    let (norm, change) = ::integral::tblite::overlap::shell_norm_and_derivative(
+                        &cgto_i, &derivative_cgto_i.coefficients,
+                    );
+                    let same = |bra| overlap_cgto(bra, &cgto_i, 0.0, &[0.0; 3], 40.0)[[0, 0]];
+                    assert_eq!(norm, same(&cgto_i));
+                    assert_eq!(change, 2.0 * same(&derivative_cgto_i));
+                }
                 let expected_overlap = overlap_cgto(&cgto_j, &cgto_i, r2, &vector, 40.0);
+                let mut packed = vec![Real::NAN; expected_overlap.len()];
+                ::integral::tblite::overlap::overlap_cgto_into(
+                    &cgto_j, &cgto_i, r2, &vector, 40.0, &mut scratch, &mut packed,
+                );
+                assert_eq!(packed, expected_overlap.as_slice().unwrap());
+                ::integral::tblite::overlap::overlap_cgto_into(
+                    &cgto_j, &cgto_i, 1.0e4, &[100.0, 0.0, 0.0], 40.0, &mut scratch, &mut packed,
+                );
+                assert!(packed.iter().all(|&x| x == 0.0));
                 let (_, expected_gradient) = overlap_grad_cgto(&cgto_j, &cgto_i, r2, &vector, 40.0);
                 let expected_left = overlap_cgto(&derivative_cgto_j, &cgto_i, r2, &vector, 40.0);
                 let expected_right = overlap_cgto(&cgto_j, &derivative_cgto_i, r2, &vector, 40.0);

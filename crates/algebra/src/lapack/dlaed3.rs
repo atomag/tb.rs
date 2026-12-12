@@ -84,7 +84,7 @@ pub(crate) fn dlaed3_with_scratch(
 ) -> Result<()> {
     let frame = scratch.frame();
     dlaed3_with_scratch_vector_limit(
-        k, d, q, rho, d_lambda, q2, indx, ctot, w, s, k, n, n1, &frame,
+        k, d, q, rho, d_lambda, q2, indx, ctot, w, Some(s), k, None, n, n1, &frame,
     )
 }
 
@@ -100,8 +100,9 @@ pub(crate) fn dlaed3_with_scratch_vector_limit(
     indx: &[usize],
     ctot: &[usize],
     w: &mut [Real],
-    s: &mut [Real],
+    supplied: Option<&mut [Real]>,
     vector_limit: usize,
+    select_count: Option<&mut dyn FnMut(&[Real]) -> Result<usize>>,
     n: usize,
     n1: usize,
     scratch: &ScratchFrame<'_>,
@@ -127,7 +128,7 @@ pub(crate) fn dlaed3_with_scratch_vector_limit(
     if k == 0 {
         return Ok(());
     }
-    let vector_count = vector_limit.min(k);
+    let max_vectors = vector_limit.min(k);
 
     if d.len() < k {
         return Err(Error::InvalidInput(
@@ -144,7 +145,7 @@ pub(crate) fn dlaed3_with_scratch_vector_limit(
             "DLAED3: W must have length at least K".to_string(),
         ));
     }
-    if s.len() < k {
+    if supplied.as_ref().is_some_and(|s| s.len() < k) {
         return Err(Error::InvalidInput(
             "DLAED3: S must have length at least K".to_string(),
         ));
@@ -174,11 +175,13 @@ pub(crate) fn dlaed3_with_scratch_vector_limit(
         ));
     }
 
-    let workspace_len = k.max(k.saturating_mul(vector_count));
-    if s.len() < workspace_len {
-        return Err(Error::InvalidInput(format!(
-            "DLAED3: S must have length at least {workspace_len}"
-        )));
+    if let Some(s) = supplied.as_ref() {
+        let workspace_len = k.max(k.saturating_mul(max_vectors));
+        if s.len() < workspace_len {
+            return Err(Error::InvalidInput(format!(
+                "DLAED3: S must have length at least {workspace_len}"
+            )));
+        }
     }
 
     let q2_size = n1
@@ -200,13 +203,33 @@ pub(crate) fn dlaed3_with_scratch_vector_limit(
     }
 
     // Every secular root is required because the complete eigenvalue spectrum
-    // determines occupations and the final DLAED1 merge order.  Only the first
-    // `vector_count` updated eigenvectors can appear in the requested sorted
-    // prefix, so normalization and the two Q2*S products are width-limited.
+    // determines occupations and the final DLAED1 merge order. Deflated
+    // columns in the requested prefix already have their eigenvectors.
     let column_workers = dlaed3_column_thread_count(k);
     solve_secular_roots(k, d, q, rho, d_lambda, &w[..k], scratch, column_workers)?;
+    let vector_count = match select_count {
+        Some(select) => select(d)?,
+        None => max_vectors,
+    };
+    if vector_count > max_vectors {
+        return Err(Error::InvalidInput(
+            "DLAED3: selected vector count exceeds the requested limit".to_string(),
+        ));
+    }
+    #[cfg(test)]
+    super::tests::LAST_SECULAR_MERGE.set(Some((n, k, vector_count)));
 
     if vector_count > 0 {
+        // The merge needs one column per selected active root. Its first
+        // column also holds the signs until reconstruction starts.
+        let mut storage;
+        let s = match supplied {
+            Some(s) => s,
+            None => {
+                storage = scratch.zeros::<Real>(k * vector_count);
+                &mut storage[..]
+            }
+        };
         // K == 1 uses the DLAED4 column directly.  K == 2 only needs the INDX
         // permutation.  Larger problems form the complete W vector because
         // every requested secular column depends on all K entries.

@@ -5,12 +5,13 @@
 // bases.w: 0=legacy revD4 geometry factor; 1=D4; 2=D4S; 3=full revD4.
 // Optional bases.w flags: 0x100=atom-local D4 weights, 0x200=omit neutral,
 // 0x400=triangular C6 dispatch for an exactly symmetric packed reference table.
+// Mode zero accepts 0 or 0x400. Both use one weight plane and zero padding in C6.w.
 // Unflagged modes preserve the legacy layouts. Full weights are live,dq[,neutral];
 // C6 planes are live[,neutral], each vec4 storing [C6,dCN_i,dCN_j,dq_i].
 // Source: disp/d4/rev_factor.rs::RevD4Factors::build (revd4 SI 165/167/175).
 // Atom ABI matches gxtb_response_geometry_pairs; descriptor.x is the D4 CN.
-// Immutable tables: reference records [CN,q,Gaussian multiplicity,0], pair wf,
-// and a global-reference-indexed C6 matrix. No geometry-derived coefficient input.
+// Immutable tables hold [CN,q,Gaussian multiplicity,inverse denominator], pair wf
+// and the global reference C6 matrix. Only mode zero uses the fourth word.
 // Dispatch weights first, then C6. WebGPU dispatch boundaries order storage hazards.
 // Reset status once before the chain.
 struct Params
@@ -143,7 +144,8 @@ bool layout_ok()
     {
         return false;
     }
-    if ((params.bases.w & ~3843u) != 0u || (model_kind() == 0u && params.bases.w != 0u) ||
+    if ((params.bases.w & ~3843u) != 0u ||
+        (model_kind() == 0u && (params.bases.w & ~1024u) != 0u) ||
         ((params.bases.w & 256u) != 0u && model_kind() != 1u))
     {
         return false;
@@ -344,13 +346,13 @@ void gxtb_response_d4_weights_main(
         }
         if (model_kind() == 0u)
         {
-            let denominator = s.charge.x + s.charge.y * tanh(s.charge.z * ref_value.y + s.charge.w);
-            if (!finite(denominator) || denominator == 0.0)
+            // The weight and its CN derivative share the SI Eq. 167 inverse.
+            if (ref_value.w == 0.0)
             {
                 status[0].or (2u);
                 return;
             }
-            let value = float2(w, dw) * (1.0 / denominator);
+            let value = float2(w, dw) * ref_value.w;
             if (!finite(value.x) || !finite(value.y))
             {
                 status[0].or (8u);
@@ -381,6 +383,16 @@ void gxtb_response_d4_weights_main(
                 weights[2u * weight_plane + index * m + r] = zero;
             }
         }
+    }
+}
+
+// Successful contractions overwrite every pair. Clear the first plane only on failure.
+void clear_pair(uint i, uint j, uint n, bool symmetric)
+{
+    factors[i * n + j] = float4(0.0);
+    if (symmetric && i != j)
+    {
+        factors[j * n + i] = float4(0.0);
     }
 }
 
@@ -419,19 +431,16 @@ void gxtb_response_d4_c6_main(uint3 gid : SV_DispatchThreadID, uint3 grid : NUM_
         j = ordinal - i * (i + 1u) / 2u;
     }
     let index = i * n + j;
-    factors[index] = float4(0.0);
-    if (symmetric && i != j)
-    {
-        factors[j * n + i] = float4(0.0);
-    }
     if (status[0].load() != 0u)
     {
+        clear_pair(i, j, n, symmetric);
         return;
     }
     let zi = atom_species[i];
     let zj = atom_species[j];
     if (zi >= u || zj >= u)
     {
+        clear_pair(i, j, n, symmetric);
         status[0].or (1u);
         return;
     }
@@ -439,6 +448,7 @@ void gxtb_response_d4_c6_main(uint3 gid : SV_DispatchThreadID, uint3 grid : NUM_
     let sj = species[zj];
     if (!valid_species(si) || !valid_species(sj))
     {
+        clear_pair(i, j, n, symmetric);
         status[0].or (1u);
         return;
     }
@@ -449,57 +459,79 @@ void gxtb_response_d4_c6_main(uint3 gid : SV_DispatchThreadID, uint3 grid : NUM_
     let partner_j = select(couplings == 1u, 0u, zi);
     let offset_i = (i * couplings + partner_i) * m;
     let offset_j = (j * couplings + partner_j) * m;
-    let planes = coefficient_planes();
-    for (var plane = 0u; plane < planes; plane += 1u)
+    // Both charge states use the same reference matrix. Contract each row once.
+    // The neutral plane has no charge derivative. Its spare lane holds dq_j
+    // for the reciprocal live pair when the reference matrix is symmetric.
+    let neutral = coefficient_planes() == 2u;
+    let mirror = symmetric && i != j;
+    let reverse_charge = mirror && full;
+    let has_extra = neutral || reverse_charge;
+    let neutral_base = 2u * weight_plane;
+    let mask = si.ref_info.z;
+    let c6_col = params.bases.z + sj.ref_info.x;
+    D4Sum4 live = (D4Sum4)0;
+    D4Sum4 extra = (D4Sum4)0;
+    for (var r = 0u; r < si.ref_info.y; r += 1u)
     {
-        let base = 2u * plane * weight_plane;
-        D4Sum4 sum = (D4Sum4)0;
-        D4Sum4 reverse_charge = (D4Sum4)0;
-        // ref_info.z is packed as zero and forms a rounding boundary.
-        let mask = si.ref_info.z;
-        let do_rev = symmetric && full && plane == 0u && i != j;
-        let row_stride = params.counts.w;
-        let c6_col = params.bases.z + sj.ref_info.x;
-        for (var r = 0u; r < si.ref_info.y; r += 1u)
+        let wi = weights[offset_i + r];
+        let c6_row = c6_col + (si.ref_info.x + r) * params.counts.w;
+        var sum = float2(0.0);
+        var neutral_sum = float2(0.0);
+        var dqj = 0.0;
+        for (var t = 0u; t < sj.ref_info.y; t += 1u)
         {
-            let wi = weights[base + offset_i + r];
-            var dqi = 0.0;
-            if (full && plane == 0u)
+            let c6 = tables[c6_row + t];
+            sum += c6 * weights[offset_j + t];
+            if (neutral)
             {
-                dqi = weights[weight_plane + offset_i + r].x;
+                neutral_sum += c6 * weights[neutral_base + offset_j + t];
             }
-            let c6_row = c6_col + (si.ref_info.x + r) * row_stride;
-            var sw = 0.0;
-            var sd = 0.0;
-            var sq = 0.0;
-            for (var t = 0u; t < sj.ref_info.y; t += 1u)
+            if (reverse_charge)
             {
-                let wj = weights[base + offset_j + t];
-                let c6 = tables[c6_row + t];
-                sw += c6 * wj.x;
-                sd += c6 * wj.y;
-                if (do_rev)
-                {
-                    sq += c6 * weights[weight_plane + offset_j + t].x;
-                }
-            }
-            sum = d4_accumulate4(sum, float4(wi.x * sw, wi.y * sw, wi.x * sd, dqi * sw), mask);
-            if (do_rev)
-            {
-                reverse_charge = d4_accumulate4(reverse_charge, float4(wi.x * sq, 0.0, 0.0, 0.0), mask);
+                dqj += c6 * weights[weight_plane + offset_j + t].x;
             }
         }
-        let value = d4_round4(sum.hi + sum.lo, mask);
-        let reverse = d4_round4(reverse_charge.hi + reverse_charge.lo, mask).x;
-        if (!finite4(value) || !finite(reverse))
+        var live_term = float4(wi * sum.x, wi.x * sum.y, 0.0);
+        if (full)
         {
-            status[0].or (8u);
-            return;
+            live_term.w = weights[weight_plane + offset_i + r].x * sum.x;
         }
-        factors[plane * n * n + index] = value;
-        if (symmetric && i != j)
+        live = d4_accumulate4(live, live_term, mask);
+        if (has_extra)
         {
-            factors[plane * n * n + j * n + i] = float4(value.x, value.z, value.y, reverse);
+            var term = float4(0.0, 0.0, 0.0, wi.x * dqj);
+            if (neutral)
+            {
+                let ni = weights[neutral_base + offset_i + r];
+                term.xyz = float3(ni * neutral_sum.x, ni.x * neutral_sum.y);
+            }
+            extra = d4_accumulate4(extra, term, mask);
+        }
+    }
+    let value = d4_round4(live.hi + live.lo, mask);
+    var other = float4(0.0);
+    if (has_extra)
+    {
+        other = d4_round4(extra.hi + extra.lo, mask);
+    }
+    if (!finite4(value) || !finite4(other))
+    {
+        clear_pair(i, j, n, symmetric);
+        status[0].or (8u);
+        return;
+    }
+    factors[index] = value;
+    if (neutral)
+    {
+        factors[n * n + index] = float4(other.xyz, 0.0);
+    }
+    if (mirror)
+    {
+        let reverse = j * n + i;
+        factors[reverse] = float4(value.xzy, other.w);
+        if (neutral)
+        {
+            factors[n * n + reverse] = float4(other.xzy, 0.0);
         }
     }
 }

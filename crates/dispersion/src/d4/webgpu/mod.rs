@@ -17,8 +17,7 @@
 //! A subsequent gradient evaluation reuses those records and the EEQ operator.
 //! The explicit CPU reference constructor selects host EEQ at construction.
 
-#[cfg(not(feature = "precompiled-shaders"))]
-use crate::d4::shaders;
+use crate::webgpu::shader_module;
 use std::{fmt, sync::Arc};
 #[cfg(not(target_arch = "wasm32"))]
 mod eeq;
@@ -77,6 +76,7 @@ pub struct GpuD4Context {
     queue: wgpu::Queue,
     layouts: Vec<wgpu::BindGroupLayout>,
     pipelines: Vec<wgpu::ComputePipeline>,
+    compact_molecular: wgpu::ComputePipeline,
     periodic_layouts: [wgpu::BindGroupLayout; 2],
     periodic_pipelines: [wgpu::ComputePipeline; 4],
     #[cfg(not(target_arch = "wasm32"))]
@@ -176,34 +176,27 @@ impl GpuD4Context {
             );
             layouts.push(layout);
         }
-        #[cfg(feature = "precompiled-shaders")]
-        let modules = ["d4_standalone", "d4_reference", "d4_geometry"].map(|name| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("canonical D4 SPIR-V"),
-                source: wgpu::util::make_spirv(crate::webgpu::precompiled_spv(name)),
+        let modules = [
+            shader_module!(device, "d4_standalone", crate::d4::shaders::STANDALONE),
+            shader_module!(device, "d4_reference", crate::d4::shaders::REFERENCE),
+            shader_module!(device, "d4_geometry", crate::d4::shaders::GEOMETRY),
+        ];
+        let pipeline = |entry: &str, layout: usize| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layouts[layout]),
+                module: &modules[layout],
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
             })
-        });
-        #[cfg(not(feature = "precompiled-shaders"))]
-        let modules = [shaders::STANDALONE, shaders::REFERENCE, shaders::GEOMETRY].map(|source| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("canonical D4 WGSL"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            })
-        });
+        };
         let pipelines = ENTRIES
             .iter()
             .zip(LAYOUTS)
-            .map(|(&entry, layout)| {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: Some(&pipeline_layouts[layout]),
-                    module: &modules[layout],
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            })
+            .map(|(&entry, layout)| pipeline(entry, layout))
             .collect();
+        let compact_molecular = pipeline("d4_molecular_compact_main", 2);
         let periodic_defs: [&[(u32, Option<bool>)]; 2] = [
             // P0: CN and CN-chain (1 uniform + 7 storage)
             &[
@@ -260,16 +253,8 @@ impl GpuD4Context {
             ));
             periodic_layout_vec.push(layout);
         }
-        #[cfg(feature = "precompiled-shaders")]
-        let periodic_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("periodic fast D4 SPIR-V"),
-            source: wgpu::util::make_spirv(crate::webgpu::precompiled_spv("d4_periodic_fast")),
-        });
-        #[cfg(not(feature = "precompiled-shaders"))]
-        let periodic_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("periodic fast D4 Slang->WGSL"),
-            source: wgpu::ShaderSource::Wgsl(shaders::PERIODIC_FAST.into()),
-        });
+        let periodic_module =
+            shader_module!(device, "d4_periodic_fast", crate::d4::shaders::PERIODIC_FAST);
         let periodic_pipelines: [wgpu::ComputePipeline; 4] = std::array::from_fn(|idx| {
             let (entry, layout_idx) = PERIODIC_ENTRIES[idx];
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -303,6 +288,7 @@ impl GpuD4Context {
             energy_only_status,
             layouts,
             pipelines,
+            compact_molecular,
             periodic_layouts: [p_layout0, p_layout1],
             periodic_pipelines,
             adapter: None,

@@ -660,7 +660,7 @@ pub(crate) fn xtb_gxtb_fixed_density_full_ledger_from_density(
     let density_channels = [density.to_owned()];
     let wfn = model.fixed_density_wavefunction_from_density_channels(
         mol,
-        &calc.basis,
+        &prepared.acp_basis,
         &prepared.scf_integrals,
         &density_channels,
     )?;
@@ -754,14 +754,19 @@ fn fixed_density_ledger_in_runtime(
         let cn = prepared.cn;
         let gxtb_dispersion = gxtb.dispersion.as_ref();
         let nspin = wfn.nspin.max(1);
-        let nao = xtb_calc.basis.nao();
-        let mut scratch = ScfScratch::new(mol, &xtb_calc.basis, nao, nspin);
+        let (_, h0) = xtb_calc.host_hamiltonian()?;
+        let components = gxtb.pre_scf_components.as_deref().ok_or_else(|| {
+            Error::InvalidInput("fixed-density Fock requires prepared g-xTB components".into())
+        })?;
+        let basis = &components.acp_basis;
+        let nao = basis.nao();
+        let mut scratch = ScfScratch::new(mol, basis, nao, nspin);
 
         let mut method_hooks = crate::xtb::gxtb::scf::hooks::GxtbScfHooks::new(
             &gxtb.aes,
             &mut gxtb.shell_tb_runtime,
             &gxtb.spin_polarization,
-            gxtb.pre_scf_components.as_deref(),
+            Some(components),
             &gxtb.model,
             &mut gxtb.model_cache,
         );
@@ -769,10 +774,10 @@ fn fixed_density_ledger_in_runtime(
             method_hooks = method_hooks.without_repulsion();
         }
         update_scc_potential_for_fock_with_method_hooks(
-            &xtb_calc.h0,
+            h0,
             wfn,
             mol,
-            &xtb_calc.basis,
+            basis,
             None,
             None,
             None,
@@ -815,7 +820,7 @@ fn fixed_density_ledger_in_runtime(
                 &geometry.h0_matrix,
                 &geometry.integrals.overlap,
                 &scratch.scc_potential,
-                &xtb_calc.basis,
+                basis,
                 &geometry.integrals,
                 &geometry.sparse_kernel_cache,
             )?
@@ -826,7 +831,7 @@ fn fixed_density_ledger_in_runtime(
                 &geometry.h0_matrix,
                 &geometry.integrals.overlap,
                 &scratch.scc_potential,
-                &xtb_calc.basis,
+                basis,
                 0,
                 1.0,
                 &geometry.integrals,
@@ -844,7 +849,7 @@ fn fixed_density_ledger_in_runtime(
             (*contribution).add_fock(
                 DenseFockInput {
                     structure: mol,
-                    basis: &xtb_calc.basis,
+                    basis,
                     overlap: &geometry.integrals.overlap,
                     density: &wfn.density,
                     nspin,

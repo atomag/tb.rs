@@ -39,10 +39,57 @@ pub(crate) struct GxtbSystem {
     prepared_structure: Structure,
     prepared_h0: CoreHamiltonian,
     #[cfg(feature = "webgpu")]
+    public_h0: std::sync::OnceLock<Result<CoreHamiltonian>>,
+    #[cfg(feature = "webgpu")]
+    public_components: std::sync::OnceLock<Result<Arc<PreparedSystem>>>,
+    #[cfg(feature = "webgpu")]
+    finite_reader: Option<crate::scf::f32_native::WebGpuReader>,
+    #[cfg(feature = "webgpu")]
     host_overlap: std::sync::OnceLock<ndarray::Array2<Real>>,
 }
 
 impl GxtbSystem {
+    #[cfg(feature = "webgpu")]
+    pub(super) fn bind_finite_reader(&mut self, context: &crate::scf::f32_native::WebGpuContext) {
+        self.finite_reader = Some(context.finite_basis_reader());
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(super) fn stage_finite_update(
+        &self,
+        context: &crate::scf::f32_native::WebGpuContext,
+        structure: &Structure,
+    ) -> Result<PreparedSystem> {
+        // Never copy the public cache. It belongs to the previous coordinates.
+        self.prepared.stage_finite_update(context, structure)
+    }
+
+    fn published(&self) -> Result<&Arc<PreparedSystem>> {
+        #[cfg(feature = "webgpu")]
+        if let Some(read) = &self.finite_reader {
+            return self.public_components.get_or_init(|| {
+                let mut components = (*self.prepared).clone();
+                components.install_finite_basis(&read.context()?)?;
+                Ok(Arc::new(components))
+            }).as_ref().map_err(|e| Error::External(format!("molecular basis publication: {e}")));
+        }
+        Ok(&self.prepared)
+    }
+
+    // A basis query alone does not need the Hamiltonian tables.
+    pub(crate) fn basis(&self) -> &crate::basis::BasisSet {
+        #[cfg(feature = "webgpu")]
+        if self.finite_reader.is_some() {
+            return &self.published().expect("failed to publish the prepared basis").acp_basis;
+        }
+        self.common.basis()
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn h0(&self) -> &CoreHamiltonian {
+        self.host_hamiltonian().expect("validated molecular basis and reference tables").1
+    }
+
     /// Exact canonical coordinates used to construct the active basis.
     pub(super) fn prepared_structure(&self) -> &Structure {
         &self.prepared_structure
@@ -73,21 +120,51 @@ impl GxtbSystem {
         canonical_structure: Structure,
         prepared: Arc<super::PreparedSystem>,
     ) -> Result<Self> {
+        let dispersion = D4Dispersion::from_gxtb(&canonical_structure).into();
+        Self::from_parts(structure, canonical_structure, prepared, dispersion)
+    }
+
+    pub(super) fn from_parts(
+        structure: &Structure,
+        canonical_structure: Structure,
+        prepared: Arc<super::PreparedSystem>,
+        dispersion: crate::disp::d4::SystemDispersion,
+    ) -> Result<Self> {
         let basis = prepared.acp_basis.clone();
-        let h0 = CoreHamiltonian::new_gxtb(&canonical_structure, &basis)?;
-        let target_electrons = reference_electron_count(&h0, &basis, &canonical_structure);
-        let spin_polarization = if canonical_structure.num_unpaired > 0 || target_electrons % 2 == 1
-        {
-            Some(SpinPolarization::new(&canonical_structure, &basis))
-        } else {
-            None
+        let host_reference = || -> Result<_> {
+            let h0 = CoreHamiltonian::new_gxtb(&canonical_structure, &basis)?;
+            let target = reference_electron_count(&h0, &basis, &canonical_structure);
+            Ok((h0, target))
         };
+        #[cfg(feature = "webgpu")]
+        let (h0, target_electrons) = if prepared.device_one_electron.is_some()
+            && canonical_structure.periodic == mctc::io::PeriodicBoundary::None
+        {
+            (
+                CoreHamiltonian::molecular_gxtb_reference(&canonical_structure, &basis)?,
+                super::scf::webgpu::molecular_electron_count(&canonical_structure)?,
+            )
+        } else {
+            host_reference()?
+        };
+        #[cfg(not(feature = "webgpu"))]
+        let (h0, target_electrons) = host_reference()?;
+        let spin_polarization = (canonical_structure.num_unpaired > 0 || target_electrons % 2 == 1)
+            .then(|| {
+                #[cfg(feature = "webgpu")]
+                if prepared.device_one_electron.is_some()
+                    && canonical_structure.periodic == mctc::io::PeriodicBoundary::None
+                {
+                    return SpinPolarization::molecular_gxtb(&basis);
+                }
+                SpinPolarization::new(&canonical_structure, &basis)
+            });
         let prepared_h0 = h0.clone();
         Ok(Self {
             common: XtbCommon {
                 basis,
                 h0,
-                dispersion: D4Dispersion::from_gxtb(&canonical_structure).into(),
+                dispersion,
                 max_iter: 250,
                 mixer_damping: 0.4,
                 interactions: InteractionList::new(),
@@ -99,6 +176,12 @@ impl GxtbSystem {
             structure: structure.clone(),
             prepared_structure: canonical_structure,
             prepared_h0,
+            #[cfg(feature = "webgpu")]
+            public_h0: std::sync::OnceLock::new(),
+            #[cfg(feature = "webgpu")]
+            public_components: std::sync::OnceLock::new(),
+            #[cfg(feature = "webgpu")]
+            finite_reader: None,
             #[cfg(feature = "webgpu")]
             host_overlap: std::sync::OnceLock::new(),
         })
@@ -120,14 +203,18 @@ impl GxtbSystem {
         cutoff: crate::disp::d4::RealspaceCutoff,
         widths: [Real; 2],
     ) -> Result<Self> {
-        self.common.dispersion = D4Dispersion::from_gxtb(&self.prepared_structure)
-            .with_cutoff(cutoff)?
-            .with_cutoff_widths(widths)?
-            .into();
+        self.common.dispersion = self.common.dispersion.with_cutoff(cutoff, widths)?;
         Ok(self)
     }
 
     pub(crate) fn with_spin_polarization(mut self, structure: &Structure) -> Self {
+        #[cfg(feature = "webgpu")]
+        if self.finite_reader.is_some() {
+            if self.common.spin_polarization.is_none() {
+                self.common.spin_polarization = Some(SpinPolarization::molecular_gxtb(&self.common.basis));
+            }
+            return self;
+        }
         self.common.enable_spin_polarization(structure);
         self
     }
@@ -171,6 +258,17 @@ impl GxtbSystem {
         structure: &Structure,
         requested: ResponseLevel,
     ) -> Result<Option<Arc<PreparedSystem>>> {
+        if self.runtime_components(structure, requested)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Arc::clone(self.published()?)))
+    }
+
+    fn runtime_components(
+        &self,
+        structure: &Structure,
+        requested: ResponseLevel,
+    ) -> Result<Option<Arc<PreparedSystem>>> {
         if !std::ptr::eq(structure, &self.structure)
             && structure != &self.structure
             && structure != &self.prepared_structure
@@ -200,8 +298,9 @@ impl GxtbSystem {
         structure: &Structure,
     ) -> Result<GxtbClassicalEnergyComponents> {
         let canonical_structure = structure.central_cell_canonicalized()?;
+        // This reference query needs the original geometry without device basis publication.
         let prepared = self
-            .prepared_components(&canonical_structure, ResponseLevel::Energy)?
+            .runtime_components(&canonical_structure, ResponseLevel::Energy)?
             .ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB classical energy requires the prepared structure".to_string(),
@@ -219,22 +318,31 @@ impl GxtbSystem {
             None,
         )?;
         let mut dispersion_cache = ContainerCache::new();
-        self.dispersion
-            .update(&canonical_structure, &mut dispersion_cache)?;
-        let dispersion_energy = self
-            .dispersion
+        let dispersion = self.dispersion.host(&canonical_structure)?;
+        dispersion.update(&canonical_structure, &mut dispersion_cache)?;
+        let dispersion_energy = dispersion
             .non_scf_energy(&canonical_structure, &mut dispersion_cache)?;
-        let repulsion_energy = match prepared.repulsion_energy {
-            Some(energy) => energy,
-            None => {
-                // Explicit pre-SCF reference query; accepted SCF energy is unchanged.
+        let (increment, repulsion_energy) = match prepared.repulsion_energy {
+            Some(energy) => (prepared.atomic_increment_energy, energy),
+            #[cfg(feature = "webgpu")]
+            None if prepared.device_one_electron.is_some()
+                && canonical_structure.periodic == mctc::io::PeriodicBoundary::None =>
+            {
                 let model = Model::from_prepared_source(&canonical_structure, &prepared)?;
-                model
-                    .repulsion_energy_from_pre_scf_state(&prepared.state, &mut model.new_cache())?
+                (
+                    prepared.atomic_increment_energies.sum(),
+                    model.finite_classical_repulsion(&canonical_structure, &prepared.state)?,
+                )
+            }
+            None => {
+                let model = Model::from_prepared_source(&canonical_structure, &prepared)?;
+                let energy = model
+                    .repulsion_energy_from_pre_scf_state(&prepared.state, &mut model.new_cache())?;
+                (prepared.atomic_increment_energy, energy)
             }
         };
         GxtbClassicalEnergyComponents::new(
-            prepared.atomic_increment_energy,
+            increment,
             repulsion_energy,
             dispersion_energy,
             interaction_energy,
@@ -246,7 +354,7 @@ impl GxtbSystem {
         structure: &Structure,
         state: &ElectronicState,
     ) -> Result<GxtbD4SummarySource> {
-        let d4 = self.dispersion.scf_d4().ok_or_else(|| {
+        let d4 = self.dispersion.host(structure)?.scf_d4().ok_or_else(|| {
             Error::InvalidInput(format!(
                 "g-xTB D4 summary requires D4; active model is {}",
                 self.dispersion.model_name()
@@ -282,6 +390,18 @@ impl DerefMut for GxtbSystem {
 impl PreparedXtbSystem for GxtbSystem {
     const FAMILY: XtbFamily = XtbFamily::Gxtb;
 
+    fn host_hamiltonian(&self) -> Result<(&crate::basis::BasisSet, &CoreHamiltonian)> {
+        #[cfg(feature = "webgpu")]
+        if self.finite_reader.is_some() {
+            let basis = &self.published()?.acp_basis;
+            let h0 = self.public_h0.get_or_init(|| {
+                Ok(CoreHamiltonian::new_gxtb(&self.prepared_structure, basis)?)
+            }).as_ref().map_err(|e| Error::External(format!("molecular H0 publication: {e}")))?;
+            return Ok((basis, h0));
+        }
+        Ok((self.common.basis(), self.common.h0()))
+    }
+
     fn rebuild(&self, structure: &Structure) -> Result<Self> {
         if self.has_interactions() || self.has_solvation() {
             return Err(Error::InvalidInput(
@@ -294,10 +414,9 @@ impl PreparedXtbSystem for GxtbSystem {
         let prepared = model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
             &canonical, canonical.total_charge, self.prepared.derivative_capability,
         )?;
-        let mut rebuilt = Self::from_prepared(structure, canonical, prepared)?;
+        let mut rebuilt = Self::from_parts(structure, canonical, Arc::new(prepared), rebuilt_dispersion)?;
         rebuilt.common.max_iter = self.max_iter;
         rebuilt.common.mixer_damping = self.mixer_damping;
-        rebuilt.common.dispersion = rebuilt_dispersion;
         if self.is_spin_polarized() {
             rebuilt.common.enable_spin_polarization(structure);
         }
@@ -308,12 +427,27 @@ impl PreparedXtbSystem for GxtbSystem {
         Ok(self.classical_components(structure)?.total_energy)
     }
 
+    fn resident_gxtb_components(&self, structure: &Structure) -> Result<Option<Arc<PreparedSystem>>> {
+        self.runtime_components(structure, ResponseLevel::Energy)
+    }
+
     fn prepared_gxtb_components(
         &self,
         structure: &Structure,
         requested: ResponseLevel,
     ) -> Result<Option<Arc<PreparedSystem>>> {
-        if let Some(prepared) = self.prepared_components(structure, requested)? {
+        // Standalone fixed-density properties need the actual host matrices.
+        // The resident SCF and its gradient never enter this branch.
+        #[cfg(feature = "webgpu")]
+        if let Some(read) = &self.finite_reader {
+            if self.runtime_components(structure, ResponseLevel::Energy)?.is_none() {
+                return Ok(None);
+            }
+            let mut host = (**self.published()?).clone();
+            host.install_finite_integrals(&read.context()?, requested)?;
+            return Ok(Some(Arc::new(host)));
+        }
+        if let Some(prepared) = self.runtime_components(structure, requested)? {
             return Ok(Some(prepared));
         }
         // A capability upgrade must retain the energy definition from preparation.

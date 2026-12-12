@@ -122,6 +122,18 @@ CompensatedF32 add_scalar(CompensatedF32 value, float scalar)
     return add_ds(value, make_ds(scalar, 0.0));
 }
 
+// Atomic moments use Fortran order. The potential uses native order.
+float aes_energy(uint atom)
+{
+    let m = atom_state[atom];
+    let v = aes_potential[atom];
+    var aes = m.charge_magnet.x * aes_scalar[atom];
+    aes += dot(m.dipole_charge.xyz, v.dipole_charge.xyz);
+    aes += dot(m.quadrupole_charge0.xywz, v.quadrupole_charge0);
+    aes += dot(m.quadrupole_charge1.xy, v.quadrupole_charge1.xy);
+    return 0.5 * aes;
+}
+
 // Workgroup (x, y) owns target shells [256x, 256x+256) against source shells
 // [256y, 256y+256); the y = 0 column also owns the local terms and the AES
 // atoms [256x, 256x+256). Each group writes one compensated partial at
@@ -206,17 +218,10 @@ void gxtb_resident_potential_energy_reduce_main(uint3 group : SV_GroupID, uint3 
     // ref/tblite/src/tblite/coulomb/multipole.f90::get_energy_aes:
     // E = 1/2 M.V for the symmetric bilinear operator. All five released
     // g-xTB rank blocks obey this identity at fixed geometry/CN scaling.
-    // Atomic moments are Fortran ordered; the potential uses native order.
     let atom = group.x * 256u + lane;
     if (owner && atom < params.counts.y)
     {
-        let m = atom_state[atom];
-        let v = aes_potential[atom];
-        var aes = m.charge_magnet.x * aes_scalar[atom];
-        aes += dot(m.dipole_charge.xyz, v.dipole_charge.xyz);
-        aes += dot(m.quadrupole_charge0.xywz, v.quadrupole_charge0);
-        aes += dot(m.quadrupole_charge1.xy, v.quadrupole_charge1.xy);
-        local_sum = add_scalar(local_sum, 0.5 * aes);
+        local_sum = add_scalar(local_sum, aes_energy(atom));
     }
     partial_hi[lane] = local_sum.hi;
     partial_lo[lane] = local_sum.lo;
@@ -243,4 +248,82 @@ void gxtb_resident_potential_energy_reduce_main(uint3 group : SV_GroupID, uint3 
     {
         output_energy[group.y * grid.x + group.x] = float2(partial_hi[0], partial_lo[0]);
     }
+}
+
+#include "common/field_product.slang"
+
+struct ReportField
+{
+    float4 field;
+};
+
+[[vk::binding(9, 0)]] StructuredBuffer<float4> shell_potential;
+[[vk::binding(10, 0)]] StructuredBuffer<float> atom_scalar;
+[[vk::binding(12, 0)]] ConstantBuffer<ReportField> report;
+[[vk::binding(13, 0)]] StructuredBuffer<uint> metadata;
+
+// Only the terminal report needs the variational partition of TB3. The
+// scalar reduction above assigns its cross terms to different shells.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_resident_atom_potential_energy_main(uint3 id : SV_DispatchThreadID)
+{
+    let atom = id.x;
+    if (atom >= params.counts.y)
+    {
+        return;
+    }
+    let m = atom_state[atom];
+    var value = make_ds(aes_energy(atom), 0.0);
+    // Only this terminal pass partitions the common laboratory potential.
+    // Match the fixed-charge derivative at atom zero in the strain and force pass.
+    if (any(report.field.xyz != float3(0.0)))
+    {
+        let field_energy = aes_potential[atom].quadrupole_charge1.zw;
+        value = add_ds(value, make_ds(field_energy.x, field_energy.y));
+        let origin = aes_potential[0].quadrupole_magnet1.zw;
+        var charge = make_ds(m.charge_magnet.x, 0.0);
+        if (atom == 0u)
+        {
+            charge = make_ds(report.field.w, 0.0);
+            for (var other = 1u; other < params.counts.y; other++)
+            {
+                charge = add_scalar(charge, -atom_state[other].charge_magnet.x);
+            }
+        }
+        let product = rounded(origin.x * charge.hi);
+        let residual = field_product_error(origin, float2(charge.hi, charge.lo), product);
+        let lab = two_sum(product, residual);
+        value = add_ds(value, lab);
+    }
+    let switched = first_order_switch(m.charge_magnet.x);
+    // KFOCK stores atom offsets relative to the start of its atom-shell table.
+    let base = metadata[1];
+    let first = metadata[base + atom];
+    let end = metadata[base + atom + 1u];
+    for (var slot = first; slot < end; ++slot)
+    {
+        let shell = metadata[base + slot];
+        let state = shell_state[shell];
+        let v = shell_potential[shell];
+        let q = state.x;
+        let v1 = static_data[params.offsets0.x + shell] * switched +
+                  static_data[params.offsets0.y + shell];
+        let v4 = q * q * q * static_data[params.offsets1.y + shell] / 6.0;
+        // Removing vat also removes the derivative of the TB1 switch.
+        // The remaining shell potential is V1 + V2 + V3 + V4.
+        let v23 = (v.x - atom_scalar[atom]) - v1 - v4;
+        var partition = 0.5 * v23;
+        if (params.counts.z != 0u)
+        {
+            // Lane z holds V2. This gives V2/2 + V3/3 with both TB3 derivative terms.
+            partition = v23 / 3.0 + v.z / 6.0;
+        }
+        value = add_scalar(value, q * (v1 + partition + 0.25 * v4));
+        if (params.offsets1.w != 0u)
+        {
+            value = add_scalar(value, 0.5 * state.y * v.y);
+        }
+    }
+    output_energy[atom] = float2(value.hi, value.lo);
 }

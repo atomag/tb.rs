@@ -6,6 +6,7 @@ use super::*;
 /// its source. This struct keeps the numerical scale arrays and prefactors
 /// explicit because some literal selectors still need final chemistry assignment
 /// before full `get_kfock` parity can be claimed.
+#[cfg(feature = "gxtb-audit")]
 #[derive(Debug, Clone)]
 pub struct GxtbKfockHadamardScaleInputs<'a> {
     pub shell_scale: ArrayView2<'a, Real>,
@@ -19,6 +20,7 @@ pub struct GxtbKfockHadamardScaleInputs<'a> {
 }
 
 /// Scale and tensor views before recovered x64 literal prefactors are applied.
+#[cfg(feature = "gxtb-audit")]
 #[derive(Debug, Clone)]
 pub struct GxtbKfockHadamardScaleViews<'a> {
     pub shell_scale: ArrayView2<'a, Real>,
@@ -105,6 +107,7 @@ impl GxtbKfockLocalCorrectionScales {
 /// Cluster-1 onsite-FX also passes `__NLITPACK_3.0.3.a = -1` as a recovered
 /// integer selector; it is tracked here as selector metadata, not as a `Real`
 /// multiplier for the safe AO helper.
+#[cfg(feature = "gxtb-audit")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbKfockHadamardPrefactors {
     pub shell_prefactor: Real,
@@ -114,6 +117,7 @@ pub struct GxtbKfockHadamardPrefactors {
     pub onsite_fx_aux_selector: Option<i32>,
 }
 
+#[cfg(feature = "gxtb-audit")]
 impl GxtbKfockHadamardPrefactors {
     pub(crate) fn with_scale_views<'a>(
         self,
@@ -133,6 +137,7 @@ impl GxtbKfockHadamardPrefactors {
 }
 
 /// Recovered literal-prefactor set for the three finite `get_kfock` clusters.
+#[cfg(feature = "gxtb-audit")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbKfockTermPrefactors {
     pub overlap_density_terms: GxtbKfockHadamardPrefactors,
@@ -147,6 +152,7 @@ pub struct GxtbKfockTermPrefactors {
 ///   `0x08015453`, and `0x080154a0`.
 /// - cluster 2: `0x08015998`, `0x080159d9`, and `0x08015b28`.
 /// - cluster 3: `0x08015fea`, `0x0801607c`, and `0x080160dd`.
+#[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_hadamard_prefactors() -> GxtbKfockTermPrefactors {
     GxtbKfockTermPrefactors {
         overlap_density_terms: GxtbKfockHadamardPrefactors {

@@ -58,6 +58,8 @@ float damping(float amplitude, float slope, float distance, float reference)
     return 0.5 * amplitude * (1.0 - portable_erf(-slope * (distance - reference)));
 }
 
+#include "common/aes_radial.slang"
+
 float3 quadrupole_vector(float4 q0, float4 q1, float3 v)
 {
     return float3(q0.x * v.x + q0.y * v.y + q0.w * v.z, q0.y * v.x + q0.z * v.y + q1.x * v.z,
@@ -114,27 +116,23 @@ void gxtb_aes_atom_potential_main(uint3 gid : SV_DispatchThreadID)
         let j = max(target_atom, source);
         let atom_i = atoms[i];
         let atom_j = atoms[j];
-        let rvec = positions[j].xyz - positions[i].xyz;
+        var rvec = positions[j].xyz - positions[i].xyz;
+        if (params.reserved0 != 0u)
+        {
+            rvec = aes_delta(positions[j].xyz, positions[i].xyz, positions[params.atom_count + j].xyz,
+                             positions[params.atom_count + i].xyz);
+        }
         let r2 = dot(rvec, rvec);
-        if (r2 <= 1.0e-20)
+        if (params.reserved0 == 0u && r2 <= 1.0e-20)
         {
             continue;
         }
-        let r = sqrt(r2);
-        let r3 = r * r2;
-        let r5 = r3 * r2;
-        let r7 = r5 * r2;
-        let r9 = r7 * r2;
-        let reference = reference_distance[i * params.atom_count + j];
-        let f3 = damping(params.amplitudes.x, params.slopes.x, r, reference);
-        let f5 = damping(params.amplitudes.y, params.slopes.y, r, reference);
-        let f7 = damping(params.amplitudes.z, params.slopes.z, r, reference);
-        let f9 = damping(params.amplitudes.w, params.slopes.w, r, reference);
-        let sd = params.weights0.x * f3 / r3;
-        let dd = params.weights0.y * f5 / r5;
-        let sq = params.weights0.z * f5 / r5;
-        let dq = params.weights0.w * f7 / r7;
-        let qq = params.weights1.x * f9 / (3.0 * r9);
+        let f = aes_radial(i, j, r2);
+        let sd = f.sd;
+        let dd = f.dd;
+        let sq = f.sq;
+        let dq = f.dq;
+        let qq = f.qq;
 
         let qi = atom_i.charge_response.x;
         let qj = atom_j.charge_response.x;

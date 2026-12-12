@@ -173,7 +173,7 @@ impl GxtbCalculation {
                 }),
                 None,
             ) => {
-                if density.nao != self.basis().nao() {
+                if density.nao != self.system.basis.nao() {
                     return Err(Error::InvalidInput(
                         "image density has a different AO count".into(),
                     ));

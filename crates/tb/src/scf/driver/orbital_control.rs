@@ -501,6 +501,7 @@ fn evaluate_orbital_trial_post_step(
     min_gap: f64,
 ) -> Result<OrbitalTrialPostStep> {
     let mut post_build = build_raw_focks_for_wavefunction_with_method_hooks(
+        BaseFockLayout::Symmetric,
         wfn,
         hamiltonian,
         gfn2_multipole_fallback,

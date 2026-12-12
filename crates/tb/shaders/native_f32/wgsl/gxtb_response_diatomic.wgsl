@@ -495,12 +495,21 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
         return;
     }
     var _S42 : Pair_std430_0 = pairs_0[_S40];
-    if((_S42.info_0.z) == u32(4294967295))
+    var _S43 : u32 = _S42.info_0.z;
+    if(_S43 == u32(4294967295))
+    {
+        scales_valid_0 = true;
+    }
+    else
+    {
+        scales_valid_0 = ((_S43 & (u32(1)))) == u32(0);
+    }
+    if(scales_valid_0)
     {
         return;
     }
-    var _S43 : u32 = _S42.info_0.x;
-    if(_S43 >= (params_0.counts_0.y))
+    var _S44 : u32 = _S42.info_0.x;
+    if(_S44 >= (params_0.counts_0.y))
     {
         scales_valid_0 = true;
     }
@@ -518,47 +527,30 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
     }
     if(scales_valid_0)
     {
-        var _S44 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
+        var _S45 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
         return;
     }
-    var _S45 : Shell_std430_0 = shells_0[_S43];
-    var _S46 : Shell_std430_0 = shells_0[_S42.info_0.y];
-    var _S47 : u32 = _S45.indices_0.y;
+    var _S46 : Shell_std430_0 = shells_0[_S44];
+    var _S47 : Shell_std430_0 = shells_0[_S42.info_0.y];
     var _S48 : u32 = _S46.indices_0.y;
-    var _S49 : u32 = u32(2) * _S47 + u32(1);
+    var _S49 : u32 = _S47.indices_0.y;
     var _S50 : u32 = u32(2) * _S48 + u32(1);
-    var _S51 : u32 = u32(4294967295) / params_0.counts_0.w;
-    if(_S40 > _S51)
-    {
-        scales_valid_0 = true;
-    }
-    else
-    {
-        var _S52 : u32 = u32(4294967295) / (u32(19) * params_0.counts_0.w);
-        scales_valid_0 = _S40 > _S52;
-    }
-    if(scales_valid_0)
+    var _S51 : u32 = u32(2) * _S49 + u32(1);
+    var _S52 : u32 = u32(4294967295) / params_0.counts_0.w;
+    if(_S40 > _S52)
     {
         var _S53 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
         return;
     }
-    var _S54 : u32 = _S40 * u32(19) * params_0.counts_0.w;
+    var _S54 : u32 = _S40 * params_0.counts_0.w;
     var _S55 : u32 = _S40 * params_0.counts_0.w;
-    if(_S47 > u32(3))
+    if(_S48 > u32(3))
     {
         scales_valid_0 = true;
     }
     else
     {
-        scales_valid_0 = _S48 > u32(3);
-    }
-    if(scales_valid_0)
-    {
-        scales_valid_0 = true;
-    }
-    else
-    {
-        scales_valid_0 = (_S45.indices_0.x) >= (params_0.counts_0.z);
+        scales_valid_0 = _S49 > u32(3);
     }
     if(scales_valid_0)
     {
@@ -567,6 +559,14 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
     else
     {
         scales_valid_0 = (_S46.indices_0.x) >= (params_0.counts_0.z);
+    }
+    if(scales_valid_0)
+    {
+        scales_valid_0 = true;
+    }
+    else
+    {
+        scales_valid_0 = (_S47.indices_0.x) >= (params_0.counts_0.z);
     }
     if(scales_valid_0)
     {
@@ -590,13 +590,13 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
         var _S57 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
         return;
     }
-    if((u32(19) * _S49 * _S50) > (input_length_0() - _S54))
+    var _S58 : u32 = _S50 * _S51;
+    if(_S58 > (input_length_0() - _S54))
     {
         scales_valid_0 = true;
     }
     else
     {
-        var _S58 : u32 = _S49 * _S50;
         var _S59 : u32 = output_length_0();
         scales_valid_0 = _S58 > (_S59 - _S55);
     }
@@ -605,13 +605,23 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
         var _S60 : u32 = atomicOr(&(status_0[i32(0)]), u32(1));
         return;
     }
-    var _S61 : vec3<f32> = vec3<f32>(_S42.image_scale_0.xyz);
-    var _S62 : vec3<f32> = positions_0[_S46.indices_0.x].xyz - positions_0[_S45.indices_0.x].xyz - params_0.cell0_0.xyz * vec3<f32>(_S61.x) - params_0.cell1_0.xyz * vec3<f32>(_S61.y) - params_0.cell2_0.xyz * vec3<f32>(_S61.z);
-    var scaling_0 : vec3<f32> = vec3<f32>(1.0f);
-    var _S63 : f32 = dot(_S62, _S62);
-    if(_S63 > 1.00000001954148138e-24f)
+    var _S61 : vec3<i32> = _S42.image_scale_0.xyz;
+    var _S62 : vec3<f32> = (bitcast<vec3<f32>>((_S61)));
+    var r_1 : vec3<f32>;
+    if(((_S43 & (u32(32)))) == u32(0))
     {
-        scales_valid_0 = _S47 <= u32(2);
+        var _S63 : vec3<f32> = vec3<f32>(_S61);
+        r_1 = positions_0[_S47.indices_0.x].xyz - positions_0[_S46.indices_0.x].xyz - params_0.cell0_0.xyz * vec3<f32>(_S63.x) - params_0.cell1_0.xyz * vec3<f32>(_S63.y) - params_0.cell2_0.xyz * vec3<f32>(_S63.z);
+    }
+    else
+    {
+        r_1 = _S62;
+    }
+    var scaling_0 : vec3<f32> = vec3<f32>(1.0f);
+    var _S64 : f32 = dot(r_1, r_1);
+    if(_S64 > 1.00000001954148138e-24f)
+    {
+        scales_valid_0 = _S48 <= u32(2);
     }
     else
     {
@@ -619,7 +629,7 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
     }
     if(scales_valid_0)
     {
-        scales_valid_0 = _S48 <= u32(2);
+        scales_valid_0 = _S49 <= u32(2);
     }
     else
     {
@@ -632,23 +642,23 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
         b_7 = u32(0);
         for(;;)
         {
-            if(b_7 <= (min(_S47, _S48)))
+            if(b_7 <= (min(_S48, _S49)))
             {
             }
             else
             {
                 break;
             }
-            var _S64 : u32 = b_7;
             var _S65 : u32 = b_7;
-            var _S66 : f32 = _S45.scales_0[b_7] + _S46.scales_0[b_7];
-            if(_S66 <= 0.0f)
+            var _S66 : u32 = b_7;
+            var _S67 : f32 = _S46.scales_0[b_7] + _S47.scales_0[b_7];
+            if(_S67 <= 0.0f)
             {
                 scales_valid_0 = false;
             }
             else
             {
-                scaling_0[b_7] = 2.0f * _S45.scales_0[_S64] * _S46.scales_0[_S65] / _S66;
+                scaling_0[b_7] = 2.0f * _S46.scales_0[_S65] * _S47.scales_0[_S66] / _S67;
             }
             b_7 = b_7 + u32(1);
         }
@@ -660,24 +670,24 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
     if(lane_0 == u32(0))
     {
         valid_0 = u32(1);
-        var _S67 : bool;
-        if(!finite4_0(vec4<f32>(_S62, 0.0f)))
+        var _S68 : bool;
+        if(!finite4_0(vec4<f32>(r_1, 0.0f)))
         {
-            _S67 = true;
+            _S68 = true;
         }
         else
         {
-            _S67 = !finite4_0(_S45.scales_0);
+            _S68 = !finite4_0(_S46.scales_0);
         }
-        if(_S67)
+        if(_S68)
         {
-            _S67 = true;
+            _S68 = true;
         }
         else
         {
-            _S67 = !finite4_0(_S46.scales_0);
+            _S68 = !finite4_0(_S47.scales_0);
         }
-        if(_S67)
+        if(_S68)
         {
             scales_valid_0 = true;
         }
@@ -688,67 +698,92 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
         if(scales_valid_0)
         {
             valid_0 = u32(0);
-            var _S68 : u32 = atomicOr(&(status_0[i32(0)]), u32(4));
+            var _S69 : u32 = atomicOr(&(status_0[i32(0)]), u32(4));
         }
     }
     workgroupBarrier();
-    if(lane_0 < (_S49 * _S49))
-    {
-        var _S69 : u32 = lane_0 / _S49;
-        var _S70 : u32 = lane_0 % _S49;
-        row_rotation_0[lane_0] = rotation_0(_S47, _S69, _S70, _S62);
-    }
     if(lane_0 < (_S50 * _S50))
     {
-        var _S71 : u32 = lane_0 / _S50;
-        var _S72 : u32 = lane_0 % _S50;
-        col_rotation_0[lane_0] = rotation_0(_S48, _S71, _S72, _S62);
+        var _S70 : u32 = lane_0 / _S50;
+        var _S71 : u32 = lane_0 % _S50;
+        row_rotation_0[lane_0] = rotation_0(_S48, _S70, _S71, r_1);
+    }
+    if(lane_0 < (_S51 * _S51))
+    {
+        var _S72 : u32 = lane_0 / _S51;
+        var _S73 : u32 = lane_0 % _S51;
+        col_rotation_0[lane_0] = rotation_0(_S49, _S72, _S73, r_1);
     }
     workgroupBarrier();
-    var _S73 : bool = lane_0 < (_S49 * _S50);
+    var _S74 : bool = lane_0 < _S58;
     var sum_0 : Jet_0;
-    if(_S73)
+    if(_S74)
     {
-        var _S74 : u32 = lane_0 / _S50;
-        var _S75 : u32 = lane_0 % _S50;
-        var _S76 : vec4<f32> = vec4<f32>(0.0f);
+        var _S75 : u32 = lane_0 / _S51;
+        var _S76 : u32 = lane_0 % _S51;
+        var _S77 : vec4<f32> = vec4<f32>(0.0f);
         if(valid_0 != u32(0))
         {
-            sum_0.g_0 = _S76;
-            sum_0.q_0 = _S76;
+            sum_0.g_0 = _S77;
+            sum_0.q_0 = _S77;
             b_7 = u32(0);
             for(;;)
             {
-                if(b_7 < _S49)
+                if(b_7 < _S50)
                 {
                 }
                 else
                 {
                     break;
                 }
-                var _S77 : Jet_std430_0 = input_0[_S54 + u32(19) * (b_7 * _S50 + _S75)];
-                var _S78 : Jet_0 = jmul_0(&(_S77), row_rotation_0[b_7 * _S49 + _S74]);
-                var _S79 : Jet_0 = jadd_0(sum_0, _S78);
+                var _S78 : Jet_std430_0 = input_0[_S54 + b_7 * _S51 + _S76];
+                var _S79 : Jet_0 = jmul_0(&(_S78), row_rotation_0[b_7 * _S50 + _S75]);
+                var _S80 : Jet_0 = jadd_0(sum_0, _S79);
                 var row_1 : u32 = b_7 + u32(1);
-                sum_0 = _S79;
+                sum_0 = _S80;
                 b_7 = row_1;
             }
         }
         else
         {
-            sum_0.g_0 = _S76;
-            sum_0.q_0 = _S76;
+            sum_0.g_0 = _S77;
+            sum_0.q_0 = _S77;
         }
         stage0_0[lane_0] = sum_0;
     }
     workgroupBarrier();
-    if(_S73)
+    if(_S74)
     {
-        var _S80 : u32 = lane_0 / _S50;
-        var _S81 : u32 = lane_0 % _S50;
-        var _S82 : vec4<f32> = vec4<f32>(0.0f);
-        sum_0.g_0 = _S82;
-        sum_0.q_0 = _S82;
+        var _S81 : u32 = lane_0 / _S51;
+        var _S82 : u32 = lane_0 % _S51;
+        var _S83 : vec4<f32> = vec4<f32>(0.0f);
+        sum_0.g_0 = _S83;
+        sum_0.q_0 = _S83;
+        b_7 = u32(0);
+        for(;;)
+        {
+            if(b_7 < _S51)
+            {
+            }
+            else
+            {
+                break;
+            }
+            var _S84 : Jet_0 = jadd_0(sum_0, jmul_1(stage0_0[_S81 * _S51 + b_7], col_rotation_0[b_7 * _S51 + _S82]));
+            var c_0 : u32 = b_7 + u32(1);
+            sum_0 = _S84;
+            b_7 = c_0;
+        }
+        stage1_0[lane_0] = jmul_1(sum_0, constant_0(select(scale_0(_S48, _S49, _S81, _S82, scaling_0), 1.0f, _S64 <= 1.00000001954148138e-24f)));
+    }
+    workgroupBarrier();
+    if(_S74)
+    {
+        var _S85 : u32 = lane_0 / _S51;
+        var _S86 : u32 = lane_0 % _S51;
+        var _S87 : vec4<f32> = vec4<f32>(0.0f);
+        sum_0.g_0 = _S87;
+        sum_0.q_0 = _S87;
         b_7 = u32(0);
         for(;;)
         {
@@ -759,59 +794,34 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
             {
                 break;
             }
-            var _S83 : Jet_0 = jadd_0(sum_0, jmul_1(stage0_0[_S80 * _S50 + b_7], col_rotation_0[b_7 * _S50 + _S81]));
-            var c_0 : u32 = b_7 + u32(1);
-            sum_0 = _S83;
-            b_7 = c_0;
-        }
-        stage1_0[lane_0] = jmul_1(sum_0, constant_0(select(scale_0(_S47, _S48, _S80, _S81, scaling_0), 1.0f, _S63 <= 1.00000001954148138e-24f)));
-    }
-    workgroupBarrier();
-    if(_S73)
-    {
-        var _S84 : u32 = lane_0 / _S50;
-        var _S85 : u32 = lane_0 % _S50;
-        var _S86 : vec4<f32> = vec4<f32>(0.0f);
-        sum_0.g_0 = _S86;
-        sum_0.q_0 = _S86;
-        b_7 = u32(0);
-        for(;;)
-        {
-            if(b_7 < _S49)
-            {
-            }
-            else
-            {
-                break;
-            }
-            var _S87 : Jet_0 = jadd_0(sum_0, jmul_1(stage1_0[b_7 * _S50 + _S85], row_rotation_0[_S84 * _S49 + b_7]));
+            var _S88 : Jet_0 = jadd_0(sum_0, jmul_1(stage1_0[b_7 * _S51 + _S86], row_rotation_0[_S85 * _S50 + b_7]));
             var a_11 : u32 = b_7 + u32(1);
-            sum_0 = _S87;
+            sum_0 = _S88;
             b_7 = a_11;
         }
         stage0_0[lane_0] = sum_0;
     }
     workgroupBarrier();
-    if(_S73)
+    if(_S74)
     {
-        var _S88 : u32 = lane_0 / _S50;
-        var _S89 : u32 = lane_0 % _S50;
-        var _S90 : vec4<f32> = vec4<f32>(0.0f);
-        sum_0.g_0 = _S90;
-        sum_0.q_0 = _S90;
+        var _S89 : u32 = lane_0 / _S51;
+        var _S90 : u32 = lane_0 % _S51;
+        var _S91 : vec4<f32> = vec4<f32>(0.0f);
+        sum_0.g_0 = _S91;
+        sum_0.q_0 = _S91;
         b_7 = u32(0);
         for(;;)
         {
-            if(b_7 < _S50)
+            if(b_7 < _S51)
             {
             }
             else
             {
                 break;
             }
-            var _S91 : Jet_0 = jadd_0(sum_0, jmul_1(stage0_0[_S88 * _S50 + b_7], col_rotation_0[_S89 * _S50 + b_7]));
+            var _S92 : Jet_0 = jadd_0(sum_0, jmul_1(stage0_0[_S89 * _S51 + b_7], col_rotation_0[_S90 * _S51 + b_7]));
             var b_8 : u32 = b_7 + u32(1);
-            sum_0 = _S91;
+            sum_0 = _S92;
             b_7 = b_8;
         }
         if(!finite4_0(sum_0.g_0))
@@ -824,9 +834,9 @@ fn gxtb_response_diatomic_main( _S39 : computeInput_0, @builtin(workgroup_id) gr
         }
         if(scales_valid_0)
         {
-            var _S92 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
-            sum_0.g_0 = _S90;
-            sum_0.q_0 = _S90;
+            var _S93 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
+            sum_0.g_0 = _S91;
+            sum_0.q_0 = _S91;
         }
         output_0[_S55 + lane_0].g_0 = sum_0.g_0;
         output_0[_S55 + lane_0].q_0 = sum_0.q_0;

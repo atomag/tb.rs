@@ -374,11 +374,16 @@ impl CoreHamiltonian {
         // thread count, claimed dynamically and summed in chunk order: the
         // result has the same bits for every `TB_THREADS`.
         let chunks = balanced_ranges(context.atom_work(), Self::H0_GRADIENT_CHUNKS);
-        let workers = thread_count(
-            chunks.len(),
-            context.total_shell_pair_work(),
-            Self::H0_GRADIENT_SHELL_PAIRS_PER_WORKER,
-        );
+        let workers = if self.is_gxtb() {
+            // Dual-basis chunks include three bond transforms and both coefficient responses.
+            thread_count(chunks.len(), chunks.len(), 1)
+        } else {
+            thread_count(
+                chunks.len(),
+                context.total_shell_pair_work(),
+                Self::H0_GRADIENT_SHELL_PAIRS_PER_WORKER,
+            )
+        };
         let collect_timing = timing.is_some();
         let atom_type_indices = workspace.h0_metadata.atom_type_indices();
         let shell_meta = workspace.h0_metadata.shell_meta();

@@ -895,7 +895,7 @@ impl D4Dispersion {
         }
     }
 
-    fn gxtb_current_cutoff() -> RealspaceCutoff {
+    pub const fn gxtb_current_cutoff() -> RealspaceCutoff {
         RealspaceCutoff {
             cn: GXTB_D4_CUTOFF_CN,
             disp2: GXTB_D4_CUTOFF_DISP2,
@@ -934,10 +934,22 @@ impl D4Dispersion {
     }
 
     pub fn lattice_kernel_parameters(&self) -> ([[f32; 4]; 2], [f32; 2], f32) {
-        let screened=self.screened_pair.as_ref();
-        let pair=[self.damping.s6,self.damping.s8,self.damping.a1,self.damping.a2];
-        let atm=[screened.map_or(0.0,|p|p.beta),screened.map_or(0.0,|p|p.rs),self.damping.s9,self.damping.alp];
-        ([pair.map(|x|x as f32),atm.map(|x|x as f32)],self.cutoff_widths.map(|x|x as f32),u32::from(screened.is_some()) as f32)
+        Self::kernel_parameters(self.damping, self.screened_pair.as_ref(), self.cutoff_widths)
+    }
+
+    /// Return the resident damping parameters without allocating a CPU model.
+    pub fn gxtb_kernel_parameters(widths: [Real; 2]) -> ([[f32; 4]; 2], [f32; 2], f32) {
+        Self::kernel_parameters(Self::gxtb_current_damping(), Some(&Self::gxtb_current_screened_pair()), widths)
+    }
+
+    fn kernel_parameters(
+        damping: RationalDampingParameters,
+        screened: Option<&ScreenedDampingParameters>,
+        widths: [Real; 2],
+    ) -> ([[f32; 4]; 2], [f32; 2], f32) {
+        let pair = [damping.s6, damping.s8, damping.a1, damping.a2];
+        let atm = [screened.map_or(0.0, |p| p.beta), screened.map_or(0.0, |p| p.rs), damping.s9, damping.alp];
+        ([pair.map(|x| x as f32), atm.map(|x| x as f32)], widths.map(|x| x as f32), u32::from(screened.is_some()) as f32)
     }
 
     /// Return the real-space cutoffs.

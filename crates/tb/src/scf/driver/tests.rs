@@ -1,6 +1,15 @@
 #![allow(dead_code)]
 
 #[test]
+fn checked_fock_preserves_diis_fallback_when_exchange_cancels_upper_entry() {
+    let mut checked = [ndarray::array![[3.0, 2.0], [0.0, 1.0]]];
+    BaseFockLayout::BeforeExchange.prepare(&mut checked);
+    checked[0] += &ndarray::array![[0.0, -2.0], [-2.0, 0.0]];
+    symmetrize_fock_storage_tiled(&mut checked[0]);
+    assert_eq!(checked[0], ndarray::array![[3.0, -2.0], [-2.0, 1.0]]);
+}
+
+#[test]
 fn orbital_descent_prefilter_is_scale_invariant_and_rejects_invalid_steps() {
     let template = OrbitalRotationProblem::build(
         &[ndarray::array![
@@ -976,10 +985,10 @@ fn gxtb_shell_tb_runtime_participates_in_driver_potential_mixing_and_energy() {
         let gxtb = prepared
             .gxtb_runtime()
             .expect("prepared g-xTB runtime should be present");
-        let gxtb_aes = Some(&gxtb.aes);
-        let gxtb_spin = Some(&gxtb.spin_polarization);
+        let gxtb_aes = gxtb.aes.as_ref();
+        let gxtb_spin = gxtb.spin_polarization.as_ref();
         let gxtb_model = Some(&gxtb.model);
-        let gxtb_model_cache = Some(&gxtb.model_cache);
+        let gxtb_model_cache = gxtb.model_cache.as_ref();
         let dense_exchange = gxtb.dense_fock.as_deref();
         let gxtb_dispersion = gxtb.dispersion.as_ref();
         prepared_h0_matrix = geometry.h0_matrix.clone();
@@ -2277,8 +2286,8 @@ fn check_native_gxtb_trah_response(structure: Structure) {
         .expect("prepared g-xTB runtime should be present");
     let multipole = None;
     let third_order = None;
-    let gxtb_aes = Some(&gxtb.aes);
-    let gxtb_spin_polarization = Some(&gxtb.spin_polarization);
+    let gxtb_aes = gxtb.aes.as_ref();
+    let gxtb_spin_polarization = gxtb.spin_polarization.as_ref();
     let gxtb_pre_scf_components = gxtb.pre_scf_components.as_deref();
     let gxtb_model = Some(&gxtb.model);
     let mut exchange = crate::xtb::gxtb::exchange::dense_fock::Fock::

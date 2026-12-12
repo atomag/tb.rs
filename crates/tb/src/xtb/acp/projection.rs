@@ -156,18 +156,18 @@ impl AcpProjectorSource {
                     break;
                 }
                 if block.aux_offset < first_auxiliary
-                    || block.aux_offset + block.values.nrows() > last_auxiliary
-                    || block.ao_offset + block.values.ncols() > self.nao
+                    || block.aux_offset + block.rows > last_auxiliary
+                    || block.ao_offset + block.cols > self.nao
                 {
                     return Err(Error::InvalidInput(
                         "ACP projection blocks do not match auxiliary atom groups".to_string(),
                     ));
                 }
-                let end = block.ao_offset + block.values.ncols();
+                let end = block.ao_offset + block.cols;
                 let entry = &mut shell_end[block.ao_offset];
                 *entry = if entry.0 == atom { (atom, entry.1.max(end)) } else { (atom, end) };
                 span = span.start.min(block.ao_offset)..span.end.max(end);
-                last_output += block.values.len();
+                last_output += block.len();
                 last_block += 1;
             }
             let mut rows = Vec::new();
@@ -191,7 +191,7 @@ impl AcpProjectorSource {
         }
         if first_auxiliary != self.naux
             || first_block != self.overlap_blocks.len()
-            || first_output != self.projection_terms_per_target
+            || first_output != self.overlap_values.len()
         {
             return Err(Error::InvalidInput(
                 "ACP projection blocks do not match auxiliary atom groups".to_string(),
@@ -227,7 +227,7 @@ impl AcpProjectorSource {
             .iter()
             .map(|atom| (atom.auxiliary.len() + 1) * atom.rows.len() * atom.rows.len())
             .sum();
-        let mut projected = vec![0.0; self.projection_terms_per_target];
+        let mut projected = vec![0.0; self.overlap_values.len()];
         let workers =
             crate::parallel::thread_count(atoms.len(), flops, ACP_PROJECT_MIN_TERMS_PER_WORKER);
         let density = density.as_standard_layout();
@@ -325,8 +325,8 @@ impl AcpProjectorSource {
             let mut offset = atom.output.start - first_output;
             for block in &self.overlap_blocks[atom.blocks.clone()] {
                 let column = panel.column(block.ao_offset);
-                let ncols = block.values.ncols();
-                for local_aux in 0..block.values.nrows() {
+                let ncols = block.cols;
+                for local_aux in 0..block.rows {
                     let row = block.aux_offset - atom.auxiliary.start + local_aux;
                     let source = &product[row * width + column..row * width + column + ncols];
                     projected[offset..offset + ncols].copy_from_slice(source);
@@ -349,7 +349,7 @@ impl AcpProjectorSource {
         // found by one ascending AO scan instead of sorting the blocks.
         let mut shell_width = vec![0usize; self.nao];
         for block in blocks_slice {
-            let ncols = block.values.ncols();
+            let ncols = block.cols;
             match shell_width[block.ao_offset] {
                 0 => shell_width[block.ao_offset] = ncols,
                 width if width != ncols => {
@@ -384,8 +384,8 @@ impl AcpProjectorSource {
         for block in blocks_slice {
             let column = shell_column[block.ao_offset];
             let row = block.aux_offset - auxiliary.start;
-            let ncols = block.values.ncols();
-            for (local, values) in block.values.rows().into_iter().enumerate() {
+            let ncols = block.cols;
+            for (local, values) in block.values(self).chunks_exact(ncols).enumerate() {
                 let target = &mut overlap[(row + local) * width + column..][..ncols];
                 for (target, &value) in target.iter_mut().zip(values.iter()) {
                     *target = value;
@@ -406,7 +406,7 @@ impl AcpProjectorSource {
         let mut first = 0;
         while first < self.overlap_blocks.len() {
             let aux_offset = self.overlap_blocks[first].aux_offset;
-            let naux = self.overlap_blocks[first].values.nrows();
+            let naux = self.overlap_blocks[first].rows;
             let mut last = first + 1;
             while last < self.overlap_blocks.len()
                 && self.overlap_blocks[last].aux_offset == aux_offset
@@ -500,7 +500,7 @@ impl AcpProjectorSource {
     ) -> Result<Array1<Real>> {
         let invalid =
             || Error::InvalidInput("ACP supported CN derivative needs finite, compatible inputs".to_string());
-        if projected.len() != self.projection_terms_per_target
+        if projected.len() != self.overlap_values.len()
             || weight_derivatives.len() != self.naux
             || auxiliary_atom_counts.iter().sum::<usize>() != self.naux
             || !projected.iter().all(|value| value.is_finite())
@@ -522,7 +522,7 @@ impl AcpProjectorSource {
                 if next.aux_offset >= auxiliary_end {
                     break;
                 }
-                offset += next.values.len();
+                offset += next.len();
                 block += 1;
             }
         }
@@ -551,14 +551,14 @@ impl AcpProjectorSource {
                 let mut offset = atom_offsets[atom];
                 for block in &self.overlap_blocks[atom_blocks[atom]..atom_blocks[atom + 1]] {
                     if block.aux_offset < auxiliary.start
-                        || block.aux_offset + block.values.nrows() > auxiliary.end
+                        || block.aux_offset + block.rows > auxiliary.end
                     {
                         return Err(invalid());
                     }
-                    for local in 0..block.values.nrows() {
+                    for local in 0..block.rows {
                         let population = &mut populations[block.aux_offset - auxiliary.start + local];
-                        for local_ao in 0..block.values.ncols() {
-                            *population += block.values[[local, local_ao]] * projected[offset];
+                        for local_ao in 0..block.cols {
+                            *population += block.values(self)[local * block.cols + local_ao] * projected[offset];
                             offset += 1;
                         }
                     }
@@ -654,8 +654,8 @@ mod tests {
         let source = model.projector_source(&structure, &basis, &cn).unwrap();
         let mut supports = vec![0; source.naux];
         for block in &source.overlap_blocks {
-            for auxiliary in block.aux_offset..block.aux_offset + block.values.nrows() {
-                supports[auxiliary] += block.values.ncols();
+            for auxiliary in block.aux_offset..block.aux_offset + block.rows {
+                supports[auxiliary] += block.cols;
             }
         }
         assert!(supports.iter().max() > supports.iter().min());

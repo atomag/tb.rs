@@ -146,6 +146,6 @@ fn gxtb_scf_shell_potential_resident_main(@builtin(global_invocation_id) gid_0 :
         magnet_potential_0 = charge_potential_1;
     }
     var _S30 : vec4<f32> = cpu_shell_0[_S10];
-    packed_shell_0[_S10] = vec4<f32>(_S30.x + magnet_potential_0 + aes_scalar_0[_S12] + repulsion_atom_0[_S12].y, _S30.y + magnet_potential_1, 0.0f, 0.0f);
+    packed_shell_0[_S10] = vec4<f32>(_S30.x + magnet_potential_0 + aes_scalar_0[_S12] + repulsion_atom_0[_S12].y, _S30.y + magnet_potential_1, second_potential_0, 0.0f);
     return;
 }

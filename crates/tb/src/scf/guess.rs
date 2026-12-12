@@ -663,6 +663,26 @@ mod tests {
                 reference_electron_occupation(charged.h0(), charged.basis(), &structure);
             assert_eq!(charged_electrons, 16.75);
         }
+        #[cfg(feature = "webgpu")]
+        {
+            use crate::xtb::gxtb::scf::webgpu::molecular_electron_count;
+            let mut h2 = Structure::new(
+                vec![Element::Hydrogen; 2],
+                vec![Point3::origin(), Point3::new(1.4, 0.0, 0.0)],
+            ).unwrap();
+            let calc = crate::xtb::Gxtb::default().prepare(h2.clone()).unwrap();
+            // The second addition rounds the first case to exactly 1.5.
+            // The last case distinguishes sequential addition from a single subtraction.
+            for (charge, count) in [
+                (0.5000000000000001, 2),
+                (0.5000000000000002, 1),
+                (-0.4999999999999997, 3),
+            ] {
+                h2.total_charge = charge;
+                assert_eq!(reference_electron_count(calc.h0(), calc.basis(), &h2), count);
+                assert_eq!(molecular_electron_count(&h2).unwrap(), count);
+            }
+        }
     }
 
     #[test]

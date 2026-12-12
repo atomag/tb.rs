@@ -106,25 +106,15 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
         return dsteqr(compz, d, e, z);
     }
     let eps = dlamch_eps();
-    let use_root_limit = icompz == 2
-        && vector_limit < n
-        && e.iter().enumerate().all(|(i, value)| {
-            let tiny = eps * d[i].abs().sqrt() * d[i + 1].abs().sqrt();
-            value.abs() > tiny
-        });
-    if icompz == 2 {
-        let cols = if use_root_limit { vector_limit } else { n };
-        if z.dim() != (n, cols) {
-            *z = Array2::zeros((n, cols));
-        } else {
-            z.fill(ZERO);
-        }
-        for i in 0..cols {
-            z[[i, i]] = ONE;
-        }
+    if icompz == 2 && z.dim() != (n, n) {
+        *z = Array2::zeros((n, n));
     }
     let orgnrm = dlanst(NormType::Max, d, e);
     if orgnrm == ZERO {
+        if icompz == 2 {
+            z.fill(ZERO);
+            z.diag_mut().fill(ONE);
+        }
         return Ok(());
     }
 
@@ -141,6 +131,12 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
             }
         }
         let m = finish - start + 1;
+        // DLAED0 initializes its own square. Only split problems need
+        // zeros between blocks and unit columns for isolated eigenvalues.
+        if icompz == 2 && start == 0 && m < n {
+            z.fill(ZERO);
+            z.diag_mut().fill(ONE);
+        }
         if m == 1 {
             start = finish + 1;
             continue;
@@ -151,7 +147,11 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
         let mut e_sub = frame.zeros::<Real>(m - 1);
         e_sub.copy_from_slice(&e[start..finish]);
         let sub_norm = if m > smlsiz {
-            let norm = dlanst(NormType::Max, &d_sub, &e_sub);
+            let norm = if m == n {
+                orgnrm
+            } else {
+                dlanst(NormType::Max, &d_sub, &e_sub)
+            };
             if norm != ZERO {
                 for value in &mut d_sub {
                     *value /= norm;
@@ -165,34 +165,34 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
             ONE
         };
 
-        let mut vectors = frame.zeros::<Real>(m * m);
-        let mut q = ArrayViewMut2::from_shape((m, m), &mut vectors[..])
-            .expect("DSTEDC: exact subproblem storage");
-        if m > smlsiz {
-            // DLAED0 mode 2 never references QSTORE.
+        // A split problem needs all block columns until the global sort.
+        let block_limit = if icompz == 2 && m == n { vector_limit } else { m };
+        let mut solve_block = |q: &mut ArrayRef2<Real>| -> Result<()> {
+            if m <= smlsiz {
+                return dsteqr('I', &mut d_sub, &mut e_sub, q);
+            }
             let mut unused = ArrayViewMut2::from_shape((0, 0), &mut []).unwrap();
-            let block_limit = if use_root_limit { vector_limit } else { m };
             dlaed0_with_scratch_vector_limit(
                 2,
                 m,
                 m,
                 &mut d_sub,
                 &mut e_sub,
-                &mut q,
+                q,
                 &mut unused,
                 block_limit,
                 &frame,
-            )?;
-        } else {
-            dsteqr('I', &mut d_sub, &mut e_sub, &mut q)?;
-        }
+            )
+        };
         if icompz == 1 {
+            // COMPZ='V' still needs the incoming basis for the product.
+            let mut vectors = frame.zeros::<Real>(m * m);
+            let mut q = ArrayViewMut2::from_shape((m, m), &mut vectors[..])
+                .expect("DSTEDC: exact subproblem storage");
+            solve_block(&mut q)?;
             multiply_z_block_by_q_in_place(z, n, start, m, &q, &frame);
-        } else if use_root_limit {
-            z.slice_mut(s![start..=finish, ..vector_limit])
-                .assign(&q.slice(s![..m, ..vector_limit]));
         } else {
-            z.slice_mut(s![start..=finish, start..=finish]).assign(&q);
+            solve_block(&mut z.slice_mut(s![start..=finish, start..=finish]))?;
         }
         if m > smlsiz && sub_norm != ZERO {
             for value in &mut d_sub {
@@ -200,10 +200,15 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
             }
         }
         d[start..=finish].copy_from_slice(&d_sub);
+        if block_limit < m {
+            // The single unreduced block is already sorted by DLAED0.
+            return Ok(());
+        }
         start = finish + 1;
     }
-    if use_root_limit {
-        // The single unreduced block is already sorted by DLAED0.
+    // A sorted spectrum needs no column swaps. Preserve the selection
+    // order for overlapping blocks, including ties between blocks.
+    if d.windows(2).all(|pair| pair[0] <= pair[1]) {
         return Ok(());
     }
     // Selection sort minimizes eigenvector swaps, matching DSTEDC.

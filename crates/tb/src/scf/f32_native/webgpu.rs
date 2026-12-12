@@ -13,8 +13,9 @@ use crate::browser::block_on;
 #[cfg(not(target_arch = "wasm32"))]
 use pollster::block_on;
 
-// Resident terminal state, parity/energy components, weighted density and timestamps.
-const MAX_READBACK_RANGES: usize = 24;
+// Unrestricted gradients can use 12 state and potential ranges, one timestamp
+// range, three derivative ranges, seven parity ranges and four orbital ranges.
+const MAX_READBACK_RANGES: usize = 27;
 pub(super) const DISPATCH_INDIRECT_ARGUMENT_BYTES: u64 = 3 * size_of::<u32>() as u64;
 
 #[repr(C)]
@@ -47,6 +48,7 @@ enum ResidentDispatchMode<'a> {
 pub(super) struct ResidentDispatchCursor<'a> {
     mode: ResidentDispatchMode<'a>,
     count: usize,
+    cycle: Option<resident_dispatch::CycleRecording<'a>>,
 }
 
 impl<'a> ResidentDispatchCursor<'a> {
@@ -54,6 +56,7 @@ impl<'a> ResidentDispatchCursor<'a> {
         Self {
             mode: ResidentDispatchMode::Direct,
             count: 0,
+            cycle: None,
         }
     }
 
@@ -68,6 +71,7 @@ impl<'a> ResidentDispatchCursor<'a> {
                 next_offset: byte_offset,
             },
             count: 0,
+            cycle: None,
         }
     }
 
@@ -94,6 +98,9 @@ impl<'a> ResidentDispatchCursor<'a> {
 
 mod telemetry;
 mod completion;
+#[cfg(any(not(target_arch = "wasm32"), feature = "precompiled-shaders"))]
+#[path = "../../../../tb-shaders/spirv.rs"]
+mod spirv;
 use telemetry::WebGpuTelemetry;
 pub(crate) use telemetry::WebGpuTelemetrySnapshot;
 
@@ -114,18 +121,15 @@ struct MatrixParamsGpu {
 
 pub(crate) struct WebGpuShared {
     _instance: wgpu::Instance,
-    // Read by the Vulkan memory-heap query, which macOS does not compile.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    // Only the Vulkan memory heap query needs the adapter after device creation.
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
     lost_reason: Arc<Mutex<Option<String>>>,
     uncaptured_error: Arc<Mutex<Option<String>>>,
-    #[cfg(not(feature = "precompiled-shaders"))]
-    modules: Mutex<HashMap<&'static str, Arc<OnceLock<wgpu::ShaderModule>>>>,
-    #[cfg(feature = "precompiled-shaders")]
-    modules: Mutex<HashMap<(&'static str, &'static str), Arc<OnceLock<wgpu::ShaderModule>>>>,
+    modules: Mutex<HashMap<usize, Arc<OnceLock<wgpu::ShaderModule>>>>,
     /// Compiles run outside the map lock. A request for a pipeline that is
     /// still compiling joins that compile instead of starting another.
     pipelines: Mutex<HashMap<(&'static str, &'static str), Arc<OnceLock<wgpu::ComputePipeline>>>>,
@@ -167,17 +171,7 @@ fn open_pipeline_cache(
 /// one-electron preparation, SCF, then the energy-weighted density for forces.
 #[cfg(not(target_arch = "wasm32"))]
 const RESIDENT_GXTB_KERNELS: &[&str] = &[
-    "gxtb_overlap_shell_pair_main",
-    "gxtb_eht_shell_pair_main",
-    "gxtb_diatomic_scaled_overlap_main",
-    "gxtb_eht_ao_from_pair_output_main",
-    "gxtb_h0_onsite_main",
-    "gxtb_h0_packed_scatter_main",
     "gxtb_overlap_shell_pair_positions_main",
-    "gxtb_acp_weights_main",
-    "gxtb_overlap_dipole_dense_shell_pair_main",
-    "gxtb_h1_anisotropy_field_main",
-    "gxtb_h1_local_centered_from_field_output_main",
     "gxtb_acp_hamiltonian_from_weight_output_main",
     "gxtb_first_order_energy_potential_main",
     "gxtb_second_order_energy_potential_main",
@@ -199,7 +193,7 @@ const RESIDENT_GXTB_KERNELS: &[&str] = &[
     "resident_fock_diis_error_main",
     "resident_fock_diis_main",
     "resident_fock_diis_mix_main",
-    "gxtb_resident_mulliken_main",
+    "gxtb_resident_mulliken_indexed_main",
     "gxtb_resident_repulsion_main",
     "gxtb_resident_d4_main",
     "gxtb_scf_atom_potential_resident_main",
@@ -218,7 +212,6 @@ const RESIDENT_GXTB_KERNELS: &[&str] = &[
     "gxtb_resident_total_energy_reduce_main",
     "gxtb_resident_scf_control_main",
     "gxtb_resident_scf_handoff_main",
-    "gxtb_resident_classical_main",
     "gxtb_resident_final_energy_main",
     "aufbau_occupation_main",
     "spectral_metric_product_main",
@@ -422,10 +415,15 @@ struct GeometryBufferEntry {
 #[derive(Default)]
 struct GeometryBufferPool {
     entries: HashMap<String, Vec<GeometryBufferEntry>>,
+    rewind_pending: bool,
 }
 
 impl GeometryBufferPool {
     fn entry_mut(&mut self, label: &str, size: u64, usage: u32) -> &mut GeometryBufferEntry {
+        // A finite replay needs no scratch. Other builders still start at slot zero.
+        if self.rewind_pending {
+            self.rewind();
+        }
         if !self.entries.contains_key(label) {
             self.entries.insert(label.to_owned(), Vec::new());
         }
@@ -450,6 +448,7 @@ impl GeometryBufferPool {
     }
 
     fn rewind(&mut self) {
+        self.rewind_pending = false;
         for entries in self.entries.values_mut() {
             for entry in entries {
                 entry.cursor = 0;
@@ -474,6 +473,7 @@ struct PreparedGeometryBufferEntry {
 struct PreparedGeometryBufferPool {
     pending: bool,
     previous_signature: Option<u64>,
+    finite_update: Option<gxtb_periodic::FiniteGeometryUpdate>,
     entries: HashMap<String, PreparedGeometryBufferEntry>,
 }
 
@@ -644,7 +644,28 @@ static WEBGPU_SHARED: LazyLock<
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Calculation-resident WebGPU resources backed by one process-shared device and pipeline cache.
-pub(crate) struct WebGpuContext {
+pub(crate) struct WebGpuContext(Arc<WebGpuResources>);
+
+/// A prepared system can request host data while the session moves between owners.
+/// The reader does not keep the session or its staging buffers alive.
+pub(crate) struct WebGpuReader(std::sync::Weak<WebGpuResources>);
+
+impl WebGpuReader {
+    pub(crate) fn context(&self) -> Result<WebGpuContext> {
+        self.0.upgrade().map(WebGpuContext)
+            .ok_or_else(|| Error::InvalidInput("the molecular GPU session has ended".into()))
+    }
+}
+
+impl Deref for WebGpuContext {
+    type Target = WebGpuResources;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+pub(crate) struct WebGpuResources {
     shared: Arc<WebGpuShared>,
     // Immutable parameters survive geometry invalidation. Keys include every
     // byte and the length; equal payloads are safe across uniform layouts.
@@ -666,7 +687,7 @@ pub(crate) struct WebGpuContext {
     readback_pool: Arc<Mutex<ReadbackPool>>,
 }
 
-impl Deref for WebGpuContext {
+impl Deref for WebGpuResources {
     type Target = WebGpuShared;
 
     #[inline]
@@ -675,7 +696,7 @@ impl Deref for WebGpuContext {
     }
 }
 
-impl Drop for WebGpuContext {
+impl Drop for WebGpuResources {
     fn drop(&mut self) {
         for (_, buffer) in self
             .uniforms
@@ -946,6 +967,7 @@ impl WebGpuContext {
             #[cfg(not(target_arch = "wasm32"))]
             pipeline_cache,
             _instance: instance,
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
             adapter,
             device,
             queue,
@@ -960,7 +982,7 @@ impl WebGpuContext {
     }
 
     fn from_shared(shared: Arc<WebGpuShared>, device_requests: u64) -> Self {
-        Self {
+        Self(Arc::new(WebGpuResources {
             shared,
             uniforms: Mutex::new(HashMap::new()),
             geometry_buffers: Mutex::new(GeometryBufferPool::default()),
@@ -981,7 +1003,11 @@ impl WebGpuContext {
                 device_requests,
             )),
             readback_pool: Arc::new(Mutex::new(ReadbackPool::default())),
-        }
+        }))
+    }
+
+    pub(crate) fn finite_basis_reader(&self) -> WebGpuReader {
+        WebGpuReader(Arc::downgrade(&self.0))
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1051,7 +1077,7 @@ impl WebGpuContext {
         &self.adapter_info
     }
 
-    /// Compile every registered WGSL entry through the selected WebGPU backend.
+    /// Compile every registered entry through the selected WebGPU backend.
     #[cfg(test)]
     pub(crate) async fn validate_all_pipelines(&self) -> Result<()> {
         for kernel in wgsl_kernels() {
@@ -1079,7 +1105,9 @@ impl WebGpuContext {
         }
         pipeline
     }
+}
 
+impl WebGpuResources {
     pub(crate) fn reclaim_resources(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1090,7 +1118,9 @@ impl WebGpuContext {
             let _ = self.device.poll(wgpu::PollType::Poll);
         }
     }
+}
 
+impl WebGpuContext {
     /// Compile the resident g-xTB kernels on background threads, once per
     /// device. Driver compilation then overlaps host setup and earlier device
     /// stages instead of running serially inside the first command encoding.
@@ -1135,34 +1165,28 @@ impl WebGpuContext {
 
 impl WebGpuShared {
     fn shader_module(&self, kernel: WgslKernelSource) -> wgpu::ShaderModule {
-        // Direct WGSL contains every entry in the source. build.rs emits one
-        // SPIR-V module per entry, so those modules require the complete identity.
-        #[cfg(not(feature = "precompiled-shaders"))]
-        let module_key = kernel.source_name;
-        #[cfg(feature = "precompiled-shaders")]
-        let module_key = (kernel.source_name, kernel.entry_point);
+        // Several legacy filenames can refer to one native Slang module.
         let slot = Arc::clone(
             self.modules
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(module_key)
+                .entry(kernel.module_index)
                 .or_default(),
         );
         slot.get_or_init(|| self.create_shader_module(kernel)).clone()
     }
 
     fn create_shader_module(&self, kernel: WgslKernelSource) -> wgpu::ShaderModule {
-        #[cfg(not(feature = "precompiled-shaders"))]
-        let source = wgpu::ShaderSource::Wgsl(Cow::Borrowed(kernel.source));
-        #[cfg(feature = "precompiled-shaders")]
-        let source = wgpu::ShaderSource::SpirV(Cow::Owned(
-            kernel
-                .spirv_bytes()
-                .unwrap_or_else(|err| panic!("{err}"))
-                .chunks_exact(4)
-                .map(|word| u32::from_le_bytes(word.try_into().expect("SPIR-V word")))
-                .collect(),
-        ));
+        // wgpu validates SPIR-V with Naga. On Apple, Naga emits Metal Shading Language.
+        let source = match kernel.shader_source().unwrap_or_else(|error| panic!("{error}")) {
+            tb_shaders::ShaderSource::Wgsl(text) => wgpu::ShaderSource::Wgsl(Cow::Borrowed(text)),
+            #[cfg(any(not(target_arch = "wasm32"), feature = "precompiled-shaders"))]
+            tb_shaders::ShaderSource::SpirV(bytes) => {
+                spirv::source(&self.device, kernel.source_name, bytes)
+            }
+            #[cfg(all(target_arch = "wasm32", not(feature = "precompiled-shaders")))]
+            tb_shaders::ShaderSource::SpirV(_) => panic!("The browser catalog requires WGSL"),
+        };
         self.device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(kernel.source_name),
@@ -1183,34 +1207,27 @@ impl WebGpuShared {
         let pipeline = slot
             .get_or_init(|| {
                 compiled = true;
-                self.compile_pipeline(kernel)
+                self.compile_pipeline(kernel, &self.shader_module(kernel))
             })
             .clone();
         (pipeline, compiled)
     }
 
-    fn compile_pipeline(&self, kernel: WgslKernelSource) -> wgpu::ComputePipeline {
-        let module = self.shader_module(kernel);
+    fn compile_pipeline(
+        &self,
+        kernel: WgslKernelSource,
+        module: &wgpu::ShaderModule,
+    ) -> wgpu::ComputePipeline {
         self.device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(kernel.entry_point),
                 layout: None,
-                module: &module,
+                module,
                 entry_point: Some(kernel.entry_point),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    // These native kernels publish every shared value before its
-                    // first read. KFOCK fills each consumed depth band on all lanes
-                    // before its barrier; unused bands are never read. Clearing
-                    // would duplicate those writes, including empty support work.
+                    // WebAssembly always keeps WebGPU workgroup initialization.
                     zero_initialize_workgroup_memory: cfg!(target_arch = "wasm32")
-                        || !matches!(
-                            kernel.entry_point,
-                            "block_jacobi_rotation_main"
-                                | "block_jacobi_right_main"
-                                | "gxtb_kfock_sparse_right_main"
-                                | "gxtb_kfock_sparse_transpose_right_main"
-                                | "gxtb_kfock_sparse_source_main"
-                        ),
+                        || !kernel.initializes_workgroup_memory,
                     ..Default::default()
                 },
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1553,6 +1570,9 @@ impl WebGpuContext {
     ) {
         check_workgroup_dimensions(kernel.entry_point, workgroups)
             .unwrap_or_else(|message| panic!("{message}"));
+        if cursor.record_cycle_dispatch(self, pass, kernel, bindings, workgroups) {
+            return;
+        }
         let pipeline = self.pipeline(kernel);
         let layout = pipeline.get_bind_group_layout(0);
         let entries = bindings
@@ -1599,6 +1619,7 @@ impl WebGpuContext {
         self.telemetry.lifetime_snapshot()
     }
 
+    #[cfg(test)]
     fn dispatch(
         &self,
         kernel: WgslKernelSource,
@@ -1612,36 +1633,6 @@ impl WebGpuContext {
             });
         self.encode_dispatch(&mut encoder, kernel, bindings, workgroups);
         self.submit(encoder.finish())
-    }
-
-    pub(super) fn ensure_readback_staging_capacity(&self, total_bytes: usize, label: &str) {
-        let mut pool = self
-            .readback_pool
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        pool.reclaim_completed();
-        if pool
-            .free
-            .iter()
-            .chain(&pool.pending)
-            .any(|staging| staging.capacity >= total_bytes)
-        {
-            return;
-        }
-        self.telemetry.record_staging_allocation();
-        let staging = ReadbackStaging {
-            buffer: self.allocate_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: total_bytes as u64,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            capacity: total_bytes,
-            signal: Arc::new(ReadbackSignal::new()),
-        };
-        if pool.free.len() < 8 {
-            pool.free.push(staging);
-        }
     }
 
     fn acquire_readback_staging(&self, total_bytes: usize, label: &str) -> ReadbackStaging {
@@ -1675,12 +1666,13 @@ impl WebGpuContext {
         }
     }
 
-    fn readback_layout(
+    fn readback_layout<'a>(
         &self,
-        sources: &[(&wgpu::Buffer, usize)],
+        sources: impl ExactSizeIterator<Item = (&'a wgpu::Buffer, u64, usize)>,
         label: &str,
     ) -> Result<([Range<usize>; MAX_READBACK_RANGES], usize, usize, usize)> {
-        if sources.is_empty() || sources.len() > MAX_READBACK_RANGES {
+        let count = sources.len();
+        if count == 0 || count > MAX_READBACK_RANGES {
             return Err(Error::InvalidInput(format!(
                 "WebGPU asynchronous readback {label} requires 1..={MAX_READBACK_RANGES} sources"
             )));
@@ -1689,10 +1681,17 @@ impl WebGpuContext {
         let mut ranges = std::array::from_fn(|_| 0..0);
         let mut payload_bytes = 0usize;
         let mut total_bytes = 0usize;
-        for (index, &(_, bytes)) in sources.iter().enumerate() {
+        for (index, (source, offset, bytes)) in sources.enumerate() {
             if bytes == 0 || bytes % wgpu::COPY_BUFFER_ALIGNMENT as usize != 0 {
                 return Err(Error::InvalidInput(format!(
                     "WebGPU batched readback {label} has invalid byte count {bytes}"
+                )));
+            }
+            if offset % wgpu::COPY_BUFFER_ALIGNMENT != 0
+                || offset.checked_add(bytes as u64).is_none_or(|end| end > source.size())
+            {
+                return Err(Error::InvalidInput(format!(
+                    "WebGPU batched readback {label} has invalid source range {offset} + {bytes}"
                 )));
             }
             payload_bytes = payload_bytes.checked_add(bytes).ok_or_else(|| {
@@ -1718,56 +1717,7 @@ impl WebGpuContext {
                 "WebGPU batched readback {label} mapped size overflows usize"
             ))
         })?;
-        Ok((ranges, sources.len(), payload_bytes, total_bytes))
-    }
-
-    fn begin_readback_many_after_submit_impl(
-        &self,
-        sources: &[(&wgpu::Buffer, usize)],
-        label: Cow<'static, str>,
-    ) -> Result<ReadbackTicket> {
-        let (ranges, range_count, payload_bytes, total_bytes) =
-            self.readback_layout(sources, &label)?;
-        self.telemetry.record_readback(payload_bytes, total_bytes);
-        let staging = self.acquire_readback_staging(total_bytes, &label);
-        staging.signal.arm(&label)?;
-        let encode_started = crate::time::Instant::now();
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some(&label),
-            });
-        for (index, (source, bytes)) in sources.iter().enumerate() {
-            encoder.copy_buffer_to_buffer(
-                source,
-                0,
-                &staging.buffer,
-                ranges[index].start as u64,
-                *bytes as u64,
-            );
-        }
-        let command_buffer = encoder.finish();
-        let signal = Arc::clone(&staging.signal);
-        command_buffer.map_buffer_on_submit(
-            &staging.buffer,
-            wgpu::MapMode::Read,
-            0..total_bytes as u64,
-            move |result| signal.complete(result),
-        );
-        let submission = self.submit(command_buffer);
-        self.telemetry.record_encode_time(encode_started.elapsed());
-        Ok(ReadbackTicket {
-            shared: Arc::clone(&self.shared),
-            telemetry: Arc::clone(&self.telemetry),
-            pool: Arc::clone(&self.readback_pool),
-            staging: Some(staging),
-            ranges,
-            range_count,
-            total_bytes,
-            submission,
-            label,
-            mapped: false,
-        })
+        Ok((ranges, count, payload_bytes, total_bytes))
     }
 
     fn begin_readback_many_after_submit(
@@ -1775,29 +1725,56 @@ impl WebGpuContext {
         sources: &[(&wgpu::Buffer, usize)],
         label: &str,
     ) -> Result<ReadbackTicket> {
-        self.begin_readback_many_after_submit_impl(sources, Cow::Owned(label.to_string()))
+        self.begin_readback_ranges(
+            None,
+            sources.iter().map(|&(buffer, bytes)| (buffer, 0, bytes)),
+            std::iter::empty(),
+            Cow::Owned(label.to_string()),
+        )
     }
 
     fn begin_readback_many_impl(
         &self,
-        mut encoder: wgpu::CommandEncoder,
+        encoder: wgpu::CommandEncoder,
         sources: &[(&wgpu::Buffer, usize)],
         commands: Vec<wgpu::CommandBuffer>,
         label: Cow<'static, str>,
     ) -> Result<ReadbackTicket> {
+        self.begin_readback_ranges(
+            Some(encoder),
+            sources.iter().map(|&(buffer, bytes)| (buffer, 0, bytes)),
+            commands,
+            label,
+        )
+    }
+
+    /// Each range specifies the source buffer, byte offset and byte count.
+    /// A draining iterator lets repeated submissions reuse the command vector.
+    fn begin_readback_ranges<'a>(
+        &self,
+        encoder: Option<wgpu::CommandEncoder>,
+        sources: impl ExactSizeIterator<Item = (&'a wgpu::Buffer, u64, usize)> + Clone,
+        commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+        label: Cow<'static, str>,
+    ) -> Result<ReadbackTicket> {
         let (ranges, range_count, payload_bytes, total_bytes) =
-            self.readback_layout(sources, &label)?;
+            self.readback_layout(sources.clone(), &label)?;
         self.telemetry.record_readback(payload_bytes, total_bytes);
         let staging = self.acquire_readback_staging(total_bytes, &label);
         staging.signal.arm(&label)?;
         let encode_started = crate::time::Instant::now();
-        for (index, (source, bytes)) in sources.iter().enumerate() {
+        let mut encoder = encoder.unwrap_or_else(|| {
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(&label),
+            })
+        });
+        for (index, (source, offset, bytes)) in sources.enumerate() {
             encoder.copy_buffer_to_buffer(
                 source,
-                0,
+                offset,
                 &staging.buffer,
                 ranges[index].start as u64,
-                *bytes as u64,
+                bytes as u64,
             );
         }
         let command_buffer = encoder.finish();
@@ -1861,13 +1838,12 @@ impl WebGpuContext {
         })
     }
 
-    /// Start a same-topology geometry replacement. Temporary buffers rewind to
-    /// their first occurrence and prepared outputs target the inactive slot.
+    /// Keep the active scratch cursors until preparation needs scratch or commits.
     pub(crate) fn begin_gxtb_geometry_update(&self) {
         self.geometry_buffers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .rewind();
+            .rewind_pending = true;
         let signature = *self
             .gxtb_geometry_signature
             .lock()
@@ -1880,51 +1856,60 @@ impl WebGpuContext {
         pool.pending = true;
     }
 
-    /// Restore the previous geometry identity after a fallible replacement step.
-    /// Resident graphs are already invalidated by a changed signature and will be
-    /// rebuilt from the active prepared-output slot on the next operation.
+    /// A staged coordinate update has not changed the active graph or its scratch.
     pub(crate) fn abort_gxtb_geometry_update(&self) {
-        self.geometry_buffers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .rewind();
         let previous = {
             let mut pool = self
                 .prepared_geometry_buffers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             pool.pending = false;
+            pool.finite_update = None;
             pool.previous_signature.take()
         };
-        *self
-            .gxtb_geometry_signature
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = previous;
-        self.reset_gxtb_scf_resident();
+        let untouched = {
+            let mut scratch = self.geometry_buffers.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let untouched = std::mem::take(&mut scratch.rewind_pending);
+            if !untouched {
+                scratch.rewind();
+            }
+            untouched
+        };
+        let mut current = self.gxtb_geometry_signature.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = *current != previous;
+        *current = previous;
+        drop(current);
+        if changed || !untouched {
+            self.reset_gxtb_scf_resident();
+        }
     }
 
-    /// Commit the prepared-output slot only after every fallible replacement
-    /// check has succeeded. A failed preparation leaves the active slot intact.
+    /// Publish new coordinates only after all fallible preparation succeeds.
     pub(crate) fn commit_gxtb_geometry_update(&self) {
         let mut pool = self
             .prepared_geometry_buffers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let committed = pool.pending;
-        if committed {
-            pool.pending = false;
-            pool.previous_signature = None;
+        if !pool.pending {
+            return;
         }
+        pool.pending = false;
+        pool.previous_signature = None;
+        let update = pool.finite_update.take();
         drop(pool);
-        if committed {
-            // A prepared Arc address can be recycled after the old runtime is
-            // dropped. Transactional geometry replacement is itself sufficient
-            // evidence of invalidation, independently of pointer identity.
-            *self
-                .gxtb_geometry_signature
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            self.reset_gxtb_scf_resident();
+        if let Some(update) = update {
+            update.commit(self);
+        }
+        // A replay changes every geometry product without changing buffer identity.
+        *self.gxtb_geometry_signature.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.reset_gxtb_scf_resident();
+        let mut scratch = self.geometry_buffers.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scratch.rewind_pending {
+            scratch.rewind();
         }
     }
 
@@ -1983,13 +1968,11 @@ impl WebGpuContext {
 
 mod block_jacobi;
 pub(crate) use block_jacobi::resident_block_jacobi_sweep_budget;
-// Test-only spectral and DIIS entry points remain for their owners to gate.
-#[allow(dead_code)]
 mod diis;
-#[allow(dead_code)]
 mod eigensolver;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_acp_pipeline.rs"]
 mod gxtb_acp_pipeline;
+#[cfg(test)]
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_h0_pipeline.rs"]
 mod gxtb_h0_pipeline;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_h1_field.rs"]
@@ -2052,6 +2035,49 @@ fn pod_slice_from_bytes<'a, T: Pod>(bytes: &'a [u8], len: usize, label: &str) ->
 
 fn pod_vec_from_bytes<T: Pod>(bytes: &[u8], len: usize, label: &str) -> Result<Vec<T>> {
     pod_slice_from_bytes::<T>(bytes, len, label).map(<[T]>::to_vec)
+}
+
+/// Cold molecular guesses read the constrained charge from the prepared EEQBC state.
+#[derive(Clone, Copy)]
+pub(crate) struct MolecularSeed<'a> {
+    pub(crate) one: &'a GxtbOneElectronResident,
+    pub(crate) eeqbc: bool,
+    pub(crate) moments: Option<&'a [f64]>,
+}
+
+impl MolecularSeed<'_> {
+    fn encode(
+        self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        mulliken: &gxtb_mulliken::GxtbMullikenGraph,
+    ) -> Result<()> {
+        let geometry = self.one.periodic_geometry.as_ref()
+            .filter(|g| g.finite_ranges.is_some())
+            .ok_or_else(|| Error::InvalidInput("missing molecular seed geometry".into()))?;
+        let retained = context.gxtb_potential.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let plan = retained.as_ref().and_then(|p| p.finite_plan.as_ref()).filter(|p| {
+            std::ptr::eq(p.geometry.as_ptr(), geometry.as_ref())
+        }).ok_or_else(|| Error::InvalidInput("molecular seed and potential geometry differ".into()))?;
+        let n = to_u32(mulliken.atom_count, "molecular seed atom count")?;
+        let moments = self.moments.map(|values| {
+            let packed = values.iter().map(|&v| v as f32).collect::<Vec<_>>();
+            if packed.len() != mulliken.atom_count || packed.iter().any(|v| !v.is_finite()) {
+                return Err(Error::InvalidInput("invalid molecular magnetic seed".into()));
+            }
+            context.create_storage("molecular magnetic seed", &packed)
+        }).transpose()?;
+        let params = context.create_uniform("molecular initial populations",
+            &[n, u32::from(self.eeqbc), u32::from(moments.is_some()), 0]);
+        context.encode_dispatch(encoder, find_kernel("gxtb_molecular_seed_main")?, &[
+            (5, &mulliken.reference_shell), (6, &mulliken.reference_atom),
+            (7, &mulliken.shell_output), (8, &mulliken.atom_output),
+            (9, &params), (10, geometry.descriptors.eeqbc_states()), (11, &plan.laws),
+            (12, moments.as_ref().unwrap_or(&mulliken.reference_atom)),
+        ], [n.div_ceil(64), 1, 1]);
+        Ok(())
+    }
 }
 
 /// Average the f32 rounding asymmetry out of a downloaded symmetric matrix.

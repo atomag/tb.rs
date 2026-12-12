@@ -64,7 +64,7 @@ use crate::xtb::h0::{
     apply_gxtb_h0_local_centered_anisotropy_field, gxtb_h0_anisotropy_field, CoreHamiltonian,
 };
 use crate::xtb::qvszp::{
-    gxtb_h0_qvszp_effective_charges, gxtb_qvszp_basis_table,
+    gxtb_h0_qvszp_effective_charges, shared_gxtb_basis_table,
     gxtb_qvszp_effective_charge_parameters, qvszp_coordination_numbers_with_translations,
     qvszp_effective_charges, QvszpBasisTable, QvszpEffectiveChargeParameters,
 };
@@ -484,35 +484,69 @@ impl<'a> CoordinationView<'a> {
     }
 }
 
+// The public host descriptor includes electronegativity weighting. The resident
+// revD4 energy uses its own unweighted CN and never requests this descriptor.
+#[derive(Debug, Clone)]
+enum D4Coordination {
+    Ready(Array1<Real>),
+    Deferred {
+        source: Arc<(Structure, Array2<Real>)>,
+        values: std::sync::OnceLock<Array1<Real>>,
+    },
+}
+
+impl D4Coordination {
+    fn values(&self) -> &Array1<Real> {
+        match self {
+            Self::Ready(values) => values,
+            Self::Deferred { source, values } => values.get_or_init(|| {
+                gxtb_d4s_rev_coordination_numbers(&source.0, source.1.view())
+                    .expect("validated g-xTB descriptor geometry")
+            }),
+        }
+    }
+}
+
+impl PartialEq for D4Coordination {
+    fn eq(&self, other: &Self) -> bool {
+        self.values() == other.values()
+    }
+}
+
 /// Owned g-xTB CN state with one array per paper-defined CN parametrization.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoordinationChannels {
     eeqbc: Array1<Real>,
     qvszp: Array1<Real>,
     internal: Arc<Array1<Real>>,
-    d4s_rev: Array1<Real>,
+    d4s_rev: D4Coordination,
 }
 
 impl CoordinationChannels {
     fn from_input_with_internal_owner(
-        input: CoordinationView<'_>,
+        eeqbc: &[Real],
+        qvszp: &[Real],
+        internal: &[Real],
+        d4s_rev: D4Coordination,
         natoms: usize,
         internal_owner: Option<Arc<Array1<Real>>>,
     ) -> Result<Self> {
-        validate_cn_channel("EEQBC coordination numbers", input.eeqbc, natoms)?;
-        validate_cn_channel("q-vSZP coordination numbers", input.qvszp, natoms)?;
+        validate_cn_channel("EEQBC coordination numbers", eeqbc, natoms)?;
+        validate_cn_channel("q-vSZP coordination numbers", qvszp, natoms)?;
         validate_cn_channel(
             "internal g-xTB coordination numbers",
-            input.internal,
+            internal,
             natoms,
         )?;
-        validate_cn_channel("D4S-rev coordination numbers", input.d4s_rev, natoms)?;
+        if let D4Coordination::Ready(values) = &d4s_rev {
+            validate_cn_channel("D4S-rev coordination numbers", values.as_slice().unwrap(), natoms)?;
+        }
         Ok(Self {
-            eeqbc: Array1::from_vec(input.eeqbc.to_vec()),
-            qvszp: Array1::from_vec(input.qvszp.to_vec()),
+            eeqbc: Array1::from_vec(eeqbc.to_vec()),
+            qvszp: Array1::from_vec(qvszp.to_vec()),
             internal: internal_owner
-                .unwrap_or_else(|| Arc::new(Array1::from_vec(input.internal.to_vec()))),
-            d4s_rev: Array1::from_vec(input.d4s_rev.to_vec()),
+                .unwrap_or_else(|| Arc::new(Array1::from_vec(internal.to_vec()))),
+            d4s_rev,
         })
     }
 
@@ -536,6 +570,7 @@ impl CoordinationChannels {
 
     pub fn d4s_rev(&self) -> &[Real] {
         self.d4s_rev
+            .values()
             .as_slice()
             .expect("owned D4S-rev CN array is contiguous")
     }
@@ -1445,6 +1480,10 @@ pub struct PreparedSystem {
     pub one_electron: Hamiltonian,
     #[cfg(feature = "webgpu")]
     pub(crate) device_one_electron: Option<crate::scf::f32_native::GxtbOneElectronResident>,
+    /// The finite device basis and both charge derivatives share one normalization.
+    #[cfg(feature = "webgpu")]
+    pub(crate) molecular_basis_derivatives:
+        Option<std::sync::Arc<crate::scf::f32_native::MolecularBasisDerivatives>>,
     /// Atom-resolved main-text Eq. 13 / SI Eq. 15 frozen-core increments.
     pub atomic_increment_energies: Array1<Real>,
     /// Retained atom-resolved SI Sec. 1.6 pre-SCF repulsion reference.
@@ -1946,6 +1985,10 @@ fn gxtb_sum_component_focks(
     total
 }
 
+#[cfg(feature = "webgpu")]
+#[path = "model/resident.rs"]
+mod resident;
+
 impl Model {
     pub fn from_gxtb_tables(structure: &Structure) -> Result<Self> {
         // Production g-xTB binary parity uses the closed ARM64/x64 EEQBC2025
@@ -2150,7 +2193,9 @@ impl Model {
         #[cfg(not(target_arch = "wasm32"))]
         context.prewarm_resident_gxtb_pipelines();
         let translations = match structure.periodic {
-            PeriodicBoundary::None => Array2::zeros((1, 3)),
+            PeriodicBoundary::None => {
+                return self.prepare_finite_device(structure, derivative_capability, context);
+            }
             PeriodicBoundary::Bulk => {
                 self.gamma_exchange_truncation.ok_or_else(|| Error::InvalidInput(
                     "resident Gamma preparation requires explicit fixed exchange radii".into(),
@@ -2551,18 +2596,26 @@ impl Model {
             &mut cache,
         )?;
         mark_stage!("eeqbc");
+        #[cfg(feature = "webgpu")]
+        let defer_d4 = webgpu.is_some();
+        #[cfg(not(feature = "webgpu"))]
+        let defer_d4 = false;
         let (state, internal_coordination_derivatives) = self
             .pre_scf_state_from_solved_eeqbc_with_derivative_capability(
                 structure,
                 translations.view(),
                 &cache,
                 derivative_capability,
+                defer_d4,
             )?;
         mark_stage!("descriptor_state");
-        let h0_basis =
-            self.h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
-        let acp_basis = self
-            .qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
+        let reference_bases = || -> Result<_> {
+            Ok((
+                self.h0_qvszp_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?,
+                self.qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?,
+            ))
+        };
+        let (h0_basis, acp_basis) = reference_bases()?;
         mark_stage!("dual_bases");
         #[cfg(feature = "webgpu")]
         let mut device_one_electron = None;
@@ -2590,11 +2643,9 @@ impl Model {
             #[cfg(feature = "webgpu")]
             {
                 if let Some(context) = webgpu {
-                    let buffers = if structure.periodic == PeriodicBoundary::Bulk {
-                        context.prepare_periodic_one_electron_f32(self, structure, &state, &h0_basis, &acp_basis)?
-                    } else {
-                        context.gxtb_prepared_one_electron_buffers_f32(structure, &state, &h0_basis, &acp_basis)?
-                    };
+                    let buffers = context.prepare_periodic_one_electron_f32(
+                        self, structure, &h0_basis, &acp_basis,
+                    )?;
                     device_one_electron = Some(buffers);
                     Some(())
                 } else {
@@ -2775,6 +2826,8 @@ impl Model {
             one_electron,
             #[cfg(feature = "webgpu")]
             device_one_electron,
+            #[cfg(feature = "webgpu")]
+            molecular_basis_derivatives: None,
             atomic_increment_energies,
             repulsion_energies,
             atomic_increment_energy,
@@ -3191,12 +3244,11 @@ impl Model {
         translations: ArrayView2<'_, Real>,
         cache: &RuntimeCache,
         derivative_capability: ResponseLevel,
+        defer_d4: bool,
     ) -> Result<(AtomicEnvironment, Option<CoordinationDerivatives>)> {
         let positions = self.positions_from_structure(structure)?;
         let qvszp_coordination_numbers =
             qvszp_coordination_numbers_with_translations(structure, translations)?;
-        let d4s_rev_coordination_numbers =
-            gxtb_d4s_rev_coordination_numbers(structure, translations)?;
         let internal_derivatives = match derivative_capability {
             ResponseLevel::EnergyOnly => None,
             ResponseLevel::NuclearDerivatives => {
@@ -3228,26 +3280,31 @@ impl Model {
             qvszp_coordination_numbers.as_slice().ok_or_else(|| {
                 Error::InvalidInput("g-xTB q-vSZP coordination numbers are not contiguous".into())
             })?;
-        let d4s_rev_coordination_numbers =
-            d4s_rev_coordination_numbers.as_slice().ok_or_else(|| {
-                Error::InvalidInput("g-xTB D4S-rev coordination numbers are not contiguous".into())
-            })?;
+        let d4 = if defer_d4 {
+            if structure.natoms == 0 || self.atomic_numbers().iter()
+                .any(|&z| !(1..=D4S_REV_CN_MAX_ATOMIC_NUMBER).contains(&z))
+            {
+                return Err(Error::InvalidInput("invalid resident D4 descriptor species".into()));
+            }
+            let source = internal_derivatives.as_ref().and_then(|cn| cn.source.clone())
+                .unwrap_or_else(|| Arc::new((structure.clone(), translations.to_owned())));
+            D4Coordination::Deferred { source, values: std::sync::OnceLock::new() }
+        } else {
+            D4Coordination::Ready(gxtb_d4s_rev_coordination_numbers(structure, translations)?)
+        };
         let qvszp_parameters = gxtb_qvszp_effective_charge_parameters();
-        let state = self.pre_scf_state_from_parts_with_internal_owner(
+        let channels = CoordinationChannels::from_input_with_internal_owner(
+            eeqbc_coordination_numbers, qvszp_coordination_numbers, internal_coordination_numbers,
+            d4, self.atom_map.natoms(),
+            internal_derivatives.as_ref().map(CoordinationDerivatives::shared_coordination_numbers),
+        )?;
+        let state = self.pre_scf_state_with_channels(
             positions.view(),
             translations,
-            CoordinationView {
-                eeqbc: eeqbc_coordination_numbers,
-                qvszp: qvszp_coordination_numbers,
-                internal: internal_coordination_numbers,
-                d4s_rev: d4s_rev_coordination_numbers,
-            },
+            channels,
             eeqbc_charges,
             eeqbc_charges,
             &qvszp_parameters,
-            internal_derivatives
-                .as_ref()
-                .map(CoordinationDerivatives::shared_coordination_numbers),
         )?;
         Ok((state, internal_derivatives))
     }
@@ -3261,26 +3318,30 @@ impl Model {
         eeqbc_charges: &[Real],
         qvszp_effective_charge_parameters: &[QvszpEffectiveChargeParameters],
     ) -> Result<AtomicEnvironment> {
-        self.pre_scf_state_from_parts_with_internal_owner(
+        let input = coordination_number_input;
+        let channels = CoordinationChannels::from_input_with_internal_owner(
+            input.eeqbc, input.qvszp, input.internal,
+            D4Coordination::Ready(Array1::from_vec(input.d4s_rev.to_vec())),
+            self.atom_map.natoms(), None,
+        )?;
+        self.pre_scf_state_with_channels(
             positions,
             translations,
-            coordination_number_input,
+            channels,
             qvszp_charges,
             eeqbc_charges,
             qvszp_effective_charge_parameters,
-            None,
         )
     }
 
-    fn pre_scf_state_from_parts_with_internal_owner(
+    fn pre_scf_state_with_channels(
         &self,
         positions: ArrayView2<'_, Real>,
         translations: ArrayView2<'_, Real>,
-        coordination_number_input: CoordinationView<'_>,
+        coordination_numbers: CoordinationChannels,
         qvszp_charges: &[Real],
         eeqbc_charges: &[Real],
         qvszp_effective_charge_parameters: &[QvszpEffectiveChargeParameters],
-        internal_owner: Option<Arc<Array1<Real>>>,
     ) -> Result<AtomicEnvironment> {
         let natoms = self.atom_map.natoms();
         if positions.nrows() != natoms || positions.ncols() != 3 {
@@ -3304,11 +3365,6 @@ impl Model {
             ));
         }
 
-        let coordination_numbers = CoordinationChannels::from_input_with_internal_owner(
-            coordination_number_input,
-            natoms,
-            internal_owner,
-        )?;
         validate_atom_vector("q-vSZP charges", qvszp_charges, natoms)?;
         validate_atom_vector("EEQBC charges", eeqbc_charges, natoms)?;
 
@@ -3434,6 +3490,47 @@ impl Model {
             eeqbc_charges,
             repulsion,
         ))
+    }
+
+    // The explicit molecular reference uses EEQBC charges and the distinct
+    // internal CN channel. Match the atomwise reduction in CPU preparation.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn finite_classical_repulsion(
+        &self,
+        structure: &Structure,
+        state: &AtomicEnvironment,
+    ) -> Result<Real> {
+        let positions = state.positions();
+        let translations = state.translations();
+        let mut cache = self.new_cache();
+        self.solve_eeqbc2025_for_structure(
+            structure,
+            ChargeEquilibrationInput {
+                positions,
+                translations,
+                external_potential: None,
+                total_charge: structure.total_charge,
+            },
+            &mut cache,
+        )?;
+        let charges = std::mem::take(&mut cache.eeqbc2025.charges);
+        let internal = gxtb_internal_coordination_numbers(structure, translations)?;
+        let mut energies = Array1::zeros(structure.natoms);
+        self.repulsion_energy_atomwise(
+            RepulsionInput {
+                positions,
+                translations,
+                coordination_numbers: internal.as_slice().ok_or_else(|| {
+                    Error::InvalidInput("g-xTB internal coordination numbers are not contiguous".into())
+                })?,
+                charges: charges.as_slice().ok_or_else(|| {
+                    Error::InvalidInput("g-xTB cached EEQBC charges are not contiguous".into())
+                })?,
+            },
+            &mut cache,
+            energies.as_slice_mut().expect("owned g-xTB repulsion energy array is contiguous"),
+        )?;
+        Ok(energies.sum())
     }
 
     pub fn repulsion_energy_from_pre_scf_state(
@@ -3657,8 +3754,8 @@ impl Model {
         structure: &Structure,
         state: &AtomicEnvironment,
     ) -> Result<BasisSet> {
-        let table = gxtb_qvszp_basis_table();
-        self.qvszp_basis_set_from_pre_scf_state(structure, &table, state)
+        let table = shared_gxtb_basis_table();
+        self.qvszp_basis_set_from_pre_scf_state(structure, table, state)
     }
 
     /// Lower the normal q-vSZP descriptor basis used by ACP `get_acp`.
@@ -3684,8 +3781,8 @@ impl Model {
         structure: &Structure,
         state: &AtomicEnvironment,
     ) -> Result<BasisSet> {
-        let table = gxtb_qvszp_basis_table();
-        self.qvszp_descriptor_basis_set_from_pre_scf_state(structure, &table, state)
+        let table = shared_gxtb_basis_table();
+        self.qvszp_descriptor_basis_set_from_pre_scf_state(structure, table, state)
     }
 
     pub fn h0_qvszp_basis_set_from_pre_scf_state(
@@ -3706,8 +3803,8 @@ impl Model {
         structure: &Structure,
         state: &AtomicEnvironment,
     ) -> Result<BasisSet> {
-        let table = gxtb_qvszp_basis_table();
-        self.h0_qvszp_basis_set_from_pre_scf_state(structure, &table, state)
+        let table = shared_gxtb_basis_table();
+        self.h0_qvszp_basis_set_from_pre_scf_state(structure, table, state)
     }
 
     /// Build the first SCC-facing g-xTB shell-TB runtime from pre-SCF state.

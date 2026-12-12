@@ -68,9 +68,22 @@ struct GaussianPrimitive
 [[vk::binding(1, 0)]] StructuredBuffer<GaussianShell> shells;
 [[vk::binding(2, 0)]] StructuredBuffer<GaussianPrimitive> primitives;
 [[vk::binding(3, 0)]] StructuredBuffer<uint> shell_offsets;
-[[vk::binding(4, 0)]] StructuredBuffer<float4> positions;
+[[vk::binding(4, 0)]] StructuredBuffer<float4> periodic_data;
 [[vk::binding(5, 0)]] RWStructuredBuffer<float> overlap_values;
 [[vk::binding(6, 0)]] StructuredBuffer<float4> images;
+
+#include "common/periodic_geometry.slang"
+
+float3 projector_displacement(uint row, uint col)
+{
+    // Only the finite resident producer marks the central image and supplies both coordinate words.
+    if (images[0].w == 1.0)
+    {
+        let parts = periodic_displacement(row, col, 0u);
+        return parts[0] + parts[1];
+    }
+    return periodic_data[col].xyz - periodic_data[row].xyz;
+}
 
 groupshared float cartesian_overlap[100];
 groupshared bool workgroup_pair_active;
@@ -298,7 +311,7 @@ void gxtb_overlap_shell_pair_positions_main(uint3 workgroup_id : SV_GroupID,
     if (local_index == 0u)
     {
         var pair_is_active = false;
-        let base_displacement = positions[col_shell.w].xyz - positions[row_shell.w].xyz;
+        let base_displacement = projector_displacement(row_shell.w, col_shell.w);
         for (var image = 0u; image < params.image_count; image += 1u)
         {
             let displacement = base_displacement + images[image].xyz;
@@ -366,7 +379,7 @@ void gxtb_overlap_shell_pair_positions_main(uint3 workgroup_id : SV_GroupID,
         let lj = cartesian_exponents(row_shell.z, cart_row);
         let li = cartesian_exponents(col_shell.z, cart_col);
         var value = 0.0;
-        let base_displacement = positions[col_shell.w].xyz - positions[row_shell.w].xyz;
+        let base_displacement = projector_displacement(row_shell.w, col_shell.w);
         for (var image = 0u; image < params.image_count; image += 1u)
         {
             let displacement = base_displacement + images[image].xyz;

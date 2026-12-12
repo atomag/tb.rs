@@ -427,8 +427,8 @@ enum FixtureSystem {
 impl FixtureSystem {
     fn set_dispersion(&mut self, dispersion: DispersionCorrection) {
         match self {
-            Self::Gfn2(system) => system.dispersion = dispersion,
-            Self::Gxtb(system) => system.dispersion = dispersion,
+            Self::Gfn2(system) => system.dispersion = dispersion.into(),
+            Self::Gxtb(system) => system.dispersion = dispersion.into(),
         }
     }
 

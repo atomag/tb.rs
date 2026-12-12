@@ -6,7 +6,7 @@ authors.workspace = true
 license = "LGPL-3.0-or-later AND Apache-2.0 AND MPL-2.0"
 repository.workspace = true
 publish = false
-description = "Validated WGSL and optional source-free SPIR-V catalog"
+description = "Validated native SPIR-V and portable WGSL compute shader catalog"
 
 [lints]
 workspace = true
@@ -17,4 +17,7 @@ precompiled-shaders = ["naga/spv-out"]
 external-shader-pack = ["precompiled-shaders"]
 
 [build-dependencies]
-naga = { workspace = true, features = ["wgsl-in"] }
+naga = { workspace = true, features = ["spv-in", "wgsl-in"] }
+
+[dev-dependencies]
+naga = { workspace = true, features = ["msl-out", "spv-in", "spv-out"] }

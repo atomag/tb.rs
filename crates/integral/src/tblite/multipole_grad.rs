@@ -1441,187 +1441,61 @@ pub fn multipole_grad_cgto_h0_weighted_contract_spd_into(
     dcni: &mut Real,
     dcnj: &mut Real,
 ) {
+    multipole_grad_and_coefficient_adjoints_spd_into(
+        cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j,
+        cart_dstmp_coeff, cart_density, hij, dhdcni, dhdcnj, dsv, d_g, dcni, dcnj, None,
+    );
+}
+
+/// The nuclear gradient and both coefficient adjoints share each screened
+/// primitive pair and its one-dimensional moments. Return adjoints in (j, i) order.
+#[allow(clippy::too_many_arguments)]
+pub fn multipole_grad_and_coefficient_adjoints_spd_into(
+    cgtoj: &Cgto,
+    cgtoi: &Cgto,
+    r2: Real,
+    vec: &[Real; 3],
+    intcut: Real,
+    vdp_i: &[Real; 3],
+    vdp_j: &[Real; 3],
+    vqp_i: &[Real; 6],
+    vqp_j: &[Real; 6],
+    cart_dstmp_coeff: &[Real],
+    cart_density: &[Real],
+    hij: Real,
+    dhdcni: Real,
+    dhdcnj: Real,
+    dsv: &[Real; 3],
+    d_g: &mut [Real; 3],
+    dcni: &mut Real,
+    dcnj: &mut Real,
+    derivatives: Option<(&Cgto, &Cgto)>,
+) -> (Real, Real) {
+    if let Some((dj, di)) = derivatives {
+        debug_assert_eq!(dj.angular, cgtoj.angular);
+        debug_assert_eq!(di.angular, cgtoi.angular);
+        debug_assert_eq!(dj.exponents, cgtoj.exponents);
+        debug_assert_eq!(di.exponents, cgtoi.exponents);
+    }
+    macro_rules! contract {
+        ($j:literal, $i:literal, $rows:literal, $cols:literal) => {
+            multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<$j, $i, $rows, $cols>(
+                cgtoj, cgtoi, r2, vec, intcut, vdp_i, vdp_j, vqp_i, vqp_j,
+                cart_dstmp_coeff, cart_density, hij, dhdcni, dhdcnj, dsv, d_g, dcni, dcnj,
+                derivatives,
+            )
+        };
+    }
     match (cgtoj.angular, cgtoi.angular) {
-        (0, 0) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<0, 0, 1, 1>(
-            cgtoj,
-            cgtoi,
-            r2,
-            vec,
-            intcut,
-            vdp_i,
-            vdp_j,
-            vqp_i,
-            vqp_j,
-            cart_dstmp_coeff,
-            cart_density,
-            hij,
-            dhdcni,
-            dhdcnj,
-            dsv,
-            d_g,
-            dcni,
-            dcnj,
-        ),
-        (0, 1) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<0, 1, 1, 3>(
-            cgtoj,
-            cgtoi,
-            r2,
-            vec,
-            intcut,
-            vdp_i,
-            vdp_j,
-            vqp_i,
-            vqp_j,
-            cart_dstmp_coeff,
-            cart_density,
-            hij,
-            dhdcni,
-            dhdcnj,
-            dsv,
-            d_g,
-            dcni,
-            dcnj,
-        ),
-        (0, 2) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<0, 2, 1, 6>(
-            cgtoj,
-            cgtoi,
-            r2,
-            vec,
-            intcut,
-            vdp_i,
-            vdp_j,
-            vqp_i,
-            vqp_j,
-            cart_dstmp_coeff,
-            cart_density,
-            hij,
-            dhdcni,
-            dhdcnj,
-            dsv,
-            d_g,
-            dcni,
-            dcnj,
-        ),
-        (1, 0) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<1, 0, 3, 1>(
-            cgtoj,
-            cgtoi,
-            r2,
-            vec,
-            intcut,
-            vdp_i,
-            vdp_j,
-            vqp_i,
-            vqp_j,
-            cart_dstmp_coeff,
-            cart_density,
-            hij,
-            dhdcni,
-            dhdcnj,
-            dsv,
-            d_g,
-            dcni,
-            dcnj,
-        ),
-        (1, 1) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<1, 1, 3, 3>(
-            cgtoj,
-            cgtoi,
-            r2,
-            vec,
-            intcut,
-            vdp_i,
-            vdp_j,
-            vqp_i,
-            vqp_j,
-            cart_dstmp_coeff,
-            cart_density,
-            hij,
-            dhdcni,
-            dhdcnj,
-            dsv,
-            d_g,
-            dcni,
-            dcnj,
-        ),
-        (1, 2) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<1, 2, 3, 6>(
-            cgtoj,
-            cgtoi,
-            r2,
-            vec,
-            intcut,
-            vdp_i,
-            vdp_j,
-            vqp_i,
-            vqp_j,
-            cart_dstmp_coeff,
-            cart_density,
-            hij,
-            dhdcni,
-            dhdcnj,
-            dsv,
-            d_g,
-            dcni,
-            dcnj,
-        ),
-        (2, 0) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<2, 0, 6, 1>(
-            cgtoj,
-            cgtoi,
-            r2,
-            vec,
-            intcut,
-            vdp_i,
-            vdp_j,
-            vqp_i,
-            vqp_j,
-            cart_dstmp_coeff,
-            cart_density,
-            hij,
-            dhdcni,
-            dhdcnj,
-            dsv,
-            d_g,
-            dcni,
-            dcnj,
-        ),
-        (2, 1) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<2, 1, 6, 3>(
-            cgtoj,
-            cgtoi,
-            r2,
-            vec,
-            intcut,
-            vdp_i,
-            vdp_j,
-            vqp_i,
-            vqp_j,
-            cart_dstmp_coeff,
-            cart_density,
-            hij,
-            dhdcni,
-            dhdcnj,
-            dsv,
-            d_g,
-            dcni,
-            dcnj,
-        ),
-        (2, 2) => multipole_grad_cgto_h0_weighted_contract_spd_pair_into::<2, 2, 6, 6>(
-            cgtoj,
-            cgtoi,
-            r2,
-            vec,
-            intcut,
-            vdp_i,
-            vdp_j,
-            vqp_i,
-            vqp_j,
-            cart_dstmp_coeff,
-            cart_density,
-            hij,
-            dhdcni,
-            dhdcnj,
-            dsv,
-            d_g,
-            dcni,
-            dcnj,
-        ),
+        (0, 0) => contract!(0, 0, 1, 1),
+        (0, 1) => contract!(0, 1, 1, 3),
+        (0, 2) => contract!(0, 2, 1, 6),
+        (1, 0) => contract!(1, 0, 3, 1),
+        (1, 1) => contract!(1, 1, 3, 3),
+        (1, 2) => contract!(1, 2, 3, 6),
+        (2, 0) => contract!(2, 0, 6, 1),
+        (2, 1) => contract!(2, 1, 6, 3),
+        (2, 2) => contract!(2, 2, 6, 6),
         _ => unreachable!("direct H0 weighted contraction is specialized for s/p/d shells"),
     }
 }
@@ -2023,7 +1897,9 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
     d_g: &mut [Real; 3],
     dcni: &mut Real,
     dcnj: &mut Real,
-) {
+    derivatives: Option<(&Cgto, &Cgto)>,
+) -> (Real, Real) {
+    let mut adjoints = (0.0, 0.0);
     debug_assert_eq!(cgtoj.angular, ANGULAR_J);
     debug_assert_eq!(cgtoi.angular, ANGULAR_I);
     debug_assert_eq!(cart_dstmp_coeff.len(), CART_ROWS * CART_COLS);
@@ -2053,8 +1929,8 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
     let exponents_j = &cgtoj.exponents[..cgtoj.nprim];
     let coefficients_j = &cgtoj.coefficients[..cgtoj.nprim];
 
-    for (&ai, &ci) in exponents_i.iter().zip(coefficients_i) {
-        for (&aj, &cj) in exponents_j.iter().zip(coefficients_j) {
+    for (i, (&ai, &ci)) in exponents_i.iter().zip(coefficients_i).enumerate() {
+        for (j, (&aj, &cj)) in exponents_j.iter().zip(coefficients_j).enumerate() {
             let eab = ai + aj;
             let oab: Real = 1.0 / eab;
             let est = ai * aj * r2 * oab;
@@ -2071,6 +1947,9 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
                 *value = overlap_1d(l, eab);
             }
             let cc = ci * cj * pre;
+            let factors = derivatives.map(|(dj, di)| {
+                (ci * dj.coefficients[j] * pre, di.coefficients[i] * cj * pre)
+            });
 
             let mut one_dim = [[[H0OneDimMoment::default(); 3]; 3]; 3];
             for dim in 0..3 {
@@ -2094,6 +1973,12 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
 
                     let (x, y, z) = spd_one_dim_moments(&one_dim, li, lj);
 
+                    if let Some((dj, di)) = factors {
+                        let (s, v) = h0_weighted_multipole_value_from_1d(x, y, z, &weighted_coeff);
+                        let value = a_weight * s - p_weight * v;
+                        adjoints.0 += dj * value;
+                        adjoints.1 += di * value;
+                    }
                     let scaled_s = accumulate_h0_weighted_products_from_1d(
                         x,
                         y,
@@ -2112,6 +1997,7 @@ fn multipole_grad_cgto_h0_weighted_contract_spd_pair_into<
             }
         }
     }
+    adjoints
 }
 
 /// Test oracle for the H0 derivative kernel with potential weights materialized.
@@ -3388,6 +3274,21 @@ mod tests {
                         direct_workspace.cart_dstmp_coeff(),
                         direct_workspace.cart_density(),
                     );
+                let mut fused = [0.0; 3];
+                let mut separate = [0.0; 3];
+                let adjoints = multipole_grad_and_coefficient_adjoints_spd_into(
+                    &cgtoj, &cgtoi, r2, &vec, intcut, &vdp_i, &vdp_j, &vqp_i, &vqp_j,
+                    direct_workspace.cart_dstmp_coeff(), direct_workspace.cart_density(),
+                    0.0, 0.0, 0.0, &[0.0; 3], &mut fused, &mut 0.0, &mut 0.0,
+                    Some((&derivative_cgtoj, &derivative_cgtoi)),
+                );
+                multipole_grad_cgto_h0_weighted_contract_spd_into(
+                    &cgtoj, &cgtoi, r2, &vec, intcut, &vdp_i, &vdp_j, &vqp_i, &vqp_j,
+                    direct_workspace.cart_dstmp_coeff(), direct_workspace.cart_density(),
+                    0.0, 0.0, 0.0, &[0.0; 3], &mut separate, &mut 0.0, &mut 0.0,
+                );
+                assert_eq!(adjoints, (actual_j, actual_i));
+                assert_eq!(fused, separate);
                 assert!(
                     (actual_j - expected_j).abs() < 3.0e-12,
                     "angular_j={angular_j} angular_i={angular_i} row derivative direct={actual_j:.16e} materialized={expected_j:.16e}"

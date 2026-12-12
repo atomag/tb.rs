@@ -239,5 +239,13 @@ void gxtb_d4_geometry_neutral_main(uint3 id : SV_DispatchThreadID, uint3 grid : 
     atom.position = float4(s.position_internal.xyz, 0.0);
     atom.descriptor = float4(s.rep1.y, 0.0, s.rep1.z, 0.0);
     atom.coefficients = s.d4_charge;
+    // Finite coordinates use position.xyz and adjoint.xyz for the first
+    // two words. The three w lanes carry the signed tails in x,y,z order.
+    if (params.counts.z != 0u)
+    {
+        atom.position.w = s.position_internal.w;
+        atom.adjoint = s.rep0;
+        atom.descriptor.w = s.rep1.w;
+    }
     d4_atoms[i] = atom;
 }

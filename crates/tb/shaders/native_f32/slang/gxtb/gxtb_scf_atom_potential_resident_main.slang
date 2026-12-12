@@ -71,6 +71,8 @@ float damping(float amplitude, float slope, float distance, float reference)
     return 0.5 * amplitude * (1.0 - portable_erf(-slope * (distance - reference)));
 }
 
+#include "common/aes_radial.slang"
+
 float3 quadrupole_vector(float4 q0, float4 q1, float3 v)
 {
     return float3(q0.x * v.x + q0.y * v.y + q0.w * v.z, q0.y * v.x + q0.z * v.y + q1.x * v.z,
@@ -99,6 +101,7 @@ FloatArray6 trace_shape(float4 q0, float4 q1)
 }
 
 groupshared float4 shared_pos[64];
+groupshared float4 shared_low[64];
 groupshared AtomMullikenState shared_atom[64];
 groupshared float shared_resp[64];
 
@@ -110,11 +113,14 @@ void gxtb_scf_atom_potential_resident_main(uint3 gid : SV_DispatchThreadID, uint
     let is_valid_target = target_atom < params.atom_count;
 
     var target_pos = float3(0.0);
+    var target_low = float3(0.0);
+    let prepared = params.reserved0 != 0u;
     AtomMullikenState target_state = (AtomMullikenState)0;
     var target_resp = 0.0;
     if (is_valid_target)
     {
         target_pos = positions[target_atom].xyz;
+        if (prepared) { target_low = positions[params.atom_count + target_atom].xyz; }
         target_state = atoms[target_atom];
         target_resp = dipole_response[target_atom];
     }
@@ -133,6 +139,7 @@ void gxtb_scf_atom_potential_resident_main(uint3 gid : SV_DispatchThreadID, uint
         if (load_atom < params.atom_count)
         {
             shared_pos[lane] = positions[load_atom];
+            if (prepared) { shared_low[lane] = positions[params.atom_count + load_atom]; }
             shared_atom[lane] = atoms[load_atom];
             shared_resp[lane] = dipole_response[load_atom];
         }
@@ -172,27 +179,24 @@ void gxtb_scf_atom_potential_resident_main(uint3 gid : SV_DispatchThreadID, uint
                 let response_i = select(target_is_i, target_resp, src_resp);
                 let response_j = select(target_is_i, src_resp, target_resp);
 
-                let rvec = pos_j - pos_i;
+                var rvec = pos_j - pos_i;
+                if (prepared)
+                {
+                    let low = shared_low[local_src].xyz;
+                    rvec = aes_delta(pos_j, pos_i, select(target_is_i, low, target_low),
+                                     select(target_is_i, target_low, low));
+                }
                 let r2 = dot(rvec, rvec);
-                if (r2 <= 1.0e-20)
+                if (!prepared && r2 <= 1.0e-20)
                 {
                     continue;
                 }
-                let r = sqrt(r2);
-                let r3 = r * r2;
-                let r5 = r3 * r2;
-                let r7 = r5 * r2;
-                let r9 = r7 * r2;
-                let reference = reference_distance[i * params.atom_count + j];
-                let f3 = damping(params.amplitudes.x, params.slopes.x, r, reference);
-                let f5 = damping(params.amplitudes.y, params.slopes.y, r, reference);
-                let f7 = damping(params.amplitudes.z, params.slopes.z, r, reference);
-                let f9 = damping(params.amplitudes.w, params.slopes.w, r, reference);
-                let sd = params.weights0.x * f3 / r3;
-                let dd = params.weights0.y * f5 / r5;
-                let sq = params.weights0.z * f5 / r5;
-                let dq = params.weights0.w * f7 / r7;
-                let qq = params.weights1.x * f9 / (3.0 * r9);
+                let f = aes_radial(i, j, r2);
+                let sd = f.sd;
+                let dd = f.dd;
+                let sq = f.sq;
+                let dq = f.dq;
+                let qq = f.qq;
 
                 let qi = atom_i.charge_magnet.x;
                 let qj = atom_j.charge_magnet.x;

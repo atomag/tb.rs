@@ -6,11 +6,17 @@ mod anisotropy_response;
 mod cn_response;
 #[path = "gxtb_direct_d4_response.rs"]
 mod d4_response;
+#[path = "gxtb_finite_potential_response.rs"]
+mod finite_potential_response;
 pub(crate) use d4_response::PeriodicD4;
 #[path = "gxtb_direct_descriptor_response.rs"]
 mod descriptor_response;
 #[path = "gxtb_direct_h0_response.rs"]
 mod h0_response;
+#[path = "gxtb_direct_endpoints.rs"]
+mod endpoints;
+#[cfg(test)]
+pub(super) use endpoints::assert_molecular_windows;
 #[path = "gxtb_direct_image_directory.rs"]
 mod image_directory;
 #[path = "gxtb_direct_acp_response.rs"]
@@ -107,10 +113,16 @@ pub(crate) struct PeriodicDescriptors {
 impl PeriodicDescriptors {
     pub(crate) fn new(context: &WebGpuContext, model: &Model, structure: &Structure,
         cn: &wgpu::Buffer, geometry: &wgpu::Buffer) -> Result<Self> {
-        let lattice = &structure.lattice.as_ref().ok_or_else(|| Error::InvalidInput("missing descriptor cell".into()))?.vectors;
-        let cell = std::array::from_fn(|col| [lattice[(0,col)] as f32,lattice[(1,col)] as f32,lattice[(2,col)] as f32,0.0]);
+        let cell = if structure.periodic == mctc::io::PeriodicBoundary::None {
+            [[0.0; 4]; 3]
+        } else {
+            let lattice = &structure.lattice.as_ref().ok_or_else(|| Error::InvalidInput("missing descriptor cell".into()))?.vectors;
+            std::array::from_fn(|col| [lattice[(0,col)] as f32,lattice[(1,col)] as f32,lattice[(2,col)] as f32,0.0])
+        };
         let mut build = Recorder::new(context)?;
-        let primal = descriptor_response::Descriptors::prepare(&mut build, model, structure, cell, cn, geometry)?;
+        let primal = descriptor_response::Descriptors::prepare(
+            &mut build, model, structure, cell, cn, geometry,
+        )?;
         Ok(Self { primal, status: build.status, steps: build.steps })
     }
 
@@ -118,9 +130,15 @@ impl PeriodicDescriptors {
         for step in &self.steps { step.encode(context, encoder); }
     }
 
+    // Each finite basis record holds [q, CN, q, qeff] and [k0, k1, k2, k3].
     pub(crate) fn h0_atoms(&self) -> &wgpu::Buffer { &self.primal.basis_atoms[1] }
     pub(crate) fn normal_atoms(&self) -> &wgpu::Buffer { &self.primal.basis_atoms[0] }
     pub(crate) fn positions(&self) -> &wgpu::Buffer { &self.primal.positions }
+    pub(crate) fn basis_cn(&self) -> &wgpu::Buffer { &self.primal.cn }
+    // Four float4s per atom. EEQBC CN and charge occupy words 3 and 10.
+    pub(crate) fn eeqbc_states(&self) -> &wgpu::Buffer { &self.primal.states }
+    // The w lanes of the two position words hold the internal CN.
+    pub(crate) fn geometry(&self) -> &wgpu::Buffer { &self.primal.geometry }
 }
 
 impl PhysicalResponse {
@@ -156,7 +174,7 @@ impl PhysicalResponse {
         model: &Model,
         prepared: &PreparedSystem,
         structure: &Structure,
-        d4: &PeriodicD4,
+        dispersion: &ScfDispersion,
         sources: Sources,
         input: &wgpu::Buffer,
         rows: Rows,
@@ -164,12 +182,14 @@ impl PhysicalResponse {
         final_output: &wgpu::Buffer,
         gamma_adjoint: Option<&wgpu::Buffer>,
         accuracy: f64,
+        atom_state: &wgpu::Buffer,
+        field: Option<&wgpu::Buffer>,
     ) -> Result<Self> {
         let nat = structure.natoms;
         let basis = &prepared.acp_basis;
         let geometry_sources = prepared.device_one_electron.as_ref()
             .and_then(|owner| owner.periodic_geometry.as_deref())
-            .ok_or_else(|| Error::InvalidInput("resident force response requires the forward periodic geometry".into()))?;
+            .ok_or_else(|| Error::InvalidInput("resident force response requires the forward geometry".into()))?;
         if nat == 0
             || nat != rows.nat
             || nat != sources.nat
@@ -177,13 +197,66 @@ impl PhysicalResponse {
             || basis.nao() != sources.nao
             || model.atomic_numbers().len() != nat
             || structure.positions.len() != nat
-            || d4.charge_parameters.len() != nat
-            || prepared.state.coordination_numbers().internal().len() != nat
+            || dispersion.input().atom_count != nat
         {
             return Err(Error::InvalidInput(
                 "direct response geometry/source layout mismatch".into(),
             ));
         }
+        let d4 = match (structure.periodic, dispersion) {
+            (mctc::io::PeriodicBoundary::None, ScfDispersion::Finite { .. })
+                if geometry_sources.finite_ranges.is_some() && geometry_sources.gamma.is_none()
+                    && geometry_sources.descriptor_images.count == 1 && gamma_adjoint.is_none() =>
+            {
+                // The D4 pair, ATM and CN passes own a separate contiguous
+                // gradient and strain vector. Share their sticky status with
+                // every later physical pass, including the final reduction.
+                let d4 = dispersion.finite_response(context, atom_state, 0)?;
+                if d4.rows != rows.final_len() - 1 || d4.output.size() < (d4.rows * 8) as u64 {
+                    return Err(Error::InvalidInput("invalid finite D4 response layout".into()));
+                }
+                let mut build = Recorder::with_status(context, d4.status);
+                build.steps = d4.steps;
+                let d4_rows = build.keep("finite D4 response rows", d4.output);
+                let images = &geometry_sources.descriptor_images.indices;
+                let cell = [[0.0; 4]; 3];
+                let positions = finite_potential_response::append(
+                    &mut build, model, prepared, structure, geometry_sources, sources, input, rows, output,
+                )?;
+                let scratch = h0_response::append(&mut build, structure, prepared, geometry_sources,
+                    accuracy, sources, input, rows, output, cell)?;
+                acp_response::append(&mut build, structure, prepared, &geometry_sources.acp,
+                    sources, input, rows, output, cell, &scratch)?;
+                cn_response::append_finite(&mut build, structure, images, &positions, rows, output)?;
+                anisotropy_response::append(&mut build, geometry_sources, rows, output)?;
+                geometry_sources.descriptors.primal.reverse(
+                    &mut build, structure, images, &positions, cell, rows, output,
+                )?;
+                let layout = build.uniform("finite final response rows", &[
+                    u32n(rows.pre_gradient)?, u32n(rows.post_gradient)?, u32n(rows.post_sigma)?, 0,
+                ]);
+                let zero;
+                let field = match field {
+                    Some(buffer) => buffer,
+                    None => {
+                        zero = build.uniform("finite zero field", &[[0u32; 4], [u32n(nat)?, 0, 0, 0], [0; 4]]);
+                        &zero
+                    }
+                };
+                let status = build.status.clone();
+                build.invocations("gxtb_finite_response_finish_main", &[
+                    (0, field), (1, &positions), (2, atom_state),
+                    (6, &layout), (7, output), (8, &d4_rows), (9, final_output), (10, &status),
+                ], rows.final_len())?;
+                let mut graph = build.finish();
+                graph.primal_status = Some(geometry_sources.descriptors.status.clone());
+                return Ok(graph);
+            }
+            (mctc::io::PeriodicBoundary::Bulk, ScfDispersion::Bulk(plan))
+                if geometry_sources.finite_ranges.is_none() && field.is_none() && sources.nspin == 1
+                    && prepared.state.coordination_numbers().internal().len() == nat => plan,
+            _ => return Err(Error::InvalidInput("inconsistent resident response geometry or dispersion".into())),
+        };
         let lattice = structure
             .lattice
             .as_ref()
@@ -295,7 +368,7 @@ impl PhysicalResponse {
         )?;
         let tb3_start = topology.images.len();
         topology.images.resize(tb3_start + images.count, [0;4]);
-        let ws=&geometry_sources.ws;
+        let ws = geometry_sources.coulomb_images()?;
         let ws_base=topology.images.len();
         let (image_buffer,image_count)=topology.buffer(&mut build,ws,nat)?;
         build.steps.push(images.pack(context,&image_buffer,tb3_start,true)?);
@@ -491,7 +564,7 @@ impl PhysicalResponse {
         #[cfg(test)]
         stress_stages.push(("d4", build.steps.len()));
         let descriptors = &geometry_sources.descriptors.primal;
-        h0_response::append(
+        let scratch = h0_response::append(
             &mut build,
             structure,
             prepared,
@@ -505,7 +578,8 @@ impl PhysicalResponse {
         )?;
         #[cfg(test)]
         stress_stages.push(("h0", build.steps.len()));
-        acp_response::append(&mut build, structure, prepared, &geometry_sources.acp, sources, input, rows, output, cell)?;
+        acp_response::append(&mut build, structure, prepared, &geometry_sources.acp,
+            sources, input, rows, output, cell, &scratch)?;
         #[cfg(test)]
         stress_stages.push(("acp", build.steps.len()));
         cn_response::append(
@@ -572,16 +646,19 @@ struct Recorder<'a> {
 impl<'a> Recorder<'a> {
     fn new(context: &'a WebGpuContext) -> Result<Self> {
         let status = context.create_output::<u32>("direct response status", 1)?;
+        Ok(Self::with_status(context, status))
+    }
+    fn with_status(context: &'a WebGpuContext, status: wgpu::Buffer) -> Self {
         let buffer_bytes_by_label = std::collections::BTreeMap::from([
             ("direct response status", status.size()),
         ]);
-        Ok(Self {
+        Self {
             context,
             status: status.clone(),
             buffers: vec![status],
             steps: Vec::new(),
             buffer_bytes_by_label,
-        })
+        }
     }
     fn keep(&mut self, label: &'static str, buffer: wgpu::Buffer) -> wgpu::Buffer {
         *self.buffer_bytes_by_label.entry(label).or_default() += buffer.size();

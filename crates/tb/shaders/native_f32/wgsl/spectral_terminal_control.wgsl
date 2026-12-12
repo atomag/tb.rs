@@ -80,8 +80,22 @@ fn spectral_terminal_check_main(@builtin(local_invocation_index) lane:u32) {
             let electron_error=abs(rounded(delta.x+rounded(delta.y+values[0].w)));
             certificate.quality=vec4<f32>(values[0].y,values[0].zw,electron_error);
             if residual>=3.402823466e38 {certificate.flags.w=1u;}
-            if values[0].y>1e-6 || electron_error>5e-5 {certificate.flags.w=2u;}
-            let run=certificate.flags.w==0u && residual>params.thresholds.x && certificate.flags.y<params.counts.z;
+            // A virtual correction below half an ulp can leave a finite metric
+            // defect. Only an outstanding stationarity step may replace it.
+            // The invariant kernel uses the largest f32 for invalid inputs.
+            let refine=residual>params.thresholds.x && certificate.flags.y<params.counts.z;
+            let metric=values[0].y;
+            if !finite(metric) || metric>=3.402823466e38 || !finite(electron_error)
+                || electron_error>5e-5 {
+                certificate.flags.w=2u;
+            } else if metric>1e-6 {
+                // The padded row length bounds n. Require ||C^T S C - I||_inf < 1
+                // for local metric repair on the next stationarity step.
+                if !refine || !(16.0*sqrt(f32(params.counts.x))*metric < 1.0) {
+                    certificate.flags.w=2u;
+                }
+            }
+            let run=certificate.flags.w==0u && refine;
             certificate.flags.z=select(0u,1u,run);
             run_shared=certificate.flags.z;
             control.flags.x=select(0u,1u,run);

@@ -28,8 +28,6 @@ struct H1FieldPair_std430_0
 
 @binding(4) @group(0) var<storage, read> pair_geometry_0 : array<vec4<f32>>;
 
-@binding(2) @group(0) var<storage, read> term_pairs_0 : array<u32>;
-
 @binding(8) @group(0) var<uniform> layout_offset_0 : vec4<u32>;
 @binding(6) @group(0) var<storage, read> adjoints_0 : array<vec2<f32>>;
 
@@ -154,39 +152,6 @@ fn gxtb_periodic_h1_anisotropy_field_main( _S4 : computeInput_0, @builtin(global
     return;
 }
 
-@compute
-@workgroup_size(64, 1, 1)
-fn gxtb_h1_anisotropy_field_main(@builtin(global_invocation_id) invocation_0 : vec3<u32>)
-{
-    var _S21 : u32 = invocation_0.x;
-    if(_S21 >= (params_0.atom_count_0))
-    {
-        return;
-    }
-    var _S22 : u32 = offsets_0[_S21];
-    var _S23 : u32 = offsets_0[_S21 + u32(1)];
-    var value_1 : vec3<f32> = vec3<f32>(0.0f);
-    var term_index_0 : u32 = _S22;
-    for(;;)
-    {
-        if(term_index_0 < _S23)
-        {
-        }
-        else
-        {
-            break;
-        }
-        var _S24 : u32 = term_pairs_0[term_index_0];
-        var _S25 : H1FieldPair_std430_0 = pairs_0[_S24];
-        var _S26 : vec3<f32> = pair_geometry_0[_S24].xyz;
-        var term_index_1 : u32 = term_index_0 + u32(1);
-        value_1 = fma(vec3<f32>((select(1.0f, -1.0f, (_S25.atoms_0.x) == _S21) * _S25.scale_reference_0.x * (0.5f * (1.0f + portable_erf_0(- params_0.steepness_0 * (sqrt(dot(_S26, _S26)) - _S25.scale_reference_0.y)))))), _S26, value_1);
-        term_index_0 = term_index_1;
-    }
-    field_0[_S21] = vec4<f32>(value_1, 0.0f);
-    return;
-}
-
 fn adjoint_0( atom_0 : u32) -> vec3<f32>
 {
     var result_0 : vec3<f32> = vec3<f32>(0.0f);
@@ -200,8 +165,8 @@ fn adjoint_0( atom_0 : u32) -> vec3<f32>
         {
             break;
         }
-        var _S27 : vec2<f32> = adjoints_0[layout_offset_0.x + u32(3) * atom_0 + axis_0];
-        result_0[axis_0] = _S27.x + _S27.y;
+        var _S21 : vec2<f32> = adjoints_0[layout_offset_0.x + u32(3) * atom_0 + axis_0];
+        result_0[axis_0] = _S21.x + _S21.y;
         axis_0 = axis_0 + u32(1);
     }
     return result_0;
@@ -215,10 +180,10 @@ struct Response_0
 
 var<workgroup> partial_0 : array<Response_0, i32(64)>;
 
-fn finite_0( value_2 : vec4<f32>) -> bool
+fn finite_0( value_1 : vec4<f32>) -> bool
 {
-    var _S28 : vec4<u32> = vec4<u32>(u32(2139095040));
-    return (all(((((bitcast<vec4<u32>>((value_2))) & (_S28))) != _S28)));
+    var _S22 : vec4<u32> = vec4<u32>(u32(2139095040));
+    return (all(((((bitcast<vec4<u32>>((value_1))) & (_S22))) != _S22)));
 }
 
 struct computeInput_1
@@ -228,21 +193,21 @@ struct computeInput_1
 
 @compute
 @workgroup_size(64, 1, 1)
-fn gxtb_periodic_h1_field_gradient_main( _S29 : computeInput_1, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+fn gxtb_periodic_h1_field_gradient_main( _S23 : computeInput_1, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
 {
     var image_1 : u32;
     var axis_1 : u32;
-    var _S30 : bool;
-    var _S31 : u32 = group_0.x + group_0.y * _S29.grid_1.x;
-    if(_S31 >= (params_0.atom_count_0))
+    var _S24 : bool;
+    var _S25 : u32 = group_0.x + group_0.y * _S23.grid_1.x;
+    if(_S25 >= (params_0.atom_count_0))
     {
         return;
     }
-    var _S32 : vec4<f32> = vec4<f32>(0.0f);
-    var _S33 : array<vec4<f32>, i32(3)> = array<vec4<f32>, i32(3)>(_S32, _S32, _S32);
+    var _S26 : vec4<f32> = vec4<f32>(0.0f);
+    var _S27 : array<vec4<f32>, i32(3)> = array<vec4<f32>, i32(3)>(_S26, _S26, _S26);
     var result_1 : Response_0;
-    result_1.grad_0 = _S32;
-    result_1.sigma_0 = _S33;
+    result_1.grad_0 = _S26;
+    result_1.sigma_0 = _S27;
     var other_1 : u32 = u32(0);
     for(;;)
     {
@@ -253,19 +218,19 @@ fn gxtb_periodic_h1_field_gradient_main( _S29 : computeInput_1, @builtin(workgro
         {
             break;
         }
-        if(_S31 == other_1)
+        if(_S25 == other_1)
         {
             other_1 = other_1 + u32(1);
             continue;
         }
-        var _S34 : u32 = max(_S31, other_1);
-        var _S35 : u32 = min(_S31, other_1);
-        var _S36 : u32 = u32(1) + params_0.atom_count_0 + u32(2) * _S34;
-        var _S37 : u32 = u32(1) + params_0.atom_count_0 + u32(2) * _S35;
-        var _S38 : vec3<f32> = field_0[_S36].xyz - field_0[_S37].xyz;
-        var _S39 : vec3<f32> = field_0[_S36 + u32(1)].xyz - field_0[_S37 + u32(1)].xyz;
-        var _S40 : H1FieldPair_std430_0 = pairs_0[offsets_0[_S34] * params_0.pair_count_0 + offsets_0[_S35]];
-        var _S41 : vec3<f32> = adjoint_0(_S35) - adjoint_0(_S34);
+        var _S28 : u32 = max(_S25, other_1);
+        var _S29 : u32 = min(_S25, other_1);
+        var _S30 : u32 = u32(1) + params_0.atom_count_0 + u32(2) * _S28;
+        var _S31 : u32 = u32(1) + params_0.atom_count_0 + u32(2) * _S29;
+        var _S32 : vec3<f32> = field_0[_S30].xyz - field_0[_S31].xyz;
+        var _S33 : vec3<f32> = field_0[_S30 + u32(1)].xyz - field_0[_S31 + u32(1)].xyz;
+        var _S34 : H1FieldPair_std430_0 = pairs_0[offsets_0[_S28] * params_0.pair_count_0 + offsets_0[_S29]];
+        var _S35 : vec3<f32> = adjoint_0(_S29) - adjoint_0(_S28);
         image_1 = lane_0;
         for(;;)
         {
@@ -276,34 +241,43 @@ fn gxtb_periodic_h1_field_gradient_main( _S29 : computeInput_1, @builtin(workgro
             {
                 break;
             }
-            var _S42 : u32 = u32(2) * image_1;
-            if((pair_geometry_0[_S42].w) < 0.0f)
+            var _S36 : u32 = u32(2) * image_1;
+            if((pair_geometry_0[_S36].w) < 0.0f)
             {
                 image_1 = image_1 + u32(64);
                 continue;
             }
-            var _S43 : vec3<f32> = _S38 - pair_geometry_0[_S42].xyz + (_S39 - pair_geometry_0[_S42 + u32(1)].xyz);
-            var _S44 : f32 = dot(_S43, _S43);
-            if(_S44 <= (params_0.reserved2_0))
+            var _S37 : vec3<f32> = _S32 - pair_geometry_0[_S36].xyz + (_S33 - pair_geometry_0[_S36 + u32(1)].xyz);
+            var _S38 : f32 = dot(_S37, _S37);
+            if(_S38 <= (params_0.reserved2_0))
             {
-                _S30 = true;
+                _S24 = true;
             }
             else
             {
-                _S30 = _S44 > (params_0.reserved1_0);
+                _S24 = _S38 > (params_0.reserved1_0);
             }
-            if(_S30)
+            if(_S24)
             {
                 image_1 = image_1 + u32(64);
                 continue;
             }
-            var _S45 : f32 = sqrt(_S44);
-            var _S46 : f32 = params_0.steepness_0 * (_S45 - _S40.scale_reference_0.y);
-            var _S47 : f32 = - _S46;
-            var _S48 : vec3<f32> = vec3<f32>(_S40.scale_reference_0.x) * (vec3<f32>((0.5f * (1.0f + portable_erf_0(_S47)))) * _S41 + vec3<f32>((- params_0.steepness_0 * exp(_S47 * _S46) / 1.7724539041519165f * dot(_S41, _S43) / _S45)) * _S43);
-            var _S49 : bool = _S31 == _S34;
-            result_1.grad_0 = result_1.grad_0 + vec4<f32>(select((vec3<f32>(0) - _S48), _S48, _S49), 0.0f);
-            if(_S49)
+            var _S39 : f32 = sqrt(_S38);
+            var _S40 : f32 = params_0.steepness_0 * (_S39 - _S34.scale_reference_0.y);
+            var _S41 : f32 = - _S40;
+            var _S42 : vec3<f32> = vec3<f32>(_S34.scale_reference_0.x) * (vec3<f32>((0.5f * (1.0f + portable_erf_0(_S41)))) * _S35 + vec3<f32>((- params_0.steepness_0 * exp(_S41 * _S40) / 1.7724539041519165f * dot(_S35, _S37) / _S39)) * _S37);
+            var _S43 : bool = _S25 == _S28;
+            result_1.grad_0 = result_1.grad_0 + vec4<f32>(select((vec3<f32>(0) - _S42), _S42, _S43), 0.0f);
+            var _S44 : bool;
+            if((layout_offset_0.y) == u32(0))
+            {
+                _S44 = _S43;
+            }
+            else
+            {
+                _S44 = false;
+            }
+            if(_S44)
             {
                 axis_1 = u32(0);
                 for(;;)
@@ -315,7 +289,7 @@ fn gxtb_periodic_h1_field_gradient_main( _S29 : computeInput_1, @builtin(workgro
                     {
                         break;
                     }
-                    result_1.sigma_0[axis_1] = result_1.sigma_0[axis_1] + vec4<f32>(vec3<f32>(_S48[axis_1]) * _S43, 0.0f);
+                    result_1.sigma_0[axis_1] = result_1.sigma_0[axis_1] + vec4<f32>(vec3<f32>(_S42[axis_1]) * _S37, 0.0f);
                     axis_1 = axis_1 + u32(1);
                 }
             }
@@ -357,38 +331,38 @@ fn gxtb_periodic_h1_field_gradient_main( _S29 : computeInput_1, @builtin(workgro
     }
     if(lane_0 == u32(0))
     {
-        var _S50 : Response_0 = partial_0[i32(0)];
+        var _S45 : Response_0 = partial_0[i32(0)];
         if(!finite_0(partial_0[i32(0)].grad_0))
         {
-            _S30 = true;
+            _S24 = true;
         }
         else
         {
-            _S30 = !finite_0(_S50.sigma_0[i32(0)]);
+            _S24 = !finite_0(_S45.sigma_0[i32(0)]);
         }
-        if(_S30)
+        if(_S24)
         {
-            _S30 = true;
-        }
-        else
-        {
-            _S30 = !finite_0(_S50.sigma_0[i32(1)]);
-        }
-        if(_S30)
-        {
-            _S30 = true;
+            _S24 = true;
         }
         else
         {
-            _S30 = !finite_0(_S50.sigma_0[i32(2)]);
+            _S24 = !finite_0(_S45.sigma_0[i32(1)]);
         }
-        if(_S30)
+        if(_S24)
         {
-            var _S51 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
+            _S24 = true;
+        }
+        else
+        {
+            _S24 = !finite_0(_S45.sigma_0[i32(2)]);
+        }
+        if(_S24)
+        {
+            var _S46 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
             return;
         }
-        records_0[_S31].grad_0 = _S50.grad_0;
-        records_0[_S31].sigma_0 = _S50.sigma_0;
+        records_0[_S25].grad_0 = _S45.grad_0;
+        records_0[_S25].sigma_0 = _S45.sigma_0;
     }
     return;
 }

@@ -131,16 +131,8 @@ impl Kernels {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        #[cfg(feature = "precompiled-shaders")]
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("periodic EEQ SPIR-V"),
-            source: wgpu::util::make_spirv(crate::webgpu::precompiled_spv("d4_eeq_bulk")),
-        });
-        #[cfg(not(feature = "precompiled-shaders"))]
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("periodic EEQ Slang->WGSL"),
-            source: wgpu::ShaderSource::Wgsl(crate::d4::shaders::EEQ_BULK.into()),
-        });
+        let module =
+            crate::webgpu::shader_module!(device, "d4_eeq_bulk", crate::d4::shaders::EEQ_BULK);
         let pipelines = ENTRIES
             .iter()
             .map(|name| {

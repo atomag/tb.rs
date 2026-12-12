@@ -15,7 +15,8 @@ struct Params
 {
     uint4 counts;
     float4 values;
-}; // n,k,transpose,preserve-primal; absolute pivot floor,residual tolerance,relative pivot floor,KKT gauge mode (0/1)
+}; // n,k,transpose,flags (1 preserve primal, 2 molecular)
+// Absolute pivot floor, residual tolerance, relative pivot floor, KKT gauge mode (0/1).
 struct State
 {
     float4 descriptor;
@@ -63,6 +64,13 @@ groupshared float maxima[64];
 groupshared uint indices[64];
 groupshared uint chosen;
 groupshared float scratch[64];
+
+// The solve pass always has pivot index zero. Use it as a runtime rounding mask.
+float pround(float value)
+{
+    return asfloat(asuint(value) ^ params.counts.y);
+}
+#include "common/periodic_twofold.slang"
 
 bool finite(float x)
 {
@@ -123,7 +131,7 @@ void gxtb_response_lu_copy_main(uint3 gid : SV_DispatchThreadID, uint3 grid : NU
     if (i < n)
     {
         pivots[i] = i;
-        if (params.counts.w == 0u)
+        if ((params.counts.w & 1u) == 0u)
         {
             states[i].solve.z = 0.0;
         }
@@ -236,37 +244,27 @@ void gxtb_response_lu_update_main(uint3 gid : SV_DispatchThreadID)
     }
     let n = params.counts.x;
     let k = params.counts.y;
-    if (gid.x >= n || gid.y >= n || gid.x <= k || gid.y <= k || status[0].load() != 0u)
+    let offset = (params.counts.w & 2u) != 0u ? k + 1u : 0u;
+    let col = gid.x + offset;
+    let row = gid.y + offset;
+    if (col >= n || row >= n || col <= k || row <= k || status[0].load() != 0u)
     {
         return;
     }
-    let index = gid.y * n + gid.x;
-    factors[index] -= factors[gid.y * n + k] * factors[k * n + gid.x];
+    let index = row * n + col;
+    factors[index] -= factors[row * n + k] * factors[k * n + col];
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void gxtb_response_lu_solve_main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID)
+void solve_factors(uint lane, uint n, bool transpose, bool correction)
 {
-    if (!valid())
-    {
-        status[0].or (1u);
-        return;
-    }
-    let n = params.counts.x;
-    let transpose = params.counts.z == 1u;
-    if (group.x >= 1u)
-    {
-        return;
-    }
     var rhs_gauge = 0.0;
     if (params.values.w == 1.0)
     {
-        rhs_gauge = select(transpose, states[0].solve.y, states[0].solve.x);
+        rhs_gauge = correction ? states[0].adjoints.y : select(transpose, states[0].solve.y, states[0].solve.x);
     }
     for (var row = lane; row < n; row += 64u)
     {
-        var b = select(transpose, states[row].solve.y, states[row].solve.x);
+        var b = correction ? states[row].adjoints.y : select(transpose, states[row].solve.y, states[row].solve.x);
         if (params.values.w == 1.0 && row + 1u < n)
         {
             b -= rhs_gauge;
@@ -378,6 +376,82 @@ void gxtb_response_lu_solve_main(uint lane : SV_GroupIndex, uint3 group : SV_Gro
     }
     storage_barrier();
     GroupMemoryBarrierWithGroupSync();
+}
+
+// Use the original matrix for both residuals. The adjoint fields are
+// available until the geometry reverse pass starts.
+float2 molecular_residual(uint row, uint n, bool transpose)
+{
+    let b = select(transpose, states[row].solve.y, states[row].solve.x);
+    var gap = float2(b, 0.0);
+    var norm = 0.0;
+    for (var col = 0u; col < n; col++)
+    {
+        let a = select(transpose, matrix_value[col * n + row], matrix_value[row * n + col]);
+        let x = solution(col, transpose);
+        let high = pround(a * x);
+        gap = padd(gap, -float2(high, fma(a, x, -high)));
+        norm += abs(high);
+    }
+    let delta = gap.x + gap.y;
+    return float2(delta, max(abs(delta) / (norm + abs(b) + 1.0e-20), abs(delta) / (1.0 + abs(b))));
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_response_lu_solve_main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID)
+{
+    if (!valid())
+    {
+        status[0].or (1u);
+        return;
+    }
+    let n = params.counts.x;
+    let transpose = params.counts.z == 1u;
+    if (group.x >= 1u) return;
+    solve_factors(lane, n, transpose, false);
+    if ((params.counts.w & 2u) != 0u)
+    {
+        // One correction with the same factors suffices to remove first-order
+        // factorization error for well-conditioned systems. Keep the original
+        // acceptance test for the final solution in both directions.
+        var needs_correction = 0u;
+        for (var row = lane; row < n; row += 64u)
+        {
+            let residual = molecular_residual(row, n, transpose);
+            let x = solution(row, transpose);
+            states[row].adjoints.xy = float2(x, residual.x);
+            if (transpose) states[row].adjoints.w = residual.y;
+            else states[row].adjoints.z = residual.y;
+            if (!finite(residual.y) || !finite(x)) status[0].or (32u);
+            if (residual.y > min(params.values.y, 1.1920928955078125e-7)) needs_correction = 1u;
+        }
+        indices[lane] = needs_correction;
+        GroupMemoryBarrierWithGroupSync();
+        if (lane == 0u)
+        {
+            var any_row = 0u;
+            for (var i = 0u; i < 64u; i++) any_row |= indices[i];
+            chosen = any_row;
+        }
+        before_uniform_load();
+        if (uniform_load(chosen) == 0u) return;
+        // Only a correction reads the residual RHS across lanes.
+        storage_barrier();
+        solve_factors(lane, n, transpose, true);
+        for (var row = lane; row < n; row += 64u)
+            write_solution(row, transpose, states[row].adjoints.x + solution(row, transpose));
+        storage_barrier();
+        for (var row = lane; row < n; row += 64u)
+        {
+            let residual = molecular_residual(row, n, transpose).y;
+            if (transpose) states[row].adjoints.w = residual;
+            else states[row].adjoints.z = residual;
+            if (!finite(residual) || !finite(solution(row, transpose)) || residual > params.values.y)
+                status[0].or (32u);
+        }
+        return;
+    }
     for (var row = lane; row < n; row += 64u)
     {
         var sum = 0.0;

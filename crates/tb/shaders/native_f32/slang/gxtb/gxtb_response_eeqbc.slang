@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "common/intrinsics.slang"
-// Direct periodic EEQBC2025 primal preparation and reverse response.
-// Source: multicharge/eeqbc2025.rs::{assemble_periodic_validated,
+// Direct molecular and periodic EEQBC2025 primal and reverse response.
+// Source: multicharge/eeqbc2025.rs::{assemble_validated,assemble_periodic_validated,
 // periodic_charge_response_rhs_direction,accumulate_coordination}.
-// Dispatch descriptors -> couplings -> system -> LU/primal+transpose solve ->
+// Dispatch descriptors -> couplings -> system -> primal+transpose solve ->
 // reverse -> CN reverse. Insert compute-pass boundaries between all stages.
 // Inputs contain raw positions, immutable parameters and integer topology only.
 // The constrained solution/adjoint stays in State.solve.zw. No dq/dR is formed.
@@ -11,7 +11,7 @@
 struct Params
 {
     uint4 counts;         // nat,images,CN integer offset/count
-    uint4 ranges;         // direct integer offset/count, reserved
+    uint4 ranges;         // direct offset (finite sparse flag), count, species count, rounding mask
     float4 global_values; // radius CN scale,bond capacity decay,CN cutoff,CN steepness
     float4 options;       // CN normalization exponent,total charge,reserved
     float4 cell0;
@@ -27,6 +27,7 @@ struct Atom
     float4 p2;
 };
 
+// Molecular position.xyz holds the species, VdW scale and basis radius in Bohr.
 // position.xyz/psi; p0 eta,eta_qloc,R0,CNavg; p1 chi,chi_CN,chi_qloc,capacitance;
 // p2 covalent radius,normalized Pauling EN,0,0. VdW pair radii are immutable.
 struct Pair
@@ -42,7 +43,7 @@ struct State
     float4 adjoints;
 };
 
-// descriptor R,eta,chi,CN; chain qloc,dR/dCN,Csum,0; solve b,bar_q,x,z;
+// descriptor R,eta,chi,CN; chain qloc,dR/dCN,Csum,bar_basis_CN; solve b,bar_q,x,z;
 // adjoints bar_CN,bar_qloc,normal residual,transpose residual
 struct Response
 {
@@ -61,10 +62,62 @@ struct Response
 [[vk::binding(2, 0)]] StructuredBuffer<Pair> pairs;
 [[vk::binding(3, 0)]] StructuredBuffer<int4> images;
 [[vk::binding(4, 0)]] RWStructuredBuffer<State> states;
-[[vk::binding(5, 0)]] RWStructuredBuffer<float2> couplings;  // C_ij,negative screened C_ij
-[[vk::binding(6, 0)]] RWStructuredBuffer<float> system;      // (nat+1)^2 row major
+// Dense molecules store C and screening separately for both reverse orientations.
+// Sparse rows hold [degree, diagonal] then [column, -C * screening].
+// Periodic rows store image sums of C and the negative screened product.
+[[vk::binding(5, 0)]] RWStructuredBuffer<float2> couplings;
+[[vk::binding(6, 0)]] RWStructuredBuffer<float> system; // dense matrix or sparse support then constraint
 [[vk::binding(7, 0)]] RWStructuredBuffer<Response> response; // nat, aggregate strain over rows
 [[vk::binding(8, 0)]] RWStructuredBuffer<Atomic<uint>> status;
+[[vk::binding(9, 0)]] RWStructuredBuffer<float4> canonical_positions;
+
+bool molecular()
+{
+    return params.ranges.z != 0u;
+}
+
+bool sparse_rows()
+{
+    return molecular() && params.ranges.x != 0u;
+}
+
+float3 rounded3(float3 value)
+{
+    return asfloat(asuint(value) ^ uint3(params.ranges.w));
+}
+
+// Binding 3 is the geometry buffer for molecules. Subtract the two
+// coordinate words separately, including in both reverse passes.
+float3 displacement(uint i, uint j, Atom a, Atom b)
+{
+    if (!molecular()) return a.position.xyz - b.position.xyz;
+    let first = 1u + params.counts.x + 2u * i;
+    let second = 1u + params.counts.x + 2u * j;
+    let hi = rounded3(asfloat(images[first].xyz) - asfloat(images[second].xyz));
+    let lo = rounded3(asfloat(images[first + 1u].xyz) - asfloat(images[second + 1u].xyz));
+    return rounded3(hi + lo);
+}
+
+float en_difference(Atom a, Atom b)
+{
+    let difference = b.p2.y - a.p2.y;
+    return molecular() ? difference / 3.98 : difference;
+}
+
+// The molecular table includes equal species. The atom triangle omits self pairs.
+uint coupling_index(uint i, uint j)
+{
+    if (!molecular()) return i * params.counts.x + j;
+    let hi = max(i, j);
+    return hi * (hi - 1u) / 2u + min(i, j);
+}
+
+float molecular_vdw(Atom a, Atom b)
+{
+    let hi = uint(max(a.position.x, b.position.x));
+    let lo = uint(min(a.position.x, b.position.x));
+    return pairs[hi * (hi + 1u) / 2u + lo].values.x * 0.5 * (a.position.y + b.position.y);
+}
 
 uint atoms_length()
 {
@@ -124,19 +177,25 @@ bool finite4(float4 x)
     return all((asuint(x) & uint4(0x7f800000u)) != uint4(0x7f800000u));
 }
 
+float erf_tail(float a)
+{
+    let t = 1.0 / (1.0 + 0.3275911 * a);
+    return t * (0.254829592 +
+                t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) *
+           exp(-a * a);
+}
+
 float erf_value(float x)
 {
-    let a = abs(x);
-    if (a == 0.0)
-    {
-        return 0.0;
-    }
-    let t = 1.0 / (1.0 + 0.3275911 * a);
-    return sign(x) *
-           (1.0 - t *
-                      (0.254829592 +
-                       t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) *
-                      exp(-a * a));
+    if (x == 0.0) return 0.0;
+    return sign(x) * (1.0 - erf_tail(abs(x)));
+}
+
+float one_plus_erf(float x)
+{
+    // Direct evaluation retains weak molecular couplings when erf rounds to -1.
+    if (molecular() && x < 0.0) return erf_tail(-x);
+    return 1.0 + erf_value(x);
 }
 
 bool range_ok(uint first, uint count)
@@ -152,6 +211,17 @@ bool layout_ok()
         return false;
     }
     let m = n + 1u;
+    if (molecular())
+    {
+        let species = params.ranges.z;
+        return n <= 65534u && species <= n && n <= atoms_length() && m <= states_length() &&
+               n <= response_length() &&
+               species * (species + 1u) / 2u <= pairs_length() &&
+               1u + 3u * n <= images_length() &&
+               (sparse_rows() ? (params.counts.w == 1u && n <= couplings_length() / n &&
+                                 2u * m <= system_length()) :
+                (n * (n - 1u) / 2u <= couplings_length() && m <= system_length() / m));
+    }
     return n <= atoms_length() && m <= states_length() && n <= response_length() &&
            n <= pairs_length() / n && n <= couplings_length() / n && m <= system_length() / m &&
            params.counts.y <= images_length() && range_ok(params.counts.z, params.counts.w) &&
@@ -175,11 +245,20 @@ bool parameters_valid()
     return finite4(params.global_values) && finite4(params.options) && finite4(params.cell0) &&
            finite4(params.cell1) && finite4(params.cell2) && params.global_values.y > 0.0 &&
            params.global_values.z > 0.0 &&
-           abs(dot(params.cell0.xyz, cross(params.cell1.xyz, params.cell2.xyz))) > EPS;
+           (molecular() || abs(dot(params.cell0.xyz, cross(params.cell1.xyz, params.cell2.xyz))) > EPS);
 }
 
 void add2(inout float2 sum, inout float2 error, float2 value)
 {
+    if (molecular())
+    {
+        let mask = uint2(params.ranges.w);
+        let y = asfloat(asuint(value - error) ^ mask);
+        let t = asfloat(asuint(sum + y) ^ mask);
+        error = asfloat(asuint(t - sum) ^ mask) - y;
+        sum = t;
+        return;
+    }
     let y = value - error;
     let t = sum + y;
     error = (t - sum) - y;
@@ -188,6 +267,15 @@ void add2(inout float2 sum, inout float2 error, float2 value)
 
 void add4(inout float4 sum, inout float4 error, float4 value)
 {
+    if (molecular())
+    {
+        let mask = uint4(params.ranges.w);
+        let y = asfloat(asuint(value - error) ^ mask);
+        let t = asfloat(asuint(sum + y) ^ mask);
+        error = asfloat(asuint(t - sum) ^ mask) - y;
+        sum = t;
+        return;
+    }
     let y = value - error;
     let t = sum + y;
     error = (t - sum) - y;
@@ -198,7 +286,7 @@ float2 count_value(float r, float rcov)
 {
     let k = params.global_values.w / pow(rcov, params.options.x);
     let argument = -k * (r - rcov);
-    return float2(0.5 * (1.0 + erf_value(argument)), -k / SQRT_PI * exp(-argument * argument));
+    return float2(0.5 * one_plus_erf(argument), -k / SQRT_PI * exp(-argument * argument));
 }
 
 bool valid_pair(Pair p)
@@ -219,16 +307,31 @@ float3 next_ws(Pair p, uint ordinal, inout uint bits)
     return translation(p.topology.x + index);
 }
 
-float4 kernel(float r, float gamma, float rvdw, float capi, float capj)
+// Preserve symmetry when a backend contracts only one square into the sum.
+float sparse_gamma(float ri, float rj)
+{
+    let radii = float2(ri, rj);
+    let squares = asfloat(asuint(radii * radii) ^ uint2(params.ranges.w));
+    return inverse_sqrt(squares.x + squares.y);
+}
+
+float2 coupling_terms(float r, float gamma, float rvdw, float capi, float capj)
 {
     let k = params.global_values.y / rvdw;
     let argument = -k * (r - rvdw);
     let pref = sqrt(capi * capj);
-    let capacity = 0.5 * pref * (1.0 + erf_value(argument));
-    let dc = -pref * k / SQRT_PI * exp(-argument * argument);
+    let capacity = 0.5 * pref * one_plus_erf(argument);
     let screened = erf_value(gamma * r) / r;
-    let ds = 2.0 * gamma / SQRT_PI * exp(-gamma * gamma * r * r) / r - screened / r;
-    return float4(capacity, -capacity * screened, dc, -dc * screened - capacity * ds);
+    return float2(capacity, screened);
+}
+
+float2 coupling_derivatives(float r, float gamma, float rvdw, float capi, float capj, float2 terms)
+{
+    let k = params.global_values.y / rvdw;
+    let argument = -k * (r - rvdw);
+    let dc = -sqrt(capi * capj) * k / SQRT_PI * exp(-argument * argument);
+    let ds = 2.0 * gamma / SQRT_PI * exp(-gamma * gamma * r * r) / r - terms.y / r;
+    return float2(dc, -dc * terms.y - terms.x * ds);
 }
 
 void initialize_atom(uint i)
@@ -253,6 +356,8 @@ void initialize_atom(uint i)
     }
     var sums = float2(0.0);
     var errors = float2(0.0);
+    var neighbors = 0u;
+    let row = i * params.counts.x;
     for (var j = 0u; j < params.counts.x; j += 1u)
     {
         let aj = atoms[j];
@@ -261,12 +366,27 @@ void initialize_atom(uint i)
             status[0].or (4u);
             return;
         }
-        let den = aj.p2.y - ai.p2.y;
+        if (molecular() && i == j) continue;
+        let den = en_difference(ai, aj);
         let rcov = ai.p2.x + aj.p2.x;
+        let delta = displacement(i, j, ai, aj);
         for (var image = 0u; image < params.counts.w; image += 1u)
         {
-            let v = ai.position.xyz - aj.position.xyz - translation(params.counts.z + image);
+            var v = delta;
+            if (!molecular()) v -= translation(params.counts.z + image);
             let r2 = dot(v, v);
+            if (molecular() && (!finite4(float4(v, r2)) || r2 < 1.0e-12))
+            {
+                status[0].or (4u);
+                return;
+            }
+            // Save the capacity graph during the existing distance traversal.
+            // Capacity and coordination have independent support.
+            if (sparse_rows() && r2 <= system[0])
+            {
+                neighbors += 1u;
+                couplings[row + neighbors] = float2(float(j), sqrt(r2));
+            }
             if (r2 < 1.0e-12 || r2 > params.global_values.z * params.global_values.z)
             {
                 continue;
@@ -275,6 +395,7 @@ void initialize_atom(uint i)
             add2(sums, errors, value * float2(1.0, den));
         }
     }
+    if (sparse_rows()) couplings[row] = float2(float(neighbors), 0.0);
     let cn = sums.x - errors.x;
     let qloc = sums.y - errors.y + params.options.y / float(params.counts.x);
     let dr = -ai.p0.z * params.global_values.x / pow(ai.p0.w, params.options.x);
@@ -298,13 +419,53 @@ void prepare_pair(uint index)
         return;
     }
     let n = params.counts.x;
-    if (index >= n * n)
+    if (sparse_rows())
+    {
+        if (index != 0u) return;
+        let species = params.ranges.z;
+        var radius = 0.0;
+        for (var k = 0u; k < species * (species + 1u) / 2u; k++)
+        {
+            let data = pairs[k].values;
+            let scaled = data.x * 0.5 * (data.y + data.z);
+            if (!(scaled > 0.0) || !finite4(data)) status[0].or (4u);
+            radius = max(radius, scaled);
+        }
+        // Same Gaussian tail support as sparse_charge_system.
+        let cutoff = radius * (1.0 + 8.0 / params.global_values.y);
+        system[0] = cutoff * cutoff;
+        return;
+    }
+    if (index >= (molecular() ? n * (n - 1u) / 2u : n * n))
     {
         return;
     }
     couplings[index] = float2(0.0);
     if (status[0].load() != 0u)
     {
+        return;
+    }
+    if (molecular())
+    {
+        // Invert the strict lower triangle and correct the rounded root.
+        var i = uint((sqrt(8.0 * float(index) + 1.0) + 1.0) * 0.5);
+        if (i * (i - 1u) / 2u > index) i -= 1u;
+        if (i * (i + 1u) / 2u <= index) i += 1u;
+        let j = index - i * (i - 1u) / 2u;
+        let ai = atoms[i];
+        let aj = atoms[j];
+        let r = length(displacement(i, j, ai, aj));
+        let ri = states[i].descriptor.x;
+        let rj = states[j].descriptor.x;
+        let radius = molecular_vdw(ai, aj);
+        let gamma = inverse_sqrt(ri * ri + rj * rj);
+        let value = coupling_terms(r, gamma, radius, ai.p1.w, aj.p1.w);
+        if (!(radius > 0.0) || !finite4(float4(value, r, radius)))
+        {
+            status[0].or (8u);
+            return;
+        }
+        couplings[index] = value;
         return;
     }
     let i = index / n;
@@ -336,7 +497,8 @@ void prepare_pair(uint index)
             {
                 continue;
             }
-            add2(sum, error, weight * kernel(r, gamma, p.values.x, ai.p1.w, aj.p1.w).xy);
+            let terms = coupling_terms(r, gamma, p.values.x, ai.p1.w, aj.p1.w);
+            add2(sum, error, weight * float2(terms.x, -terms.x * terms.y));
         }
     }
     let value = sum - error;
@@ -363,27 +525,64 @@ void assemble(uint i)
     }
     if (i == n)
     {
+        states[i].solve = float4(params.options.y, 0.0, 0.0, 0.0);
+        if (sparse_rows()) return;
         for (var j = 0u; j < n; j += 1u)
         {
             system[i * m + j] = 1.0;
         }
         system[i * m + n] = 0.0;
-        states[i].solve = float4(params.options.y, 0.0, 0.0, 0.0);
         return;
     }
     var sums = float2(0.0);
     var errors = float2(0.0);
     let chi = states[i].descriptor.z;
-    for (var j = 0u; j < n; j += 1u)
+    let row = i * n;
+    if (sparse_rows() && status[0].load() != 0u) return;
+    var count = n;
+    if (sparse_rows()) count = uint(couplings[row].x);
+    var degree = 0u;
+    for (var k = 0u; k < count; k++)
     {
-        let pair = couplings[i * n + j];
-        system[i * m + j] = pair.y;
+        var j = k;
+        float2 pair;
+        if (sparse_rows())
+        {
+            let edge = couplings[row + k + 1u];
+            j = uint(edge.x);
+            let ri = states[i].descriptor.x;
+            let rj = states[j].descriptor.x;
+            let gamma = sparse_gamma(ri, rj);
+            pair = coupling_terms(edge.y, gamma, molecular_vdw(atoms[i], atoms[j]), atoms[i].p1.w, atoms[j].p1.w);
+            if (!finite4(float4(edge, pair)))
+            {
+                status[0].or (8u);
+                return;
+            }
+            if (pair.x == 0.0) continue;
+            degree += 1u;
+            couplings[row + degree] = float2(edge.x, -pair.x * pair.y);
+        }
+        else
+        {
+            if (molecular() && i == j) continue;
+            pair = couplings[coupling_index(i, j)];
+            system[i * m + j] = molecular() ? -pair.x * pair.y : pair.y;
+        }
         add2(sums, errors, float2(pair.x, select(i == j, 0.0, pair.x * (chi - states[j].descriptor.z))));
     }
     let total = sums - errors;
     states[i].chain.z = total.x;
     states[i].solve.x = total.y;
-    system[i * m + i] += total.x * (states[i].descriptor.y + SQRT_2_PI / states[i].descriptor.x) + 1.0;
+    let diagonal = total.x * (states[i].descriptor.y + SQRT_2_PI / states[i].descriptor.x) + 1.0;
+    if (sparse_rows())
+    {
+        if (!finite4(float4(total, diagonal, 0.0))) status[0].or (8u);
+        couplings[row] = float2(float(degree), diagonal);
+        return;
+    }
+    if (molecular()) system[i * m + i] = diagonal;
+    else system[i * m + i] += diagonal;
     system[i * m + n] = 1.0;
     // b excludes the periodic self capacitance exactly; A retains it.
 }
@@ -421,16 +620,29 @@ void reverse(uint i)
     var adj_radius = zi * xi * state_i.chain.z * SQRT_2_PI / (radius * radius);
     let adj_eta = -zi * xi * state_i.chain.z;
     var adj_chi = 0.0;
-    for (var j = 0u; j < n; j += 1u)
+    var chain = float2(adj_radius, 0.0);
+    var chain_error = float2(0.0);
+    var count = n;
+    if (sparse_rows()) count = uint(couplings[i * n].x);
+    for (var k = 0u; k < count; k++)
     {
+        var j = k;
+        if (sparse_rows()) j = uint(couplings[i * n + k + 1u].x);
+        if (molecular() && i == j) continue;
         let aj = atoms[j];
         let descriptor_j = states[j].descriptor;
         let solve_j = states[j].solve;
         let rj = descriptor_j.x;
         let xj = solve_j.z;
         let zj = solve_j.w;
-        let p = pairs[i * n + j];
-        let gamma = inverse_sqrt(radius * radius + rj * rj);
+        Pair p = (Pair)0;
+        if (molecular())
+        {
+            p.topology.y = 1u;
+            p.values.x = molecular_vdw(ai, aj);
+        }
+        else p = pairs[i * n + j];
+        let gamma = sparse_rows() ? sparse_gamma(radius, rj) : inverse_sqrt(radius * radius + rj * rj);
         let same = i == j;
         let diag_j = descriptor_j.y + SQRT_2_PI / rj;
         var bc = (zi - zj) * (state_i.descriptor.z - descriptor_j.z) - zi * xi * diag_i - zj * xj * diag_j;
@@ -440,26 +652,35 @@ void reverse(uint i)
             bc = -zi * xi * diag_i;
             bf = -zi * xi;
         }
-        if (!same)
-        {
-            adj_chi += couplings[i * n + j].x * (zi - zj);
-        }
+        let delta = displacement(i, j, ai, aj);
+        float2 pair;
+        if (sparse_rows()) pair = coupling_terms(sqrt(dot(delta, delta)), gamma, p.values.x, ai.p1.w, aj.p1.w);
+        else pair = couplings[coupling_index(i, j)];
+        let chi_term = pair.x * (zi - zj);
+        if (!molecular() && !same) adj_chi += chi_term;
         let weight = 1.0 / float(p.topology.y);
         var bits = p.topology.w;
         for (var ws = 0u; ws < p.topology.y; ws += 1u)
         {
-            let shift = next_ws(p, ws, bits);
-            let rij = select(same, shift, ai.position.xyz - aj.position.xyz - shift);
+            var rij = delta;
+            if (!molecular())
+            {
+                let shift = next_ws(p, ws, bits);
+                rij = select(same, shift, delta - shift);
+            }
             for (var image = 0u; image < params.ranges.y; image += 1u)
             {
-                let v = rij + translation(params.ranges.x + image);
+                var v = rij;
+                if (!molecular()) v += translation(params.ranges.x + image);
                 let r = length(v);
                 if (r < EPS)
                 {
                     continue;
                 }
-                let k = kernel(r, gamma, p.values.x, ai.p1.w, aj.p1.w);
-                let g = weight * (bc * k.z + bf * k.w) / r * v;
+                var terms = pair;
+                if (!molecular()) terms = coupling_terms(r, gamma, p.values.x, ai.p1.w, aj.p1.w);
+                let deriv = coupling_derivatives(r, gamma, p.values.x, ai.p1.w, aj.p1.w, terms);
+                let g = weight * (bc * deriv.x + bf * deriv.y) / r * v;
                 if (!same)
                 {
                     add4(gradient, gradient_error, float4(g, 0.0));
@@ -475,9 +696,16 @@ void reverse(uint i)
                     sigma_error[axis] = error;
                 }
                 let dgamma = -select(same, 2.0 * radius, radius) * gamma * gamma * gamma;
-                adj_radius += weight * bf * (-k.x) * 2.0 / SQRT_PI * exp(-gamma * gamma * r * r) * dgamma;
+                let term = weight * bf * (-terms.x) * 2.0 / SQRT_PI * exp(-gamma * gamma * r * r) * dgamma;
+                if (molecular()) add2(chain, chain_error, float2(term, chi_term));
+                else adj_radius += term;
             }
         }
+    }
+    if (molecular())
+    {
+        adj_radius = chain.x - chain_error.x;
+        adj_chi = chain.y - chain_error.y;
     }
     states[i].adjoints.x = state_i.chain.y * adj_radius + ai.p1.y * adj_chi;
     states[i].adjoints.y = ai.p0.y * adj_eta + ai.p1.z * adj_chi;
@@ -521,20 +749,33 @@ void reverse_cn(uint i)
     float4 se[3] = {};
     for (var j = 0u; j < n; j += 1u)
     {
+        if (molecular() && i == j) continue;
         let aj = atoms[j];
         let bj = states[j].adjoints.xy;
-        let bar = bi.x + bj.x + (aj.p2.y - ai.p2.y) * (bi.y - bj.y);
+        let bar = bi.x + bj.x + en_difference(ai, aj) * (bi.y - bj.y);
+        let delta = displacement(i, j, ai, aj);
         for (var image = 0u; image < params.counts.w; image += 1u)
         {
-            let v = ai.position.xyz - aj.position.xyz - translation(params.counts.z + image);
+            var v = delta;
+            if (!molecular()) v -= translation(params.counts.z + image);
             let r2 = dot(v, v);
-            if (r2 < 1.0e-12 || r2 > params.global_values.z * params.global_values.z)
+            let outside = r2 > params.global_values.z * params.global_values.z;
+            if (r2 < 1.0e-12 || (!molecular() && outside))
             {
                 continue;
             }
             let r = sqrt(r2);
-            let radial = count_value(r, ai.p2.x + aj.p2.x).y;
-            let g = bar * radial / r * v;
+            var radial = 0.0;
+            if (!outside) radial = bar * count_value(r, ai.p2.x + aj.p2.x).y;
+            if (molecular())
+            {
+                // Basis CN has its own radii and no EEQBC cutoff.
+                let rcov = ai.position.z + aj.position.z;
+                let argument = 3.75 * (r / rcov - 1.0);
+                let basis_bar = states[i].chain.w + states[j].chain.w;
+                radial -= basis_bar * 3.75 * exp(-argument * argument) / (SQRT_PI * rcov);
+            }
+            let g = radial / r * v;
             if (i != j)
             {
                 add4(gradient, ge, float4(g, 0.0));
@@ -560,6 +801,30 @@ void reverse_cn(uint i)
         return;
     }
     response[i] = result;
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_eeqbc_finite_descriptors_main(uint3 gid : SV_DispatchThreadID, uint3 grid : NUM_WORKGROUPS)
+{
+    let i = gid.x + gid.y * grid.x * 64u;
+    if (i >= params.counts.x) return;
+    let first = 1u + params.counts.x + 2u * i;
+    uint count, stride;
+    canonical_positions.GetDimensions(count, stride);
+    if (!molecular() || i >= count || first + 1u >= images_length())
+    {
+        status[0].or (1u);
+        return;
+    }
+    let point = asfloat(images[first].xyz) + asfloat(images[first + 1u].xyz);
+    if (!finite4(float4(point, 0.0)))
+    {
+        status[0].or (4u);
+        return;
+    }
+    canonical_positions[i] = float4(point, 0.0);
+    initialize_atom(i);
 }
 
 [shader("compute")]

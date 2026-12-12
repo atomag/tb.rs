@@ -1,4 +1,4 @@
-//! Geometry-only analytical response operators for the resident Gamma-point model.
+//! Geometry-only analytical response operators for isolated and Gamma-point systems.
 //!
 //! A term is `coefficient * source[left] * source[right]`. Geometry producers
 //! supply coefficients, never a live density or potential. Accepted electronic
@@ -10,6 +10,7 @@ use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sources {
+    pub nspin: usize,
     pub nao: usize,
     pub nsh: usize,
     pub nat: usize,
@@ -29,12 +30,23 @@ pub(crate) struct Sources {
     pub repulsion_cn_scale: usize,
     pub d4_weight: usize,
     pub d4_cn_weight: usize,
+    // Magnetic offsets are zero for restricted states. All offsets count float2 elements.
+    pub magnetic_density: usize,
+    pub magnetic_scalar_potential: usize,
+    pub magnetic_dipole_potential: usize,
+    pub magnetic_quadrupole_potential: usize,
+    pub magnetic_shell_charge: usize,
+    pub magnetic_atom_charge: usize,
+    pub magnetic_dipole: usize,
+    pub magnetic_quadrupole: usize,
     pub len: usize,
 }
 
 impl Sources {
-    pub fn new(nao: usize, nsh: usize, nat: usize, nref: usize) -> Result<Self> {
-        if nao == 0 || nsh == 0 || nat == 0 || nsh > nao {
+    /// P is the spin sum. Magnetic P is alpha minus beta. W includes the
+    /// spin sum of the energy-weighted densities and the exchange overlap adjoint.
+    pub fn new_with_spin(nao: usize, nsh: usize, nat: usize, nref: usize, nspin: usize) -> Result<Self> {
+        if nao == 0 || nsh == 0 || nat == 0 || nsh > nao || !matches!(nspin, 1 | 2) {
             return Err(Error::InvalidInput("invalid resident response dimensions".into()));
         }
         let square = nao.checked_mul(nao).ok_or_else(extent_error)?;
@@ -63,7 +75,19 @@ impl Sources {
         let repulsion_cn_scale = allocate(nat)?;
         let d4_weight = allocate(nref)?;
         let d4_cn_weight = allocate(nref)?;
+        let mut magnetic = |count| if nspin == 2 { allocate(count) } else { Ok(0) };
+        let magnetic_density = magnetic(square)?;
+        let magnetic_scalar_potential = magnetic(nsh)?;
+        let magnetic_dipole_potential = magnetic(triple)?;
+        let magnetic_quadrupole_potential = magnetic(sextuple)?;
+        let magnetic_shell_charge = magnetic(nsh)?;
+        let magnetic_atom_charge = magnetic(nat)?;
+        let magnetic_dipole = magnetic(triple)?;
+        let magnetic_quadrupole = magnetic(sextuple)?;
         Ok(Self {
+            nspin, magnetic_density, magnetic_scalar_potential, magnetic_dipole_potential,
+            magnetic_quadrupole_potential, magnetic_shell_charge, magnetic_atom_charge,
+            magnetic_dipole, magnetic_quadrupole,
             nao, nsh, nat, nref, density, weighted_density, scalar_potential,
             dipole_potential, quadrupole_potential, shell_charge,
             squared_shell_charge, switched_shell_charge, atom_charge, dipole,

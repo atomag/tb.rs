@@ -12,3 +12,6 @@ mctc.workspace = true
 [dev-dependencies]
 dispersion.workspace = true
 tb-gxtb.workspace = true
+
+[lints]
+workspace = true
