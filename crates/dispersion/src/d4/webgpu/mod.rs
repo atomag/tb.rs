@@ -91,7 +91,7 @@ pub struct GpuD4Context {
 impl GpuD4Context {
     /// Request a hardware adapter. A software/CPU adapter is an explicit error.
     pub async fn request() -> GpuResult<Arc<Self>> {
-        let instance = wgpu::Instance::default();
+        let instance = wgpu::instance();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,

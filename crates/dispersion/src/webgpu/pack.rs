@@ -144,7 +144,7 @@ fn validate_entries(bytes: &[u8], entries: &[manifest::Entry]) -> Result<(), Str
 mod tests {
     use super::ranges;
 
-    const PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dispersion-shaders.spvpack"));
+    const PACK: &[u8] = include_bytes!(concat!(env!("ATOMLI_SHADER_DIR"), "/dispersion-shaders.spvpack"));
 
     #[test]
     fn pack_requires_eight_distinct_modules_and_disjoint_ranges() {

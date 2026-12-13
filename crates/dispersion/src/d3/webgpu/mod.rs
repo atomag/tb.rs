@@ -200,7 +200,7 @@ pub struct GpuD3Context {
 impl GpuD3Context {
     /// Request a hardware adapter. Missing adapters and software adapters are errors.
     pub async fn request() -> GpuResult<Arc<Self>> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu::instance();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,

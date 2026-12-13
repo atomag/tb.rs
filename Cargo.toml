@@ -69,9 +69,9 @@ libm = "0.2"
 
 # WebGPU compute
 bytemuck = { version = "1.25", features = ["derive"] }
-naga = { version = "30.0.0", default-features = false, features = ["wgsl-in"] }
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in"] }
 pollster = "1.0.1"
-wgpu = { version = "30.0.0", default-features = false }
+wgpu = { package = "atomli-gpu-hal", path = "../qc.rs/crates/gpu-hal", default-features = false }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }

@@ -121,22 +121,22 @@ struct MatrixParamsGpu {
 
 // Cache pack errors with the module so all entries see the same resolution.
 type ShaderResult<T> = std::result::Result<T, String>;
-type ShaderSlot<T> = Arc<OnceLock<ShaderResult<T>>>;
+type ShaderSlot<T> = OnceLock<ShaderResult<T>>;
+
+fn shader_slots<T>(count: usize) -> Box<[ShaderSlot<T>]> {
+    std::iter::repeat_with(OnceLock::new).take(count).collect()
+}
 
 pub(crate) struct WebGpuShared {
     _instance: wgpu::Instance,
-    // Only the Vulkan memory heap query needs the adapter after device creation.
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
-    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
     lost_reason: Arc<Mutex<Option<String>>>,
     uncaptured_error: Arc<Mutex<Option<String>>>,
-    modules: Mutex<HashMap<usize, ShaderSlot<wgpu::ShaderModule>>>,
-    /// Compiles run outside the map lock. A request for a pipeline that is
-    /// still compiling joins that compile instead of starting another.
-    pipelines: Mutex<HashMap<(&'static str, &'static str), ShaderSlot<wgpu::ComputePipeline>>>,
+    modules: Box<[ShaderSlot<wgpu::ShaderModule>]>,
+    // Independent slots let prewarm workers and the caller share each compile.
+    pipelines: Box<[ShaderSlot<wgpu::ComputePipeline>]>,
     #[cfg(not(target_arch = "wasm32"))]
     prewarm_started: std::sync::atomic::AtomicBool,
     /// Driver pipeline cache persisted across processes (Vulkan only).
@@ -145,8 +145,7 @@ pub(crate) struct WebGpuShared {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "../../../../tb-shaders/driver_cache.rs"]
-mod driver_cache;
+use wgpu::driver_cache;
 
 /// Kernels of the molecular resident g-xTB path in first-use order: device
 /// one-electron preparation, SCF, then the energy-weighted density for forces.
@@ -211,17 +210,7 @@ const RESIDENT_GXTB_KERNELS: &[&str] = &[
 
 impl WebGpuShared {
     fn device_local_bytes(&self) -> Option<u64> {
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
-        if self.adapter_info.backend == wgpu::Backend::Vulkan {
-            // The adapter retains its physical device during this read-only capacity query.
-            return unsafe { self.adapter.as_hal::<wgpu::hal::api::Vulkan>().and_then(|hal| {
-                let properties = hal.shared_instance().raw_instance()
-                    .get_physical_device_memory_properties(hal.raw_physical_device());
-                properties.memory_heaps[..properties.memory_heap_count as usize].iter()
-                    .filter(|heap| heap.flags.as_raw() & 1 != 0).map(|heap| heap.size).max()
-            }) };
-        }
-        None
+        wgpu::largest_heap::<false>(&self.device).map(|(_, bytes, _)| bytes)
     }
 
     fn check_health(&self) -> Result<()> {
@@ -778,24 +767,6 @@ impl Drop for WebGpuResources {
 }
 
 impl WebGpuContext {
-    fn instance_descriptor() -> wgpu::InstanceDescriptor {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.flags = wgpu::InstanceFlags::empty().with_env();
-        #[cfg(target_arch = "wasm32")]
-        {
-            descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
-        }
-        #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
-        {
-            descriptor.backends = wgpu::Backends::METAL;
-        }
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            descriptor.backends = wgpu::Backends::VULKAN;
-        }
-        descriptor
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     fn selected_adapter_index(
         selector: &gxtb::scf::AdapterSelector,
@@ -857,7 +828,8 @@ impl WebGpuContext {
     }
 
     async fn request_shared(selector: &gxtb::scf::AdapterSelector) -> Result<WebGpuShared> {
-        let descriptor = Self::instance_descriptor();
+        let mut descriptor = wgpu::descriptor();
+        descriptor.flags = wgpu::InstanceFlags::empty().with_env();
         #[cfg(not(target_arch = "wasm32"))]
         let backends = descriptor.backends;
         let instance = wgpu::Instance::new(descriptor);
@@ -955,15 +927,13 @@ impl WebGpuContext {
             #[cfg(not(target_arch = "wasm32"))]
             pipeline_cache,
             _instance: instance,
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
-            adapter,
             device,
             queue,
             adapter_info,
             lost_reason,
             uncaptured_error,
-            modules: Mutex::new(HashMap::new()),
-            pipelines: Mutex::new(HashMap::new()),
+            modules: shader_slots(tb_shaders::MODULE_COUNT),
+            pipelines: shader_slots(tb_shaders::KERNEL_COUNT),
             #[cfg(not(target_arch = "wasm32"))]
             prewarm_started: std::sync::atomic::AtomicBool::new(false),
         })
@@ -1197,14 +1167,7 @@ impl WebGpuContext {
 impl WebGpuShared {
     fn shader_module(&self, kernel: WgslKernelSource) -> ShaderResult<wgpu::ShaderModule> {
         // Several legacy filenames can refer to one native Slang module.
-        let slot = Arc::clone(
-            self.modules
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(kernel.module_index)
-                .or_default(),
-        );
-        slot.get_or_init(|| self.create_shader_module(kernel)).clone()
+        self.modules[kernel.module_index].get_or_init(|| self.create_shader_module(kernel)).clone()
     }
 
     fn create_shader_module(&self, kernel: WgslKernelSource) -> ShaderResult<wgpu::ShaderModule> {
@@ -1228,13 +1191,7 @@ impl WebGpuShared {
 
     /// Return the cached pipeline and whether this call compiled it.
     fn pipeline(&self, kernel: WgslKernelSource) -> ShaderResult<(wgpu::ComputePipeline, bool)> {
-        let slot = Arc::clone(
-            self.pipelines
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry((kernel.source_name, kernel.entry_point))
-                .or_default(),
-        );
+        let slot = &self.pipelines[kernel.kernel_index];
         let mut compiled = false;
         let pipeline = slot
             .get_or_init(|| {
@@ -2142,8 +2099,7 @@ fn resident_pipeline_catalog() {
 }
 
 fn find_kernel(entry_point: &str) -> Result<WgslKernelSource> {
-    wgsl_kernels()
-        .find(|kernel| kernel.entry_point == entry_point)
+    tb_shaders::kernel_by_name(entry_point)
         .ok_or_else(|| {
             Error::InvalidInput(format!(
                 "WebGPU kernel manifest does not contain {entry_point}"

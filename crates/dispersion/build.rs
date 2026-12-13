@@ -6,16 +6,18 @@ mod manifest;
 mod native;
 
 #[cfg(feature = "webgpu")]
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 #[cfg(not(feature = "webgpu"))]
 fn main() {}
 
 #[cfg(feature = "webgpu")]
 fn main() {
+    native::build_pack("dispersion", generate);
+}
+
+#[cfg(feature = "webgpu")]
+fn generate(out: &Path) {
     let native = native::Compiler::from_env().map(|compiler| {
         println!("cargo:rerun-if-changed=shaders.txt");
         println!("cargo:rerun-if-changed=src/shader_math.slang");
@@ -23,7 +25,6 @@ fn main() {
         println!("cargo:rerun-if-changed=src/d4/shaders/precision.slang");
         (compiler, manifest::entries())
     });
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     #[cfg(feature = "precompiled-shaders")]
     let mut packed = Vec::new();
 
@@ -42,13 +43,14 @@ fn main() {
             #[cfg(not(feature = "precompiled-shaders"))]
             None => return,
         };
+        #[cfg(not(feature = "external-shader-pack"))]
         fs::write(out.join(format!("{name}.spv")), &bytes)
             .unwrap_or_else(|error| panic!("write {name}.spv: {error}"));
         #[cfg(feature = "precompiled-shaders")]
         packed.push((name, bytes));
     }
     #[cfg(feature = "precompiled-shaders")]
-    write_pack(&out, &packed);
+    write_pack(out, &packed);
 }
 
 #[cfg(feature = "precompiled-shaders")]
@@ -76,7 +78,6 @@ fn compile_wgsl(path: &Path) -> Vec<u8> {
 #[cfg(feature = "precompiled-shaders")]
 fn write_pack(out: &Path, packed: &[(&str, Vec<u8>)]) {
     use std::fmt::Write as _;
-    println!("cargo:rerun-if-env-changed=DISPERSION_SHADER_PACK_EXPORT_DIR");
     let mut header = format!("DSPVPK01\ncount={}\n", packed.len());
     let mut rel = 0usize;
     for (name, bytes) in packed {
@@ -91,10 +92,4 @@ fn write_pack(out: &Path, packed: &[(&str, Vec<u8>)]) {
     }
     let pack_path = out.join("dispersion-shaders.spvpack");
     fs::write(&pack_path, &pack).expect("write dispersion-shaders.spvpack");
-    if let Some(export_dir) = env::var_os("DISPERSION_SHADER_PACK_EXPORT_DIR") {
-        let export_dir = Path::new(&export_dir);
-        fs::create_dir_all(export_dir).expect("create dispersion shader export dir");
-        fs::copy(&pack_path, export_dir.join("dispersion-shaders.spvpack"))
-            .expect("export dispersion-shaders.spvpack");
-    }
 }

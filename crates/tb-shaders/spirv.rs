@@ -13,19 +13,15 @@ pub(crate) fn source(
     wgpu::util::make_spirv(bytes)
 }
 
-// Pass the parsed module to wgpu so the device validates the exact IR
-// that Naga will use for Metal. Keep SPIR-V for other Apple backends.
+// Validate the same loop representation that Naga translates to Metal.
 #[cfg(target_vendor = "apple")]
 pub(crate) fn source(
-    device: &wgpu::Device,
+    _: &wgpu::Device,
     label: &str,
     bytes: &'static [u8],
 ) -> wgpu::ShaderSource<'static> {
     use wgpu::naga::front::spv;
 
-    if device.adapter_info().backend != wgpu::Backend::Metal {
-        return wgpu::util::make_spirv(bytes);
-    }
     let options = spv::Options {
         adjust_coordinate_space: false,
         strict_capabilities: true,

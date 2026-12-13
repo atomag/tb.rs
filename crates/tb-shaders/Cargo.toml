@@ -17,6 +17,7 @@ precompiled-shaders = ["naga/spv-out"]
 external-shader-pack = ["precompiled-shaders"]
 
 [build-dependencies]
+atomli-shader-build = { path = "../../../qc.rs/crates/shader-build" }
 naga = { workspace = true, features = ["spv-in", "wgsl-in"] }
 
 [dev-dependencies]

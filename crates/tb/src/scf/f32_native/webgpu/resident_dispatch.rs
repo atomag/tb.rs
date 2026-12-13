@@ -11,12 +11,10 @@ pub(super) struct ResidentDispatch {
 // even when the next graph reuses the algebra workspace.
 #[derive(Default)]
 pub(super) struct CycleBindings {
-    stages: Vec<BoundStage>,
+    stages: std::collections::BTreeMap<usize, Vec<BoundStage>>,
 }
 
 struct BoundStage {
-    source: &'static str,
-    entry: &'static str,
     bindings: Box<[(u32, wgpu::Buffer)]>,
     dispatch: ResidentDispatch,
 }
@@ -57,18 +55,15 @@ impl<'a> ResidentDispatchCursor<'a> {
         }
         // The same kernel can use different bases or spin channels. Compare
         // every binding number and buffer handle before reusing a group.
-        let stages = &mut cycle.bindings.stages;
+        let stages = cycle.bindings.stages.entry(kernel.kernel_index).or_default();
         let index = stages.iter().position(|stage| {
-            stage.entry == kernel.entry_point && stage.source == kernel.source_name
-                && stage.bindings.len() == bindings.len()
+            stage.bindings.len() == bindings.len()
                 && stage.bindings.iter().zip(bindings).all(|((slot, buffer), &(key, input))| {
                     *slot == key && buffer == input
                 })
         }).unwrap_or_else(|| {
             let index = stages.len();
             stages.push(BoundStage {
-                source: kernel.source_name,
-                entry: kernel.entry_point,
                 bindings: bindings.iter().map(|&(key, buffer)| (key, buffer.clone())).collect(),
                 dispatch: bind_dispatch(context, kernel.entry_point, kernel, bindings, workgroups),
             });

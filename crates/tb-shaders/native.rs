@@ -10,6 +10,34 @@ use std::process::Command;
 #[path = "loop_exits.rs"]
 mod loop_exits;
 
+/// An immutable release shares the complete native pack and its Rust catalog.
+/// Only the producer needs Slang. Cargo owns ordinary and browser builds.
+pub fn build_pack(name: &str, generate: impl FnOnce(&Path)) {
+    println!("cargo:rerun-if-env-changed=TB_SHADER_TARGET");
+    println!("cargo:rustc-check-cfg=cfg(tb_native_shaders)");
+    let native_pack = cfg!(feature = "external-shader-pack") && env::var_os("TB_SHADER_TARGET").is_none();
+    if native_target() {
+        println!("cargo:rustc-cfg=tb_native_shaders");
+    }
+    let out = atomli_shader_build::prepare(name, native_pack, |dir| {
+        generate(dir);
+        Ok(())
+    }).expect("prepare shader outputs");
+    if cfg!(feature = "precompiled-shaders") {
+        let key = format!("{}_SHADER_PACK_EXPORT_DIR", name.to_ascii_uppercase());
+        atomli_shader_build::export(&out, &key, &[&format!("{name}-shaders.spvpack")])
+            .expect("export shader pack");
+    }
+}
+
+fn native_target() -> bool {
+    match env::var("TB_SHADER_TARGET") {
+        Ok(target) if target == "wgsl" => false,
+        Err(env::VarError::NotPresent) => !env::var("CARGO_CFG_TARGET_ARCH").unwrap().starts_with("wasm"),
+        _ => panic!("Use TB_SHADER_TARGET=wgsl or unset TB_SHADER_TARGET"),
+    }
+}
+
 pub struct Compiler {
     executable: OsString,
     out: PathBuf,
@@ -17,21 +45,9 @@ pub struct Compiler {
 
 impl Compiler {
     pub fn from_env() -> Option<Self> {
-        println!("cargo:rustc-check-cfg=cfg(tb_native_shaders)");
-        println!("cargo:rerun-if-env-changed=TB_SHADER_TARGET");
-        match env::var("TB_SHADER_TARGET") {
-            Ok(target) if target == "wgsl" => return None,
-            Err(env::VarError::NotPresent) => {}
-            _ => panic!("Use TB_SHADER_TARGET=wgsl or unset TB_SHADER_TARGET"),
-        }
-        if env::var("CARGO_CFG_TARGET_FAMILY")
-            .expect("Cargo target family")
-            .split(',')
-            .any(|family| family == "wasm")
-        {
+        if !native_target() {
             return None;
         }
-
         println!("cargo:rerun-if-env-changed=SLANGC");
         let executable = env::var_os("SLANGC").unwrap_or_else(|| "slangc".into());
         let output = Command::new(&executable)
@@ -50,14 +66,13 @@ impl Compiler {
             word == "2026.13" || word.starts_with("2026.13.") || word.starts_with("2026.13-")
         });
         assert!(output.status.success() && pinned, "Expected Slang 2026.13, got {version:?}");
-        println!("cargo:rustc-cfg=tb_native_shaders");
         Some(Self {
             executable,
             out: PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory")),
         })
     }
 
-    pub fn compile(&self, path: &Path, entries: &[(&str, [u32; 3])]) -> (Vec<u8>, naga::Module) {
+    pub fn compile(&self, path: &Path, entries: &[(&str, [u32; 3])]) -> (Vec<u8>, naga::Module, naga::valid::ModuleInfo) {
         let name = path.display();
         let source = fs::read_to_string(path).unwrap_or_else(|error| panic!("read {name}: {error}"));
         let output = self.out.join("slang-output.spv");
@@ -89,7 +104,7 @@ impl Compiler {
             map_workgroup_count(path, &mut bytes);
         }
         loop_exits::normalize(path, &mut bytes);
-        // Match wgpu-core's validated ShaderSource::SpirV path, including Metal.
+        // Match the shared runtime parser on both native backends.
         let options = naga::front::spv::Options {
             adjust_coordinate_space: false,
             strict_capabilities: true,
@@ -138,7 +153,7 @@ impl Compiler {
             }
         }
         assert!(expected.is_empty(), "{name} missing entries {expected:?}");
-        (bytes, module)
+        (bytes, module, info)
     }
 }
 

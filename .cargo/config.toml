@@ -16,10 +16,8 @@ directory = "vendor"
 
 # Locally patched copies of vendored crates. All other vendored crates come
 # unmodified from `vendor/`.
-#  - naga: SPIR-V `OpLoopMerge` must carry a LoopControl mask, not a SelectionControl.
 #  - spindle: drops the `equator::assert` shadowing so asserts stay std asserts.
 #  - atomic-wait: adds the wasm32 wait/wake backend.
 [patch.crates-io]
-"naga-30.0.1" = { package = "naga", path = "vendor-patches/naga-30.0.1" }
 "spindle-0.2.6" = { package = "spindle", path = "vendor-patches/spindle-0.2.6" }
 "atomic-wait-1.1.0" = { package = "atomic-wait", path = "vendor-patches/atomic-wait-1.1.0" }

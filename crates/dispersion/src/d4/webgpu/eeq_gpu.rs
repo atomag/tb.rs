@@ -334,10 +334,10 @@ impl GpuEeq2019 {
             ($stage:expr, $grid:expr) => {{
                 let [x, y, z] = $grid;
                 pass.set_pipeline(&self.kernels.pipelines[$stage]);
-                pass.set_bind_group(0, &self.bind, &[]);
                 pass.dispatch_workgroups(x, y, z);
             }};
         }
+        pass.set_bind_group(0, &self.bind, &[]);
         if mode == 0 {
             dispatch!(0, self.dispatch_atom);
             dispatch!(1, self.dispatch_matrix);
@@ -351,16 +351,17 @@ impl GpuEeq2019 {
                 pass.set_pipeline(&self.kernels.pipelines[9]);
                 pass.set_bind_group(0, &self.step_bind, &[]);
                 pass.dispatch_workgroups(1, 1, 1);
-            }
-            for _ in 0..96 {
-                if self.dispatch_atom[1] == 1 && self.dispatch_atom[2] == 1 {
+                for _ in 0..96 {
                     pass.set_pipeline(&self.kernels.pipelines[4]);
                     pass.set_bind_group(0, &self.bind, &[]);
                     pass.dispatch_workgroups_indirect(&self.indirect, 0);
                     pass.set_pipeline(&self.kernels.pipelines[5]);
                     pass.set_bind_group(0, &self.step_bind, &[]);
                     pass.dispatch_workgroups(1, 1, 1);
-                } else {
+                }
+                pass.set_bind_group(0, &self.bind, &[]);
+            } else {
+                for _ in 0..96 {
                     dispatch!(4, self.dispatch_atom);
                     dispatch!(5, [1, 1, 1]);
                 }

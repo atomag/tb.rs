@@ -8,8 +8,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-#[path = "../../tb-shaders/driver_cache.rs"]
-pub(crate) mod driver_cache;
+pub(crate) use wgpu::driver_cache;
 
 pub use crate::d3::webgpu::{
     GpuD3, GpuD3Context, GpuD3Result, GpuPeriodicD3, PeriodicGradientConvention,
@@ -94,7 +93,7 @@ macro_rules! shader_module {
             #[cfg(feature = "external-shader-pack")]
             let bytes = $crate::webgpu::pack_entry($name).unwrap_or_else(|err| panic!("{err}"));
             #[cfg(not(feature = "external-shader-pack"))]
-            let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            let bytes = include_bytes!(concat!(env!("ATOMLI_SHADER_DIR"), "/", $name, ".spv"));
             $crate::webgpu::spirv::source(device, $name, bytes)
         };
         #[cfg(not(any(tb_native_shaders, feature = "precompiled-shaders")))]

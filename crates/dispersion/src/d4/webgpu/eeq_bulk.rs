@@ -744,11 +744,12 @@ impl GpuEeqBulk {
             label: Some("EEQ device coordinates"),
             timestamp_writes: None,
         });
-        self.dispatch(&mut pass, POSITIONS, &self.position_bind);
+        pass.set_bind_group(0, &self.position_bind, &[]);
+        self.dispatch(&mut pass, POSITIONS);
         Ok(())
     }
 
-    fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, entry: usize, bind: &wgpu::BindGroup) {
+    fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, entry: usize) {
         let groups = match entry {
             SETUP => self.params_data.boundary[2],
             RESIDUAL | MATVEC | RESPONSE => self.dispatch_atoms,
@@ -760,7 +761,6 @@ impl GpuEeqBulk {
             return;
         }
         pass.set_pipeline(&self.kernels.pipelines[entry]);
-        pass.set_bind_group(0, bind, &[]);
         let rows = if entry == SETUP { groups / 2 + 1 } else { 1 };
         pass.dispatch_workgroups(groups, rows, 1);
     }
@@ -769,7 +769,7 @@ impl GpuEeqBulk {
     fn encode_solve(&self, pass: &mut wgpu::ComputePass<'_>) {
         let residual = |pass: &mut wgpu::ComputePass<'_>| {
             for entry in [FOLD, SF_EXACT, RESIDUAL, START] {
-                self.dispatch(pass, entry, &self.solve_bind);
+                self.dispatch(pass, entry);
             }
         };
         residual(pass);
@@ -777,11 +777,11 @@ impl GpuEeqBulk {
         // contractions. Converged workgroups skip all remaining arithmetic.
         for _ in 0..=SWEEPS {
             if self.params_data.boundary[3] > 1 {
-                self.dispatch(pass, STEP, &self.solve_bind);
+                self.dispatch(pass, STEP);
             } else {
                 for _ in 0..SWEEP_ITERATIONS {
                     for entry in [SF, MATVEC, STEP] {
-                        self.dispatch(pass, entry, &self.solve_bind);
+                        self.dispatch(pass, entry);
                     }
                 }
             }
@@ -794,9 +794,11 @@ impl GpuEeqBulk {
             label: Some("EEQ charge solve"),
             timestamp_writes: None,
         });
-        self.dispatch(&mut pass, SETUP, &self.solve_bind);
+        pass.set_bind_group(0, &self.solve_bind, &[]);
+        self.dispatch(&mut pass, SETUP);
         self.encode_solve(&mut pass);
-        self.dispatch(&mut pass, EXPORT, &self.export_bind);
+        pass.set_bind_group(0, &self.export_bind, &[]);
+        self.dispatch(&mut pass, EXPORT);
     }
 
     /// Bind the D4 terminal high/low records as the adjoint right-hand side source.
@@ -866,11 +868,15 @@ impl GpuEeqBulk {
             label: Some("EEQ adjoint and response"),
             timestamp_writes: None,
         });
-        self.dispatch(&mut pass, IMPORT, import);
+        pass.set_bind_group(0, import, &[]);
+        self.dispatch(&mut pass, IMPORT);
+        pass.set_bind_group(0, &self.solve_bind, &[]);
         self.encode_solve(&mut pass);
-        self.dispatch(&mut pass, SF_RESPONSE, &self.solve_bind);
-        self.dispatch(&mut pass, RESPONSE, &self.response_bind[usize::from(sigma)]);
-        self.dispatch(&mut pass, MERGE, merge);
+        self.dispatch(&mut pass, SF_RESPONSE);
+        pass.set_bind_group(0, &self.response_bind[usize::from(sigma)], &[]);
+        self.dispatch(&mut pass, RESPONSE);
+        pass.set_bind_group(0, merge, &[]);
+        self.dispatch(&mut pass, MERGE);
         Ok(())
     }
 

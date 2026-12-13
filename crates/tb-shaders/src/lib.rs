@@ -7,7 +7,7 @@
 #[path = "../spirv_flow.rs"]
 mod spirv_flow;
 
-/// Input to wgpu's validated shader module API.
+/// Input to the shared shader module API.
 #[derive(Debug, Clone, Copy)]
 pub enum ShaderSource {
     Wgsl(&'static str),
@@ -31,9 +31,8 @@ pub struct WgslKernelSource {
     /// Entry-specific SPIR-V for embedded source-free builds.
     #[cfg(all(feature = "precompiled-shaders", not(feature = "external-shader-pack")))]
     pub spirv: &'static [u8],
-    /// Entry index in the external `tb-shaders.spvpack` file.
-    #[cfg(feature = "external-shader-pack")]
-    pub spirv_index: usize,
+    /// Pipeline slot in this build. The external pack uses the same order.
+    pub kernel_index: usize,
     /// Validated workgroup dimensions.
     pub workgroup_size: [u32; 3],
     /// The kernel initializes each shared value before its first read.
@@ -62,7 +61,7 @@ impl WgslKernelSource {
         }
         #[cfg(feature = "external-shader-pack")]
         {
-            external_pack_entry(self.spirv_index)
+            external_pack_entry(self.kernel_index)
         }
     }
 }
@@ -148,7 +147,7 @@ fn pack_ranges(bytes: &[u8], catalog: &[WgslKernelSource]) -> Result<Vec<(usize,
 }
 
 // TBSPVPK1 stores offsets without names. Read the SPIR-V declarations before
-// exposing any slot. wgpu validates the complete module when it loads the shader.
+// exposing any slot. The device validates the complete module when it loads the shader.
 #[cfg(any(feature = "external-shader-pack", all(test, feature = "precompiled-shaders")))]
 fn matches_compute_entry(bytes: &[u8], kernel: &WgslKernelSource) -> bool {
     const OP_ENTRY_POINT: u32 = 15;
@@ -196,7 +195,29 @@ fn matches_compute_entry(bytes: &[u8], kernel: &WgslKernelSource) -> bool {
     entry.is_some() && size == Some(kernel.workgroup_size)
 }
 
-include!(concat!(env!("OUT_DIR"), "/shader_catalog.rs"));
+include!(concat!(env!("ATOMLI_SHADER_DIR"), "/shader_catalog.rs"));
+
+/// Number of pipeline slots for this build.
+pub const KERNEL_COUNT: usize = KERNELS.len();
+
+/// Resolve a name without changing the pack order.
+pub fn kernel_by_name(name: &str) -> Option<WgslKernelSource> {
+    let pos = ENTRY_ORDER
+        .binary_search_by(|&slot| KERNELS[slot].entry_point.cmp(name))
+        .ok()?;
+    Some(KERNELS[ENTRY_ORDER[pos]])
+}
+
+#[test]
+fn catalog_slots_preserve_first_match_and_module_sharing() {
+    for (index, kernel) in KERNELS.iter().enumerate() {
+        assert_eq!(kernel.kernel_index, index);
+        assert!(kernel.module_index < MODULE_COUNT);
+        let first = KERNELS.iter().position(|k| k.entry_point == kernel.entry_point);
+        assert_eq!(kernel_by_name(kernel.entry_point).map(|k| k.kernel_index), first);
+    }
+    assert!(kernel_by_name("").is_none());
+}
 
 /// Iterate over the validated build-mode-specific kernel inventory.
 pub fn wgsl_kernels() -> impl Iterator<Item = WgslKernelSource> {
@@ -244,7 +265,7 @@ fn pack_preserves_kernel_workgroup_initialization() {
         false
     }
 
-    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/tb-shaders.spvpack"));
+    let bytes = include_bytes!(concat!(env!("ATOMLI_SHADER_DIR"), "/tb-shaders.spvpack"));
     let ranges = pack_ranges(bytes, KERNELS).unwrap();
     let mut expected = BTreeSet::from([
         "block_jacobi_rotation_main",
@@ -276,7 +297,7 @@ fn pack_preserves_kernel_workgroup_initialization() {
 fn release_pack_rejects_previous_mulliken_binding_layout() {
     use std::fmt::Write as _;
 
-    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/tb-shaders.spvpack"));
+    let bytes = include_bytes!(concat!(env!("ATOMLI_SHADER_DIR"), "/tb-shaders.spvpack"));
     let ranges = pack_ranges(bytes, KERNELS).unwrap();
     let slot = KERNELS
         .iter()
@@ -320,7 +341,7 @@ fn release_pack_rejects_previous_mulliken_binding_layout() {
 #[cfg(feature = "precompiled-shaders")]
 #[test]
 fn release_pack_requires_catalog_order_and_workgroups() {
-    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/tb-shaders.spvpack"));
+    let bytes = include_bytes!(concat!(env!("ATOMLI_SHADER_DIR"), "/tb-shaders.spvpack"));
     assert_eq!(pack_ranges(bytes, KERNELS).unwrap().len(), 252);
     assert!(pack_ranges(b"TBSPVPK1\ncount=253\n\n", KERNELS)
         .unwrap_err()
