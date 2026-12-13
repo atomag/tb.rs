@@ -120,6 +120,23 @@ impl GpuD4Context {
             })
             .await
             .map_err(error)?;
+        Self::selected(device, queue, info).await
+    }
+
+    /// Use the same D4 driver cache when the calculator selected the device.
+    pub async fn from_selected_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    ) -> GpuResult<Arc<Self>> {
+        let info = device.adapter_info();
+        Self::selected(device, queue, info).await
+    }
+
+    async fn selected(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        info: wgpu::AdapterInfo,
+    ) -> GpuResult<Arc<Self>> {
         #[cfg(not(target_arch = "wasm32"))]
         let cache = crate::webgpu::driver_cache::open(&device, &info, "ctb/d4");
         #[cfg(target_arch = "wasm32")]
@@ -352,7 +369,7 @@ impl GpuD4Context {
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
     }
-    /// Hardware identity when the context requested its own adapter.
+    /// Hardware identity for default and explicitly selected devices.
     pub fn adapter_info(&self) -> Option<&wgpu::AdapterInfo> {
         self.adapter.as_ref()
     }

@@ -1127,8 +1127,15 @@ impl WebGpuContext {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prepare_resident(
         backend: wgpu::Backend,
+        selector: &gxtb::scf::AdapterSelector,
     ) -> Result<(usize, wgpu::Device, wgpu::Queue)> {
-        let (shared, _) = Self::shared_device(&gxtb::scf::AdapterSelector::Default)?;
+        let (shared, _) = Self::shared_device(selector)?;
+        if shared.adapter_info.device_type == wgpu::DeviceType::Cpu {
+            return Err(Error::InvalidInput(format!(
+                "xTB preparation requires a hardware GPU, selected {:?}",
+                shared.adapter_info.name
+            )));
+        }
         if shared.adapter_info.backend != backend {
             return Err(Error::InvalidInput(format!(
                 "xTB requested {backend:?}, selected {:?}",
