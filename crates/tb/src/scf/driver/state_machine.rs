@@ -2246,11 +2246,12 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                             .all(|(a, b)| a >= b);
                     let physical_gradient = if integer_occupied {
                         let occupied = wfn.focc[0].iter().filter(|&&v| v == 1.0).count();
-                        crate::scf::orbital_gradient::occupied_stationarity_max(
+                        crate::scf::orbital_gradient::occupied_stationarity_max_until(
                             physical_focks[0].view(),
                             wfn.coeff[0].view(),
                             overlap.view(),
                             occupied,
+                            1e-6,
                         )?
                     } else {
                         crate::scf::orbital_gradient::physical_commutator_max(

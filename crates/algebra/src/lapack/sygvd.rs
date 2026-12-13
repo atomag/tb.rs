@@ -5,52 +5,27 @@ use std::sync::Arc;
 use super::{
     copy_symmetric_from_upper_into,
     dense_factor::factor_and_invert_upper,
-    dgemm::dgemm_mat_mul,
     standard_eigen::{self, StandardEigenScratch},
 };
 
-/// Column/row panel width for the cached-congruence reduction and the
-/// cached-inverse back-transform.
-///
-/// The panels exist to skip the structurally-zero half of the triangular
-/// factor, not to schedule anything: a panel of width `NB` starting at index
-/// `j0` contracts over `j0 + NB` rows instead of all `n`, which halves the
-/// arithmetic against treating `X` as a dense square matrix. Each panel is
-/// still one whole GEMM, so the parallelism stays where it already is, inside
-/// that GEMM.
-///
-/// The width only has to be wide enough that a panel is a substantial GEMM and
-/// narrow enough that the retained zero triangle (`n^2 * NB` flops) stays
-/// small. A release-LTO tournament on 66--396 AO g-xTB systems selected `128`:
-/// it preserves the 66/132 AO crossover while reducing 198--396 AO wall time.
-/// Correctness does not depend on it, only floating-point reassociation at the
-/// boundary.
-const CONGRUENCE_PANEL: usize = 128;
-
-/// Cached explicit inverse of the overlap Cholesky factor.
-///
-/// `dsygst` reduces `H C = S C E` to standard form by a sequence of triangular
-/// solves and rank-2k updates against `U` (where `S = U^T U`). Those are
-/// inherently serial in the block index and the rank-2k kernel here is a
-/// scalar dot-product loop, so the reduction runs at a small fraction of the
-/// machine's GEMM rate. Because `S` is fixed for a whole SCF, `X = U^-1` can be
-/// formed once per geometry and each iteration's reduction becomes
-/// `H' = X^T H X`: two GEMMs on the already-parallel blocked kernel.
-///
-/// The same `X` turns the eigenvector back-transform `U C = Z` into `C = X Z`,
-/// another GEMM in place of a triangular solve.
+/// For fixed overlap `S = Uᵀ U`, reuse `X = U⁻¹` for both `Xᵀ H X` and `C = X Z`.
+#[derive(Default)]
 struct CongruenceCache {
     /// `X = U^-1`, upper triangular, strictly-lower entries held at zero.
     xmat: Array2<Real>,
-    /// `X^T`, lower triangular. Materialized so the second product is a plain
-    /// GEMM rather than one over a transposed view.
+    /// Keep contiguous rows of `Xᵀ` for the panel products.
+    #[cfg(any(
+        not(target_pointer_width = "64"),
+        feature = "system-openblas",
+        all(target_os = "macos", not(feature = "portable-math"))
+    ))]
     xtmat: Array2<Real>,
 }
 
 /// Mutable storage used by a prepared SYGVD solve.
 ///
 /// This is deliberately separate from the prepared overlap state. Independent
-/// pencils solved sequentially can retain their own `X`/`X^T` transforms while
+/// pencils solved sequentially can retain their own transforms while
 /// sharing one execution workspace.
 pub(crate) struct SygvdExecutionWorkspace {
     /// `n x n` row-major `H X` during the reduction, then the standard-form
@@ -90,10 +65,11 @@ pub(crate) struct SygvdSolver {
     overlap_prepared: bool,
 }
 
-/// `a <- X^T a X`, with only the upper triangle of `a` read and written.
+/// Reduce the symmetric matrix in the upper triangle of `a` to `Xᵀ a X`.
+/// The lower triangle serves as scratch space.
 ///
-/// Mirrors the caller's upper triangle into the lower one first, so a dirty
-/// lower triangle is ignored exactly as `dsygst` ignores it.
+/// For `i <= j`, the sum for entry `(i, j)` uses only `(a X)[k, j]` with
+/// `k <= i <= j`. Thus only the upper triangle of the intermediate is needed.
 fn reduce_by_congruence(
     a: &mut Array2<Real>,
     cache: &CongruenceCache,
@@ -108,29 +84,9 @@ fn reduce_by_congruence(
     if work.len() < n * n {
         work.resize(n * n, 0.0);
     }
-    let mut work = ArrayViewMut2::from_shape((n, n), &mut work[..n * n])
+    let work = ArrayViewMut2::from_shape((n, n), &mut work[..n * n])
         .expect("congruence work holds n x n");
-
-    // work = a * X. Column panel `j0..j1` of X is zero below row `j1`, so the
-    // contraction stops there.
-    for j0 in (0..n).step_by(CONGRUENCE_PANEL) {
-        let j1 = (j0 + CONGRUENCE_PANEL).min(n);
-        let (a_view, x_view) = (a.slice(s![.., ..j1]), cache.xmat.slice(s![..j1, j0..j1]));
-        dgemm_mat_mul(1.0, a_view, x_view, 0.0, work.slice_mut(s![.., j0..j1]))?;
-    }
-
-    // a = X^T * work, upper triangle only. Row panel `i0..i1` of X^T is zero
-    // beyond column `i1`, so the contraction stops there as well.
-    for i0 in (0..n).step_by(CONGRUENCE_PANEL) {
-        let i1 = (i0 + CONGRUENCE_PANEL).min(n);
-        let (xt_view, work_view) = (
-            cache.xtmat.slice(s![i0..i1, ..i1]),
-            work.slice(s![..i1, i0..]),
-        );
-        dgemm_mat_mul(1.0, xt_view, work_view, 0.0, a.slice_mut(s![i0..i1, i0..]))?;
-    }
-
-    Ok(())
+    transforms::reduce(a, cache, work)
 }
 
 /// Copy the upper triangle of a square matrix onto its lower triangle in
@@ -159,33 +115,90 @@ pub(super) fn mirror_upper_to_lower(a: &mut Array2<Real>) {
     }
 }
 
-/// `target = sourceᵀ` for square row-major arrays, in 32 x 32 tiles.
-fn transpose_into(source: &Array2<Real>, target: &mut Array2<Real>) {
-    const TILE: usize = 32;
-    let n = source.nrows();
-    for i0 in (0..n).step_by(TILE) {
-        for j0 in (0..n).step_by(TILE) {
-            for i in i0..(i0 + TILE).min(n) {
-                for j in j0..(j0 + TILE).min(n) {
-                    target[[j, i]] = source[[i, j]];
-                }
-            }
-        }
-    }
-}
-
-/// `c[.., ..count] <- X z`, the eigenvector back-transform, as a GEMM against
-/// the cached inverse instead of a triangular solve against `U`. The columns
-/// past `count` are zeroed.
+/// Back-transform the selected vectors with `X z` and clear the remaining columns.
 fn back_transform_by_inverse(
     c: &mut Array2<Real>,
     cache: &CongruenceCache,
     z: ArrayView2<'_, Real>,
 ) -> Result<()> {
-    let n = c.nrows();
     let count = z.ncols();
     if count > 0 {
-        // Row panel `i0..i1` of X is zero left of column `i0`.
+        transforms::back_transform(c.slice_mut(s![.., ..count]), cache, z)?;
+    }
+    c.slice_mut(s![.., count..]).fill(0.0);
+    Ok(())
+}
+
+// Faer 0.24 computes cubic work in usize inside its triangular kernels.
+// Keep the panel products on 32-bit targets to avoid overflow there.
+#[cfg(any(
+    not(target_pointer_width = "64"),
+    feature = "system-openblas",
+    all(target_os = "macos", not(feature = "portable-math"))
+))]
+mod transforms {
+    use super::{s, Array2, ArrayView2, ArrayViewMut2, CongruenceCache, Real, Result};
+    use crate::lapack::dgemm::dgemm_mat_mul;
+
+    // Keep the panel width selected for 66–396 AO systems.
+    const CONGRUENCE_PANEL: usize = 128;
+
+    impl CongruenceCache {
+        pub(super) fn update_transpose(&mut self) {
+            const TILE: usize = 32;
+            let n = self.xmat.nrows();
+            if self.xtmat.dim() != (n, n) {
+                self.xtmat = Array2::zeros((n, n));
+            }
+            for i0 in (0..n).step_by(TILE) {
+                for j0 in (0..n).step_by(TILE) {
+                    for i in i0..(i0 + TILE).min(n) {
+                        for j in j0..(j0 + TILE).min(n) {
+                            self.xtmat[[j, i]] = self.xmat[[i, j]];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn reduce(
+        a: &mut Array2<Real>,
+        cache: &CongruenceCache,
+        mut work: ArrayViewMut2<'_, Real>,
+    ) -> Result<()> {
+        let n = a.nrows();
+        // The second product reads whole diagonal blocks of H X. Each column
+        // panel needs rows through the end of its block and no rows below it.
+        for j0 in (0..n).step_by(CONGRUENCE_PANEL) {
+            let j1 = (j0 + CONGRUENCE_PANEL).min(n);
+            dgemm_mat_mul(
+                1.0,
+                a.slice(s![..j1, ..j1]),
+                cache.xmat.slice(s![..j1, j0..j1]),
+                0.0,
+                work.slice_mut(s![..j1, j0..j1]),
+            )?;
+        }
+        for i0 in (0..n).step_by(CONGRUENCE_PANEL) {
+            let i1 = (i0 + CONGRUENCE_PANEL).min(n);
+            dgemm_mat_mul(
+                1.0,
+                cache.xtmat.slice(s![i0..i1, ..i1]),
+                work.slice(s![..i1, i0..]),
+                0.0,
+                a.slice_mut(s![i0..i1, i0..]),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn back_transform(
+        mut c: ArrayViewMut2<'_, Real>,
+        cache: &CongruenceCache,
+        z: ArrayView2<'_, Real>,
+    ) -> Result<()> {
+        let n = c.nrows();
         for i0 in (0..n).step_by(CONGRUENCE_PANEL) {
             let i1 = (i0 + CONGRUENCE_PANEL).min(n);
             dgemm_mat_mul(
@@ -193,12 +206,93 @@ fn back_transform_by_inverse(
                 cache.xmat.slice(s![i0..i1, i0..]),
                 z.slice(s![i0.., ..]),
                 0.0,
-                c.slice_mut(s![i0..i1, ..count]),
+                c.slice_mut(s![i0..i1, ..]),
             )?;
         }
+        Ok(())
     }
-    c.slice_mut(s![.., count..]).fill(0.0);
-    Ok(())
+}
+
+#[cfg(all(
+    target_pointer_width = "64",
+    not(feature = "system-openblas"),
+    any(not(target_os = "macos"), feature = "portable-math")
+))]
+mod transforms {
+    use super::{Array2, ArrayView2, ArrayViewMut2, CongruenceCache, Real, Result};
+    use crate::blas_backend::faer_triangular_dgemm_par;
+    use faer::linalg::matmul::triangular::{
+        matmul,
+        BlockStructure::{Rectangular, TriangularLower, TriangularUpper},
+    };
+    use faer::{Accum, MatMut, MatRef};
+
+    fn mat_ref(view: ArrayView2<'_, Real>) -> MatRef<'_, Real> {
+        let (rows, cols) = view.dim();
+        let (rs, cs) = (view.strides()[0], view.strides()[1]);
+        // SAFETY: The ndarray view validates the extent and strides for the same lifetime.
+        unsafe { MatRef::from_raw_parts(view.as_ptr(), rows, cols, rs, cs) }
+    }
+
+    fn mat_mut(mut view: ArrayViewMut2<'_, Real>) -> MatMut<'_, Real> {
+        let (rows, cols) = view.dim();
+        let (rs, cs) = (view.strides()[0], view.strides()[1]);
+        // SAFETY: The consumed view grants exclusive access to these strided elements.
+        unsafe { MatMut::from_raw_parts_mut(view.as_mut_ptr(), rows, cols, rs, cs) }
+    }
+
+    pub(super) fn reduce(
+        a: &mut Array2<Real>,
+        cache: &CongruenceCache,
+        mut work: ArrayViewMut2<'_, Real>,
+    ) -> Result<()> {
+        let n = a.nrows();
+        let par = faer_triangular_dgemm_par(n, n, n);
+        let x = mat_ref(cache.xmat.view());
+        matmul(
+            mat_mut(work.view_mut()),
+            TriangularUpper,
+            Accum::Replace,
+            mat_ref(a.view()),
+            Rectangular,
+            x,
+            TriangularUpper,
+            1.0,
+            par,
+        );
+        matmul(
+            mat_mut(a.view_mut()),
+            TriangularUpper,
+            Accum::Replace,
+            x.transpose(),
+            TriangularLower,
+            mat_ref(work.view()),
+            TriangularUpper,
+            1.0,
+            par,
+        );
+        Ok(())
+    }
+
+    pub(super) fn back_transform(
+        c: ArrayViewMut2<'_, Real>,
+        cache: &CongruenceCache,
+        z: ArrayView2<'_, Real>,
+    ) -> Result<()> {
+        let (n, count) = c.dim();
+        matmul(
+            mat_mut(c),
+            Rectangular,
+            Accum::Replace,
+            mat_ref(cache.xmat.view()),
+            TriangularUpper,
+            mat_ref(z),
+            Rectangular,
+            1.0,
+            faer_triangular_dgemm_par(n, count, n),
+        );
+        Ok(())
+    }
 }
 
 /// The prepared-overlap state plus every reusable buffer one solve needs.
@@ -312,10 +406,7 @@ impl SygvdSolver {
             n: 0,
             hmat: None,
             bmat: Array2::zeros((0, 0)),
-            congruence: Arc::new(CongruenceCache {
-                xmat: Array2::zeros((0, 0)),
-                xtmat: Array2::zeros((0, 0)),
-            }),
+            congruence: Arc::default(),
             execution_workspace: SygvdExecutionWorkspace::empty(),
             overlap_prepared: false,
         };
@@ -348,27 +439,26 @@ impl SygvdSolver {
         Ok(&self.congruence.xmat)
     }
 
-    /// Factor `S = Uᵀ U` in `bmat` and form `X = U^-1` (and `X^T`) once for
-    /// this overlap. The cost lands once per geometry.
+    /// Factor `S = Uᵀ U` in `bmat` and form `X = U⁻¹` once per overlap.
     fn build_congruence_cache(&mut self, n: usize) -> Result<()> {
         // A geometry replacement detaches from the old prepared pencil without
         // copying its AO-square matrices. Existing forks retain their geometry.
         if Arc::get_mut(&mut self.congruence).is_none() {
-            self.congruence = Arc::new(CongruenceCache {
-                xmat: Array2::zeros((0, 0)),
-                xtmat: Array2::zeros((0, 0)),
-            });
+            self.congruence = Arc::default();
         }
         let cache = Arc::get_mut(&mut self.congruence).expect("unique preparation owner");
         if cache.xmat.dim() != (n, n) {
             cache.xmat = Array2::zeros((n, n));
-            cache.xtmat = Array2::zeros((n, n));
         }
-        if n == 0 {
-            return Ok(());
+        if n > 0 {
+            factor_and_invert_upper(&mut self.bmat, &mut cache.xmat)?;
         }
-        factor_and_invert_upper(&mut self.bmat, &mut cache.xmat)?;
-        transpose_into(&cache.xmat, &mut cache.xtmat);
+        #[cfg(any(
+            not(target_pointer_width = "64"),
+            feature = "system-openblas",
+            all(target_os = "macos", not(feature = "portable-math"))
+        ))]
+        cache.update_transpose();
         Ok(())
     }
 
@@ -409,10 +499,15 @@ impl SygvdSolver {
     }
 
     fn prepared_dimensions_match(&self, n: usize) -> bool {
-        self.overlap_prepared
-            && self.n == n
-            && self.congruence.xmat.dim() == (n, n)
-            && self.congruence.xtmat.dim() == (n, n)
+        #[cfg(any(
+            not(target_pointer_width = "64"),
+            feature = "system-openblas",
+            all(target_os = "macos", not(feature = "portable-math"))
+        ))]
+        if self.congruence.xtmat.dim() != (n, n) {
+            return false;
+        }
+        self.overlap_prepared && self.n == n && self.congruence.xmat.dim() == (n, n)
     }
 
     /// Validate a prepared solve's matrix against the prepared overlap.
@@ -668,6 +763,47 @@ fn validate_inputs(hamiltonian: &Array2<Real>, overlap: &Array2<Real>) -> Result
 #[cfg(test)]
 mod shared_preparation_tests {
     use super::*;
+
+    #[test]
+    fn triangular_transforms_ignore_unused_workspace_and_vector_columns() {
+        // Cross a panel boundary with an odd order. Integer data keeps every sum exact.
+        let n = 131;
+        let xmat = Array2::from_shape_fn((n, n), |(i, j)| {
+            if i > j { 0.0 } else if i == j { 2.0 } else { 1.0 }
+        });
+        let cache = CongruenceCache {
+            #[cfg(any(
+                not(target_pointer_width = "64"),
+                feature = "system-openblas",
+                all(target_os = "macos", not(feature = "portable-math"))
+            ))]
+            xtmat: xmat.t().as_standard_layout().into_owned(),
+            xmat,
+        };
+        let mut h = Array2::from_shape_fn((n, n), |(i, j)| {
+            if i > j { Real::NAN } else if i == j { 2.0 } else { 1.0 }
+        });
+        let mut work = vec![Real::NAN; n * n];
+        reduce_by_congruence(&mut h, &cache, &mut work).unwrap();
+        // H = I + 11ᵀ. Column j of X sums to j + 2 and has diagonal entry 2.
+        for i in 0..n {
+            for j in i..n {
+                let expected = (i + 2) * (j + 3) + if i == j { 2 } else { 0 };
+                assert_eq!(h[[i, j]], expected as Real);
+            }
+        }
+
+        let mut z = Array2::from_elem((n, n), Real::NAN);
+        z.column_mut(0).fill(1.0);
+        z.column_mut(1).fill(-2.0);
+        back_transform_by_inverse(&mut h, &cache, z.slice(s![.., ..2])).unwrap();
+        for i in 0..n {
+            let row_sum = (n - i + 1) as Real;
+            assert_eq!(h[[i, 0]], row_sum);
+            assert_eq!(h[[i, 1]], -2.0 * row_sum);
+        }
+        assert!(h.slice(s![.., 2..]).iter().all(|&v| v == 0.0));
+    }
 
     fn solve(solver: &mut SygvdSolver, h: &Array2<Real>) -> (Array1<Real>, Array2<Real>) {
         let n = h.nrows();

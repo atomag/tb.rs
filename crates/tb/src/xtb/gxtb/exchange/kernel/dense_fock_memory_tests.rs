@@ -84,6 +84,30 @@ fn recycled_finite_cache_matches_full_replay_for_both_spin_counts() {
         for (a, b) in response.iter().zip(expected_response.iter()) {
             assert!((a - b).abs() < 2e-13);
         }
+        // Recycled buffers contain nonzero values even at exact source zeros.
+        let blocks = GxtbExactAoBlocks::from_joint_support(p.view(), s.view()).unwrap();
+        kernel.matrix_pool.clear();
+        for _ in 0..6 {
+            kernel.matrix_pool.recycle(Array2::from_elem((n, n), -1.0));
+        }
+        let (cache, scalar, products) = kernel.production_cache_with_gradient_products(
+            &mol, &basis, s.view(), p.view(), spin, &blocks,
+        ).unwrap();
+        assert_eq!(cache, actual);
+        assert_eq!(scalar, response);
+        let products = products.unwrap();
+        let ps = blocks.product(p.view(), s.view()).unwrap();
+        assert_eq!(products.density_overlap, ps);
+        assert_eq!(
+            products.half_overlap_density_overlap,
+            blocks.symmetric_product(ps.t(), s.view()).unwrap() * 0.5,
+        );
+        // The gradient needs C1 + S*X before the Fock column correction.
+        let sources = kernel.prepare_cache_sources_retaining(
+            &mol, &basis, s.view(), p.view(), spin, &blocks, None, true,
+        ).unwrap();
+        let sx = blocks.product(s.view(), sources.invariant.as_ref().unwrap().view()).unwrap();
+        assert_eq!(products.first_product, sources.accumulator + sx);
     }
 }
 

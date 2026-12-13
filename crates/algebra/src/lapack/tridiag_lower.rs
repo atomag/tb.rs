@@ -13,12 +13,14 @@
 //!
 //! The reflectors are stored as LAPACK stores them: `v_j` has a unit at row
 //! `j + 1` and `A(j + 2.., j)` below it. `apply_q` forms `Q Z` with
-//! `dlarft`/`dlarfb` blocks of `BACK_NB` reflectors, three GEMMs each.
+//! `dlarft`/`dlarfb` blocks of `BACK_NB` reflectors.
 
 use super::dlarfg::dlarfg;
 use crate::blas_backend::dgemm;
 use crate::parallel::{parallel_for, thread_count};
 use crate::{Real, Result};
+use faer::linalg::matmul::triangular::{matmul, BlockStructure};
+use faer::Accum;
 use ndarray::{ArrayView2, ArrayViewMut2, ShapeBuilder};
 
 /// Panel width of the reduction.
@@ -27,6 +29,10 @@ const NB: usize = 32;
 const NX: usize = 128;
 /// Reflectors per block of the back-transformation.
 const BACK_NB: usize = 128;
+const VENDOR_BLAS: bool = cfg!(any(
+    feature = "system-openblas",
+    all(target_os = "macos", not(feature = "portable-math"))
+));
 /// Trailing-triangle elements per worker of the symmetric product. A chunk
 /// of this size streams in about 10 us, the cost of waking a worker.
 const SYMV_MIN_WORK_PER_THREAD: usize = 256 * 1024;
@@ -43,9 +49,9 @@ pub(crate) struct Tridiagonalizer {
     /// and each worker's partial panel dot products.
     acc: Vec<Real>,
     dots: Vec<Real>,
-    /// Explicit unit lower triangle atop each reflector block and the
-    /// block's `T` factor, for `apply_q`.
+    /// Only vendor GEMM needs an explicit unit lower triangle for each block.
     v: Vec<Real>,
+    /// Upper triangular factors for `apply_q`.
     t: Vec<Real>,
     gram: Vec<Real>,
     /// Per-worker `Vᵀ Z` and `T Vᵀ Z`.
@@ -253,11 +259,15 @@ impl Tridiagonalizer {
 
     /// `z ← Q z` for the `n x k` row-major `z` (row stride `ldz`), with
     /// `Q = H_0 H_1 ... H_{n-2}` from the last `reduce` of `a`. Each block of
-    /// `BACK_NB` reflectors is `I - V T Vᵀ`; `V` is an explicit unit lower
+    /// `BACK_NB` reflectors is `I - V T Vᵀ`. `V` has a unit lower
     /// triangle on top of a rectangle read in place from `a`. Columns of `z`
     /// are independent, so each worker applies every block to its own
     /// column chunk with serial GEMMs.
     pub(crate) fn apply_q(&mut self, a: &[Real], n: usize, z: &mut [Real], k: usize, ldz: usize) -> Result<()> {
+        use BlockStructure::{
+            Rectangular, StrictTriangularUpper, TriangularUpper, UnitTriangularLower, UnitTriangularUpper,
+        };
+
         if n < 2 || k == 0 {
             return Ok(());
         }
@@ -265,26 +275,49 @@ impl Tridiagonalizer {
         let reflectors = n - 1;
         let blocks = reflectors.div_ceil(BACK_NB);
         let square = BACK_NB * BACK_NB;
-        self.v.clear();
-        self.v.resize(blocks * square, 0.0);
+        if VENDOR_BLAS {
+            self.v.clear();
+            self.v.resize(blocks * square, 0.0);
+            for block in 0..blocks {
+                let j0 = block * BACK_NB;
+                let kb = BACK_NB.min(reflectors - j0);
+                let top = &mut self.v[block * square..block * square + kb * kb];
+                for jj in 0..kb {
+                    let column = &mut top[jj * kb..(jj + 1) * kb];
+                    column[jj] = 1.0;
+                    let j = j0 + jj;
+                    column[jj + 1..].copy_from_slice(&a[j * n + j + 2..j * n + j0 + kb + 1]);
+                }
+            }
+        }
+        let tops = &self.v;
+        let top_rows = |j0: usize, kb: usize| {
+            // The block diagonal holds e in a. Only the strict lower triangle belongs to V.
+            let (data, stride) = if VENDOR_BLAS {
+                (&tops[j0 * BACK_NB..], kb)
+            } else {
+                (&a[j0 * n + j0 + 1..], n)
+            };
+            ArrayView2::from_shape((kb, kb).strides((1, stride)), &data[..(kb - 1) * stride + kb])
+                .expect("reflector block lies inside its storage")
+        };
         self.t.clear();
         self.t.resize(blocks * square, 0.0);
         self.gram.clear();
         self.gram.resize(square, 0.0);
         for block in 0..blocks {
             let (j0, kb) = (block * BACK_NB, BACK_NB.min(reflectors - block * BACK_NB));
-            let top = &mut self.v[block * square..block * square + kb * kb];
-            for jj in 0..kb {
-                let column = &mut top[jj * kb..(jj + 1) * kb];
-                column[jj] = 1.0;
-                let j = j0 + jj;
-                column[jj + 1..].copy_from_slice(&a[j * n + j + 2..j * n + j0 + kb + 1]);
-            }
-            let top = ArrayView2::from_shape((kb, kb).f(), &*top).expect("sized above");
+            let top = top_rows(j0, kb);
             let mut gram = ArrayViewMut2::from_shape((kb, kb), &mut self.gram[..kb * kb]).expect("sized above");
-            dgemm(1.0, top.t(), top, 0.0, gram.view_mut())?;
+            block_product(
+                (gram.view_mut(), StrictTriangularUpper), Accum::Replace,
+                (top.t(), UnitTriangularUpper), (top, UnitTriangularLower), 1.0,
+            )?;
             if let Some(bottom) = bottom_rows(a, n, j0, kb) {
-                dgemm(1.0, bottom.t(), bottom, 1.0, gram.view_mut())?;
+                block_product(
+                    (gram.view_mut(), StrictTriangularUpper), Accum::Add,
+                    (bottom.t(), Rectangular), (bottom, Rectangular), 1.0,
+                )?;
             }
             // dlarft (forward, columnwise): T(..j, j) = -tau_j T(..j, ..j) G(..j, j).
             let t = &mut self.t[block * square..block * square + kb * kb];
@@ -308,7 +341,7 @@ impl Tridiagonalizer {
         self.vz.resize(workers * scratch_len, 0.0);
         let z_ptr = SharedMut(z.as_mut_ptr());
         let scratch_ptr = SharedMut(self.vz.as_mut_ptr());
-        let (tops, factors) = (&self.v, &self.t);
+        let factors = &self.t;
         let failed = std::sync::atomic::AtomicBool::new(false);
         parallel_for(workers, |p| {
             let (c0, c1) = ((p * chunk).min(k), ((p + 1) * chunk).min(k));
@@ -323,8 +356,7 @@ impl Tridiagonalizer {
             let (vz, tvz) = scratch.split_at_mut(BACK_NB * chunk);
             for block in (0..blocks).rev() {
                 let (j0, kb) = (block * BACK_NB, BACK_NB.min(reflectors - block * BACK_NB));
-                let top = ArrayView2::from_shape((kb, kb).f(), &tops[block * square..block * square + kb * kb])
-                    .expect("sized above");
+                let top = top_rows(j0, kb);
                 let t = ArrayView2::from_shape((kb, kb), &factors[block * square..block * square + kb * kb])
                     .expect("sized above");
                 let bottom = bottom_rows(a, n, j0, kb);
@@ -342,12 +374,21 @@ impl Tridiagonalizer {
                 let mut vz = ArrayViewMut2::from_shape((kb, kc), &mut vz[..kb * kc]).expect("sized above");
                 let mut tvz = ArrayViewMut2::from_shape((kb, kc), &mut tvz[..kb * kc]).expect("sized above");
                 let result = (|| -> Result<()> {
-                    dgemm(1.0, top.t(), z_top.view(), 0.0, vz.view_mut())?;
+                    block_product(
+                        (vz.view_mut(), Rectangular), Accum::Replace,
+                        (top.t(), UnitTriangularUpper), (z_top.view(), Rectangular), 1.0,
+                    )?;
                     if let (Some(bottom), Some(z_bottom)) = (bottom, z_bottom.as_ref()) {
                         dgemm(1.0, bottom.t(), z_bottom.view(), 1.0, vz.view_mut())?;
                     }
-                    dgemm(1.0, t, vz.view(), 0.0, tvz.view_mut())?;
-                    dgemm(-1.0, top, tvz.view(), 1.0, z_top.view_mut())?;
+                    block_product(
+                        (tvz.view_mut(), Rectangular), Accum::Replace,
+                        (t, TriangularUpper), (vz.view(), Rectangular), 1.0,
+                    )?;
+                    block_product(
+                        (z_top.view_mut(), Rectangular), Accum::Add,
+                        (top, UnitTriangularLower), (tvz.view(), Rectangular), -1.0,
+                    )?;
                     if let (Some(bottom), Some(mut z_bottom)) = (bottom, z_bottom) {
                         dgemm(-1.0, bottom, tvz.view(), 1.0, z_bottom.view_mut())?;
                     }
@@ -364,6 +405,45 @@ impl Tridiagonalizer {
         }
         Ok(())
     }
+}
+
+/// Vendor GEMM uses explicit triangles. Faer reads only the specified parts.
+fn block_product(
+    (mut dst, output): (ArrayViewMut2<'_, Real>, BlockStructure),
+    accum: Accum,
+    (lhs, left): (ArrayView2<'_, Real>, BlockStructure),
+    (rhs, right): (ArrayView2<'_, Real>, BlockStructure),
+    alpha: Real,
+) -> Result<()> {
+    if VENDOR_BLAS {
+        let beta = match accum {
+            Accum::Replace => 0.0,
+            Accum::Add => 1.0,
+        };
+        return dgemm(alpha, lhs, rhs, beta, dst);
+    }
+    fn input(view: ArrayView2<'_, Real>) -> faer::MatRef<'_, Real> {
+        let (m, n) = view.dim();
+        // SAFETY: The view validates the extent and both strides for its lifetime.
+        unsafe { faer::MatRef::from_raw_parts(view.as_ptr(), m, n, view.strides()[0], view.strides()[1]) }
+    }
+    let (m, n) = dst.dim();
+    let par = faer::Par::Seq;
+    #[cfg(all(
+        not(feature = "system-openblas"),
+        any(not(target_os = "macos"), feature = "portable-math")
+    ))]
+    let par = if output == BlockStructure::StrictTriangularUpper {
+        // Only Gram products run outside the column workers.
+        crate::blas_backend::faer_triangular_dgemm_par(m, n, lhs.ncols())
+    } else {
+        par
+    };
+    let (rs, cs) = (dst.strides()[0], dst.strides()[1]);
+    // SAFETY: The mutable view grants exclusive access to these strided elements.
+    let dst = unsafe { faer::MatMut::from_raw_parts_mut(dst.as_mut_ptr(), m, n, rs, cs) };
+    matmul(dst, output, accum, input(lhs), left, input(rhs), right, alpha, par);
+    Ok(())
 }
 
 /// Rows `j0 + kb + 1..n` of reflector columns `j0..j0 + kb`, in place in the

@@ -412,14 +412,8 @@ impl FockDiisMixer {
                 "returned-state Fock check has no mixed operator".into(),
             ));
         }
-        let mut candidate = Array1::zeros(self.previous_mixed_fock.len());
-        packed::pack(focks, self.nspin, &mut candidate)?;
-        for (value, previous) in candidate.iter_mut().zip(self.previous_mixed_fock.iter()) {
-            *value -= *previous;
-        }
-        let rms = (packed::dot(&candidate, &candidate, self.nao, self.nspin)
-            / (self.nspin * self.nao * self.nao) as f64)
-            .sqrt();
+        let norm2 = packed::difference_norm2(focks, self.nspin, &self.previous_mixed_fock)?;
+        let rms = (norm2 / (self.nspin * self.nao * self.nao) as f64).sqrt();
         if !rms.is_finite() {
             return Err(Error::Numerical(
                 "nonfinite returned-state Fock norm".into(),

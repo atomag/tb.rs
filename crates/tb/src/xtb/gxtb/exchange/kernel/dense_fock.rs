@@ -165,7 +165,7 @@ impl KfockCacheSources {
 
     /// Finish the cache after all overlap products are in the sandwich.
     pub(crate) fn finish(
-        mut self,
+        self,
         overlap: ArrayView2<'_, Real>,
         basis: &BasisSet,
         nspin: usize,
@@ -174,13 +174,37 @@ impl KfockCacheSources {
         handoff: Option<ArrayView1<'_, Real>>,
         pool: &GxtbMatrixPool,
     ) -> Result<(Array2<Real>, Array1<Real>)> {
+        self.finish_with_product(overlap, basis, nspin, blocks, support, handoff, pool, None)
+    }
+
+    /// Add the final overlap product and the row correction in one pass.
+    /// Metric tangents and local periodic products already updated the sandwich.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_with_product(
+        mut self,
+        overlap: ArrayView2<'_, Real>,
+        basis: &BasisSet,
+        nspin: usize,
+        blocks: &GxtbExactAoBlocks,
+        support: Option<&MetricProductSupport>,
+        handoff: Option<ArrayView1<'_, Real>>,
+        pool: &GxtbMatrixPool,
+        right: Option<Array2<Real>>,
+    ) -> Result<(Array2<Real>, Array1<Real>)> {
         pool.recycle(std::mem::take(&mut self.accumulator));
         if let Some(support) = support {
+            debug_assert!(right.is_none());
             support.add_overlap_column_scale(
                 self.sandwich.view_mut().reversed_axes(), overlap.t(), self.row_scale.view(), 0.5,
             );
         } else {
-            blocks.scaled_row_daxpy(&mut self.sandwich, overlap, self.row_scale.view(), 0.5)?;
+            blocks.scaled_row_daxpy(
+                &mut self.sandwich, overlap, self.row_scale.view(), 0.5,
+                right.as_ref().map(|matrix| matrix.view()),
+            )?;
+            if let Some(right) = right {
+                pool.recycle(right);
+            }
         }
         let scatter_indices = gxtb_kfock_default_ao_cache_scatter_indices(basis.nao)?;
         let target_len = self.sandwich.len();
@@ -730,15 +754,12 @@ fn fuse_retained_accumulator(
         )));
     }
     blocks.par_rows_mut_n([accumulator, first], |row, columns, [accumulator, first]| {
-        let mut block_columns = columns.iter().copied().peekable();
-        for (col, (accumulated, product)) in accumulator.iter_mut().zip(first.iter_mut()).enumerate() {
-            let (cluster1, overlap_invariant) = (*accumulated, *product);
-            let mut value = cluster1;
-            if block_columns.next_if_eq(&col).is_some() {
-                value += PREFACTOR * column_scales[col] * overlap[[row, col]];
-            }
-            *accumulated = value + overlap_invariant * 0.5;
-            *product = cluster1 + overlap_invariant;
+        // Both products are zero outside the joint support.
+        for &col in columns {
+            let (cluster1, overlap_invariant) = (accumulator[col], first[col]);
+            let value = cluster1 + PREFACTOR * column_scales[col] * overlap[[row, col]];
+            accumulator[col] = value + overlap_invariant * 0.5;
+            first[col] = cluster1 + overlap_invariant;
         }
         Ok(())
     })
@@ -1179,7 +1200,7 @@ pub(crate) fn gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(
         overlap_density,
         density_overlap,
     )?;
-    let mut product_source = pool.zeroed(basis.nao);
+    let mut product_source = blocks.block_destination(pool);
     let molecular_terms = matches!(periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk);
     blocks.par_rows_mut(&mut product_source, |mu, columns, row| {
         let row_shell = basis.ao2sh[mu];
@@ -1188,6 +1209,7 @@ pub(crate) fn gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(
             let sp_value = overlap_density[[mu, nu]];
             let ps_value = density_overlap[[mu, nu]];
             if sp_value == 0.0 && ps_value == 0.0 {
+                row[nu] = 0.0;
                 continue;
             }
             let col_shell = basis.ao2sh[nu];
@@ -1458,14 +1480,8 @@ impl GxtbKfockDenseFock {
             // A connected support graph cannot grow any further. Retain the
             // same allocation across every later energy/Fock/gradient owner.
             Some(existing) if existing.blocks.len() <= 1 => Arc::clone(existing),
-            Some(existing) => {
-                let merged = existing.merged_with_joint_support(density, overlap)?;
-                if merged == **existing {
-                    Arc::clone(existing)
-                } else {
-                    Arc::new(merged)
-                }
-            }
+            Some(existing) => existing.merged_with_joint_support(density, overlap)?
+                .map_or_else(|| Arc::clone(existing), Arc::new),
             None => Arc::new(GxtbExactAoBlocks::from_joint_support(density, overlap)?),
         })
     }
@@ -2307,12 +2323,9 @@ impl GxtbKfockDenseFock {
         } else {
             overlap_products.as_ref().expect("prepared overlap").symmetric_right_product(blocks, overlap_density, overlap, 0.5, &self.matrix_pool)?
         };
-        let product_row_sum_source = if response.is_some() {
-            // The overlap-weighted column sum of PS is the diagonal of SPS.
-            &half_overlap_density_overlap.diag() * 2.0
-        } else {
-            blocks.hadamard_column_sum(density_overlap.view(), overlap)?
-        };
+        // Each diagonal entry of (PS)^T S is the dot product of matching
+        // columns of PS and S. Exact blocks omit only zero terms.
+        let product_row_sum_source = &half_overlap_density_overlap.diag() * 2.0;
         let products_elapsed = products_started.elapsed();
         let onsite_started = crate::time::Instant::now();
         let [mut onsite_fx_density_column, mut onsite_fx_density_overlap_diagonal, mut onsite_fx_product_row_sum] =
@@ -2380,7 +2393,7 @@ impl GxtbKfockDenseFock {
         } else {
             let mut source = if retain {
                 // Exact-block products are zero off the blocks, as is a zeroed array.
-                let fresh = self.matrix_pool.zeroed(basis.nao);
+                let fresh = blocks.block_destination(&self.matrix_pool);
                 retained_density_overlap = Some(density_overlap);
                 fresh
             } else {
@@ -2429,7 +2442,7 @@ impl GxtbKfockDenseFock {
             )?;
             if retain {
                 let half = half_overlap_density_overlap;
-                let mut cluster2 = self.matrix_pool.zeroed(basis.nao);
+                let mut cluster2 = blocks.block_destination(&self.matrix_pool);
                 gxtb_kfock_write_invariant_source_in_blocks(
                     &mut cluster2,
                     basis,
@@ -2535,6 +2548,7 @@ impl GxtbKfockDenseFock {
         handoff: Option<ArrayView1<'_, Real>>,
     ) -> Result<(Array2<Real>, Array1<Real>, Option<KfockGradientProducts>)> {
         let mut gradient_products = None;
+        let mut right = None;
         if let Some(invariant) = sources.invariant.take() {
             if let Some(support) = support {
                 support.add_left_product(&mut sources.accumulator, overlap, invariant.view(), 0.5)?;
@@ -2553,9 +2567,7 @@ impl GxtbKfockDenseFock {
                     overlap,
                     retained.onsite_fx_density_column.view(),
                 )?;
-                let right = products.right_product(blocks, sources.accumulator.view(), overlap, pool)?;
-                blocks.par_add_scaled(&mut sources.sandwich, right.view(), 1.0)?;
-                pool.recycle(right);
+                right = Some(products.right_product(blocks, sources.accumulator.view(), overlap, pool)?);
                 gradient_products = Some(KfockGradientProducts {
                     density_overlap: retained.density_overlap,
                     half_overlap_density_overlap: retained.half_overlap_density_overlap,
@@ -2570,9 +2582,7 @@ impl GxtbKfockDenseFock {
                 pool.recycle(invariant);
                 blocks.par_add_scaled(&mut sources.accumulator, left.view(), 0.5)?;
                 pool.recycle(left);
-                let right = products.right_product(blocks, sources.accumulator.view(), overlap, pool)?;
-                blocks.par_add_scaled(&mut sources.sandwich, right.view(), 1.0)?;
-                pool.recycle(right);
+                right = Some(products.right_product(blocks, sources.accumulator.view(), overlap, pool)?);
             }
         } else {
             // B_local is exact atom-block support.  Evaluate S*B_local as
@@ -2591,8 +2601,9 @@ impl GxtbKfockDenseFock {
                 &mut sources.sandwich, sources.accumulator.view(), overlap, 1.0,
             )?;
         }
-        let (cache, scalar) =
-            sources.finish(overlap, basis, nspin, blocks, support, handoff, &self.matrix_pool)?;
+        let (cache, scalar) = sources.finish_with_product(
+            overlap, basis, nspin, blocks, support, handoff, &self.matrix_pool, right,
+        )?;
         Ok((cache, scalar, gradient_products))
     }
 

@@ -1538,7 +1538,7 @@ pub(crate) fn dgemm_lower(
     { faer_dgemm_lower(a, b, c, false, 1.0); Ok(()) }
 }
 
-/// Smallest `m * n * k` that faer may spread across `TB_THREADS` workers.
+/// Minimum work for the conservative faer scheduling policy.
 ///
 /// faer's default (`get_global_parallelism()`, i.e. every rayon worker, from
 /// `m * n * k >= 32768`) ignores `TB_THREADS` and wakes the whole machine for
@@ -1580,6 +1580,65 @@ fn faer_par(m: usize, n: usize, k: usize) -> faer::Par {
         }
     }
     faer::Par::Seq
+}
+
+/// Limit FP64 product workers by the work and the explicit Rayon budget.
+#[cfg(all(
+    not(feature = "system-openblas"),
+    any(not(target_os = "macos"), feature = "portable-math")
+))]
+fn faer_dgemm_par(m: usize, n: usize, k: usize, triangular: bool) -> faer::Par {
+    // Dense matrix-vector and rank-one kernels retain their own scheduling policy.
+    if !triangular && (m <= 1 || n <= 1 || k <= 1) {
+        return faer_par(m, n, k);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Querying rayon::current_num_threads() can start the global pool.
+        // Cache only the explicit limit. The project budget can change by subteam.
+        static LIMIT: std::sync::OnceLock<Option<std::num::NonZeroUsize>> =
+            std::sync::OnceLock::new();
+        let limit = LIMIT.get_or_init(|| std::env::var("RAYON_NUM_THREADS").ok()?.parse().ok());
+        if let Some(limit) = limit {
+            // Use gemm-common 0.19.0's DEFAULT_THREADING_THRESHOLD as the
+            // minimum number of FP64 multiply-adds per worker.
+            const WORK_PER_WORKER: usize = 48 * 48 * 256;
+            // Only the fixed Rayon budget uses the triangular work estimate.
+            let k = if triangular { k.div_ceil(2) } else { k };
+            let work = m.saturating_mul(n).saturating_mul(k);
+            // A partial faer grant can wake the entire Rayon pool. Charge every
+            // pool worker before applying the project and subteam limits.
+            let work_per_worker = if work / WORK_PER_WORKER >= limit.get() {
+                WORK_PER_WORKER
+            } else if work >= FAER_PARALLEL_MIN_WORK {
+                FAER_WORK_PER_WORKER
+            } else {
+                return faer::Par::Seq;
+            };
+            let threads = crate::parallel::thread_count(limit.get(), work, work_per_worker);
+            return if threads > 1 {
+                faer::Par::rayon(threads)
+            } else {
+                faer::Par::Seq
+            };
+        }
+    }
+    faer_par(m, n, k)
+}
+
+/// Faer rounds both recursive branches up. A power of two keeps each
+/// split within the worker budget.
+#[cfg(all(
+    not(feature = "system-openblas"),
+    any(not(target_os = "macos"), feature = "portable-math")
+))]
+pub(crate) fn faer_triangular_dgemm_par(m: usize, n: usize, k: usize) -> faer::Par {
+    let par = faer_dgemm_par(m, n, k, true);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let faer::Par::Rayon(workers) = par {
+        return faer::Par::rayon(1 << workers.get().ilog2());
+    }
+    par
 }
 
 #[cfg(all(
@@ -1638,7 +1697,7 @@ fn faer_dgemm(
                 b_col_stride,
             ),
             alpha,
-            faer_par(c.nrows(), c.ncols(), a.ncols()),
+            faer_dgemm_par(c.nrows(), c.ncols(), a.ncols(), false),
         );
     }
 }
@@ -1697,7 +1756,7 @@ fn faer_dgemm_lower(
             ),
             faer::linalg::matmul::triangular::BlockStructure::Rectangular,
             alpha,
-            faer_par(c.nrows(), c.ncols(), a.ncols()),
+            faer_triangular_dgemm_par(c.nrows(), c.ncols(), a.ncols()),
         );
     }
 }

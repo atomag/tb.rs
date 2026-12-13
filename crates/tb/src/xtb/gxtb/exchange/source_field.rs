@@ -302,6 +302,8 @@ struct OverlapComponent {
     contiguous: Option<std::ops::Range<usize>>,
     rows: Vec<OverlapPanel>,
     columns: Vec<OverlapPanel>,
+    covers_rows: bool,
+    covers_columns: bool,
 }
 
 #[derive(Debug)]
@@ -334,14 +336,12 @@ impl OverlapComponent {
         };
         let n = overlap.nrows();
         let tiles = n.div_ceil(Self::INNER_TILE);
-        let mut rows = vec![n..0; n.div_ceil(Self::OUTER_PANEL)];
-        let mut columns = vec![n..0; n.div_ceil(Self::OUTER_PANEL)];
-        for i in 0..tiles {
+        let mut rows = vec![n..0; tiles];
+        let mut columns = vec![n..0; tiles];
+        for (i, row) in rows.iter_mut().enumerate() {
             let row_span = i * Self::INNER_TILE..((i + 1) * Self::INNER_TILE).min(n);
-            let row = &mut rows[row_span.start / Self::OUTER_PANEL];
-            for j in 0..tiles {
+            for (j, column) in columns.iter_mut().enumerate() {
                 let col_span = j * Self::INNER_TILE..((j + 1) * Self::INNER_TILE).min(n);
-                let column = &mut columns[col_span.start / Self::OUTER_PANEL];
                 // A dense tile stops at its first nonzero. Only zero tiles
                 // require inspecting every scalar, and no values are copied.
                 if overlap.slice(s![row_span.clone(), col_span.clone()])
@@ -354,18 +354,39 @@ impl OverlapComponent {
                 }
             }
         }
-        Self {
-            contiguous,
-            rows: Self::coalesce(rows, n),
-            columns: Self::coalesce(columns, n),
-        }
+        let (row_panels, covers_rows) = Self::coalesce(&rows, &columns, n);
+        let (column_panels, covers_columns) = Self::coalesce(&columns, &rows, n);
+        Self { contiguous, rows: row_panels, columns: column_panels, covers_rows, covers_columns }
     }
 
-    fn coalesce(bounds: Vec<std::ops::Range<usize>>, n: usize) -> Vec<OverlapPanel> {
+    fn coalesce(
+        bounds: &[std::ops::Range<usize>],
+        transpose: &[std::ops::Range<usize>],
+        n: usize,
+    ) -> (Vec<OverlapPanel>, bool) {
         let mut panels: Vec<OverlapPanel> = Vec::new();
-        for (tile, inner) in bounds.into_iter().enumerate() {
-            if inner.is_empty() { continue; }
-            let outer = tile * Self::OUTER_PANEL..((tile + 1) * Self::OUTER_PANEL).min(n);
+        let mut covered = true;
+        let mut start = 0;
+        let mut reach = 0;
+        let mut inner = n..0;
+        for (tile, (direct, reverse)) in bounds.iter().zip(transpose).enumerate() {
+            inner.start = inner.start.min(direct.start);
+            inner.end = inner.end.max(direct.end);
+            // Density can connect separate overlap blocks. Split a wide panel
+            // only if no overlap edge crosses the cut in either direction.
+            // The two inner ranges then share no operand rows to repack.
+            reach = reach.max(direct.end).max(reverse.end);
+            let end = ((tile + 1) * Self::INNER_TILE).min(n);
+            if reach > end && end % Self::OUTER_PANEL != 0 {
+                continue;
+            }
+            let outer = start..end;
+            start = end;
+            let inner = std::mem::replace(&mut inner, n..0);
+            if inner.is_empty() {
+                covered = false;
+                continue;
+            }
             if let Some(previous) = panels.last_mut() {
                 if previous.outer.end == outer.start && previous.inner == inner {
                     previous.outer.end = outer.end;
@@ -374,7 +395,7 @@ impl OverlapComponent {
             }
             panels.push(OverlapPanel { outer, inner });
         }
-        panels
+        (panels, covered)
     }
 
     fn product_into<const LEFT: bool, const SYMMETRIC: bool>(
@@ -419,26 +440,31 @@ impl OverlapComponent {
                 }
             }
             if SYMMETRIC {
-                scale_and_reflect_lower(out.slice_mut(s![span.clone(), span]), scale);
+                update_symmetric_pairs(
+                    out.slice_mut(s![span.clone(), span]),
+                    |_, _, lower, _| lower * scale,
+                    |_, value| value * scale,
+                );
             }
         }
         Ok(())
     }
 }
 
-/// Scale the lower triangle of a square view and copy it onto the upper one.
-///
-/// Rows run over fixed chunks. The owner of row `r` reads and writes `(r, c)`
-/// and writes `(c, r)` for `c < r`; no other chunk touches those elements, so
-/// the pass is race-free and its values do not depend on the worker count.
-fn scale_and_reflect_lower(mut out: ArrayViewMut2<'_, Real>, scale: Real) {
+/// Each row owns its diagonal and both entries of every pair below it.
+/// Pass the upper entry by reference because a lower GEMM leaves it unspecified.
+fn update_symmetric_pairs(
+    mut out: ArrayViewMut2<'_, Real>,
+    pair: impl Fn(usize, usize, Real, &Real) -> Real + Sync,
+    diagonal: impl Fn(usize, Real) -> Real + Sync,
+) {
     struct Base(*mut Real);
     // SAFETY: chunks write disjoint elements (see above) and finish before the
     // borrowed view expires.
     unsafe impl Sync for Base {}
     const COLUMN_TILE: usize = 64;
     let n = out.nrows();
-    debug_assert_eq!(n, out.ncols());
+    assert_eq!(n, out.ncols());
     let [row_stride, col_stride] = *out.strides() else { unreachable!("rank-two view") };
     let base = Base(out.as_mut_ptr());
     let base = &base;
@@ -454,7 +480,7 @@ fn scale_and_reflect_lower(mut out: ArrayViewMut2<'_, Real>, scale: Real) {
                 for col in tile..(tile + COLUMN_TILE).min(row) {
                     // SAFETY: `(row, col)` and `(col, row)` belong to this chunk.
                     unsafe {
-                        let value = *at(row, col) * scale;
+                        let value = pair(row, col, *at(row, col), &*at(col, row));
                         *at(row, col) = value;
                         *at(col, row) = value;
                     }
@@ -463,7 +489,7 @@ fn scale_and_reflect_lower(mut out: ArrayViewMut2<'_, Real>, scale: Real) {
         }
         for row in rows {
             // SAFETY: the diagonal element belongs to this chunk.
-            unsafe { *at(row, row) *= scale };
+            unsafe { *at(row, row) = diagonal(row, *at(row, row)) };
         }
     });
 }
@@ -489,7 +515,13 @@ impl GxtbPreparedOverlap {
         lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>, scale: Real, pool: &GxtbMatrixPool,
     ) -> Result<Array2<Real>> {
         blocks.validate_matrix_pair("prepared overlap product", lhs, rhs)?;
-        let mut out = pool.zeroed(blocks.nao);
+        // GEMM replaces each covered panel. Reflection completes the upper
+        // triangle. A skipped panel or a gap between blocks still needs zeros.
+        let full_write = match self.components.as_slice() {
+            [component] => if LEFT { component.covers_rows } else { component.covers_columns },
+            _ => false,
+        };
+        let mut out = if full_write { pool.scratch(blocks.nao) } else { pool.zeroed(blocks.nao) };
         for (component, indices) in self.components.iter().zip(&blocks.blocks) {
             if let Some(span) = &component.contiguous {
                 component.product_into::<LEFT, SYMMETRIC>(
@@ -541,6 +573,60 @@ impl GxtbPreparedOverlap {
 #[cfg(test)]
 mod prepared_overlap_tests {
     use super::*;
+
+    #[test]
+    fn support_merge_keeps_unchanged_blocks_and_accepts_reverse_edges() {
+        let mut p = Array2::eye(6);
+        let mut s = Array2::eye(6);
+        p[[0, 3]] = 1.0;
+        p[[1, 4]] = 1.0;
+        p[[2, 5]] = 1.0;
+        let blocks = GxtbExactAoBlocks::from_joint_support(p.view(), s.view()).unwrap();
+        assert!(blocks.merged_with_joint_support(p.view(), s.view()).unwrap().is_none());
+        s[[4, 3]] = 1.0;
+        let merged = blocks.merged_with_joint_support(p.view(), s.view()).unwrap().unwrap();
+        assert_eq!(merged.blocks, [vec![0, 1, 3, 4], vec![2, 5]]);
+        p[[5, 1]] = 1.0;
+        let joined = merged.merged_with_joint_support(p.view(), s.view()).unwrap().unwrap();
+        assert_eq!(joined, GxtbExactAoBlocks::from_joint_support(p.view(), s.view()).unwrap());
+    }
+
+    #[test]
+    fn dense_density_preserves_separate_overlap_panels_and_empty_spans() {
+        let tile = OverlapComponent::INNER_TILE;
+        let n = 3 * tile + 1;
+        let density = Array2::from_shape_fn((n, n), |(i, j)| (i + j + 1) as Real);
+        let mut overlap = Array2::eye(n);
+        for i in tile..2 * tile {
+            overlap[[i, i]] = 0.0;
+        }
+        let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
+        assert_eq!(blocks.blocks.len(), 1);
+        let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
+        let component = &prepared.components[0];
+        for panels in [&component.columns, &component.rows] {
+            let ranges: Vec<_> = panels.iter().map(|p| p.outer.clone()).collect();
+            assert_eq!(ranges, [0..tile, 2 * tile..3 * tile, 3 * tile..n]);
+            assert!(panels.iter().all(|panel| panel.inner == panel.outer));
+        }
+        let pool = GxtbMatrixPool::default();
+        for _ in 0..3 {
+            pool.recycle(Array2::from_elem((n, n), -1.0));
+        }
+        let ps = prepared.right_product(&blocks, density.view(), overlap.view(), &pool).unwrap();
+        let sp = prepared.left_product(&blocks, overlap.view(), density.view(), &pool).unwrap();
+        let half = prepared.symmetric_right_product(&blocks, ps.t(), overlap.view(), 0.5, &pool).unwrap();
+        for ((i, j), &value) in density.indexed_iter() {
+            assert_eq!(ps[[i, j]], value * overlap[[j, j]]);
+            assert_eq!(sp[[i, j]], overlap[[i, i]] * value);
+            assert_eq!(half[[i, j]], 0.5 * sp[[i, j]] * overlap[[j, j]]);
+        }
+        // A single edge in the reverse direction prevents an interior cut.
+        overlap[[n - 1, 0]] = 1.0;
+        let bridged = GxtbPreparedOverlap::new(&blocks, overlap.view());
+        assert_eq!(bridged.components[0].rows[0].outer, 0..n);
+        assert_eq!(bridged.components[0].columns[0].outer, 0..n);
+    }
 
     fn assert_matrix_close(actual: &Array2<Real>, expected: &Array2<Real>, label: &str) {
         assert_eq!(actual.dim(), expected.dim(), "{label}");
@@ -636,6 +722,15 @@ mod prepared_overlap_tests {
 }
 
 impl GxtbExactAoBlocks {
+    /// The caller overwrites every entry in each block, including exact zeros.
+    pub(crate) fn block_destination(&self, pool: &GxtbMatrixPool) -> Array2<Real> {
+        if self.blocks.len() == 1 {
+            pool.scratch(self.nao)
+        } else {
+            pool.zeroed(self.nao)
+        }
+    }
+
     // The support partition is immutable until a density merges components.
     fn from_blocks(nao: usize, blocks: Vec<Vec<usize>>) -> Self {
         let mut block_of_ao = vec![usize::MAX; nao];
@@ -699,38 +794,41 @@ impl GxtbExactAoBlocks {
     /// Merge newly observed exact support into an already discovered
     /// partition. The partition can only become coarser, so reuse across SCF
     /// cycles never suppresses a coupling that appears in a later density.
+    /// Return `None` when the caller can keep the existing partition.
     pub(crate) fn merged_with_joint_support(
         &self,
         lhs: ArrayView2<'_, Real>,
         rhs: ArrayView2<'_, Real>,
-    ) -> Result<Self> {
+    ) -> Result<Option<Self>> {
         self.validate_matrix_pair("support merge", lhs, rhs)?;
         if self.blocks.len() <= 1 {
-            return Ok(self.clone());
+            return Ok(None);
         }
 
         let nblocks = self.blocks.len();
         let block_of_ao = &self.block_of_ao;
         let mut sets = ExactSupportDisjointSet::new(nblocks);
 
-        'support: for row in 0..self.nao {
-            for col in row + 1..self.nao {
-                let row_block = block_of_ao[row];
-                let col_block = block_of_ao[col];
-                if sets.connected(row_block, col_block) {
+        // Keep the AO row order so early bridges can connect the whole graph.
+        // Each block cursor skips columns already visited in earlier rows.
+        let mut cursors = vec![0; nblocks];
+        for (row, &row_block) in block_of_ao.iter().enumerate() {
+            cursors[row_block] += 1;
+            for (col_block, columns) in self.blocks.iter().enumerate() {
+                if row_block == col_block || sets.connected(row_block, col_block) {
                     continue;
                 }
-                let coupled = lhs[[row, col]] != 0.0
-                    || lhs[[col, row]] != 0.0
-                    || rhs[[row, col]] != 0.0
-                    || rhs[[col, row]] != 0.0;
+                let coupled = columns[cursors[col_block]..].iter().any(|&col| {
+                    lhs[[row, col]] != 0.0 || lhs[[col, row]] != 0.0
+                        || rhs[[row, col]] != 0.0 || rhs[[col, row]] != 0.0
+                });
                 if coupled && sets.union(row_block, col_block) && sets.component_count() == 1 {
-                    break 'support;
+                    return Ok(Some(Self::from_blocks(self.nao, vec![(0..self.nao).collect()])));
                 }
             }
         }
-        if sets.component_count() == 1 {
-            return Ok(Self::from_blocks(self.nao, vec![(0..self.nao).collect()]));
+        if sets.component_count() == nblocks {
+            return Ok(None);
         }
 
         let mut root_to_block = vec![usize::MAX; nblocks];
@@ -747,7 +845,7 @@ impl GxtbExactAoBlocks {
             };
             blocks[block].push(index);
         }
-        Ok(Self::from_blocks(self.nao, blocks))
+        Ok(Some(Self::from_blocks(self.nao, blocks)))
     }
 
     fn validate_matrix_pair(
@@ -959,34 +1057,6 @@ impl GxtbExactAoBlocks {
         Ok(matrix_is_symmetric_within_roundoff(lhs) && matrix_is_symmetric_within_roundoff(rhs))
     }
 
-    pub(crate) fn hadamard_column_sum(
-        &self,
-        lhs: ArrayView2<'_, Real>,
-        rhs: ArrayView2<'_, Real>,
-    ) -> Result<Array1<Real>> {
-        self.validate_matrix_pair("Hadamard column sum", lhs, rhs)?;
-        let n = self.nao;
-        let row_block = &self.block_of_ao;
-        // Column chunks of at least 64 columns; each column adds its block
-        // rows in ascending order, as the serial row-major visit did, so the
-        // chunking does not change any bit.
-        let chunks = n.div_ceil(64).clamp(1, EXACT_BLOCK_ROW_CHUNKS);
-        let parts = crate::parallel::map_chunks(chunks, exact_block_row_workers(n).min(chunks), |chunk| {
-            let span = crate::parallel::chunk_range(n, chunks, chunk);
-            let mut sums = vec![0.0; span.len()];
-            for row in 0..n {
-                let Some(indices) = self.blocks.get(row_block[row]) else { continue };
-                let columns = &indices[indices.partition_point(|&col| col < span.start)
-                    ..indices.partition_point(|&col| col < span.end)];
-                for &col in columns {
-                    sums[col - span.start] += lhs[[row, col]] * rhs[[row, col]];
-                }
-            }
-            sums
-        });
-        Ok(Array1::from_iter(parts.into_iter().flatten()))
-    }
-
     // Keep the pair-loop invariants visible to each caller so dimensions,
     // strides, and basis pointers are hoisted instead of reloaded per AO pair.
     #[cfg(all(test, feature = "gxtb-audit"))]
@@ -1097,10 +1167,14 @@ impl GxtbExactAoBlocks {
         scales: ArrayView1<'_, Real>,
         prefactor: Real,
         axis: DaxpyScaleAxis,
+        product: Option<ArrayView2<'_, Real>>,
     ) -> Result<()> {
         let axis_name = axis.name();
         let label = format!("{axis_name} DAXPY");
         self.validate_matrix_pair(&label, target.view(), source)?;
+        if let Some(product) = product {
+            self.validate_matrix_pair("scaled add", target.view(), product)?;
+        }
         if scales.len() != self.nao || !prefactor.is_finite() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB exact AO block {axis_name} DAXPY needs {} finite scales/prefactor, got {} and {prefactor}",
@@ -1117,6 +1191,10 @@ impl GxtbExactAoBlocks {
         }
         self.par_rows_mut(target, |row, columns, target| {
             for &column in columns {
+                // Keep the rounded GEMM result separate from the row correction.
+                if let Some(product) = product {
+                    target[column] += product[[row, column]];
+                }
                 let scale = scales[axis.scale_index(row, column)];
                 target[column] += prefactor * scale * source[[row, column]];
             }
@@ -1137,6 +1215,7 @@ impl GxtbExactAoBlocks {
             column_scales,
             prefactor,
             DaxpyScaleAxis::Column,
+            None,
         )
     }
 
@@ -1146,8 +1225,9 @@ impl GxtbExactAoBlocks {
         source: ArrayView2<'_, Real>,
         row_scales: ArrayView1<'_, Real>,
         prefactor: Real,
+        product: Option<ArrayView2<'_, Real>>,
     ) -> Result<()> {
-        self.scaled_axis_daxpy(target, source, row_scales, prefactor, DaxpyScaleAxis::Row)
+        self.scaled_axis_daxpy(target, source, row_scales, prefactor, DaxpyScaleAxis::Row, product)
     }
 
     pub(crate) fn symmetric_worker_update(
@@ -1181,6 +1261,16 @@ impl GxtbExactAoBlocks {
                     }
                 }
             }
+            return Ok(());
+        }
+        if self.blocks.len() == 1 {
+            // The full triangle belongs to one block. Consume each pair once
+            // without a second matrix or a second evaluation of the handoff.
+            update_symmetric_pairs(
+                target.view_mut(),
+                |high, low, lower, upper| finish(high, low, scales.symmetric_pair * (lower + *upper)),
+                |row, value| finish(row, row, value * scales.diagonal),
+            );
             return Ok(());
         }
         // Out of place so rows run in parallel: both mirror entries evaluate

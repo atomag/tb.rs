@@ -10,16 +10,25 @@ pub(super) fn len(n: usize) -> usize {
         .expect("Fock DIIS triangular extent overflows usize")
 }
 
-/// Copy the upper triangle of each channel, row by row. Callers own the
-/// symmetric (or upper-stored) Fock convention; the lower triangle is not read.
-pub(super) fn pack(focks: &[Array2<f64>], spin: usize, output: &mut Array1<f64>) -> Result<()> {
+fn validate_packing(
+    focks: &[Array2<f64>],
+    spin: usize,
+    packed_len: usize,
+) -> Result<(usize, usize)> {
     let n = validate_fock_channels(focks, spin)?;
     let triangle = len(n);
-    if output.len() != spin * triangle {
+    if packed_len != spin * triangle {
         return Err(Error::InvalidInput(
             "symmetric DIIS packing extent mismatch".into(),
         ));
     }
+    Ok((n, triangle))
+}
+
+/// Copy the upper triangle of each channel, row by row. Callers own the
+/// symmetric (or upper-stored) Fock convention; the lower triangle is not read.
+pub(super) fn pack(focks: &[Array2<f64>], spin: usize, output: &mut Array1<f64>) -> Result<()> {
+    let (n, triangle) = validate_packing(focks, spin, output.len())?;
     if triangle == 0 {
         return Ok(());
     }
@@ -208,6 +217,29 @@ pub(super) fn observe(
 /// Output rows per unpack work item.
 const MIRROR_TILE: usize = 64;
 
+/// Keep the serial reduction order of `dot` for the returned-state convergence check.
+pub(super) fn difference_norm2(
+    focks: &[Array2<f64>],
+    spin: usize,
+    previous: &Array1<f64>,
+) -> Result<f64> {
+    let (n, _) = validate_packing(focks, spin, previous.len())?;
+    let mut previous = previous.iter();
+    let mut sum = 0.0;
+    for matrix in focks.iter().take(spin) {
+        for row in 0..n {
+            let upper = matrix.slice(s![row, row..]);
+            let mut differences = upper.iter().zip(previous.by_ref()).map(|(a, b)| a - b);
+            let diagonal = differences.next().unwrap();
+            sum += diagonal * diagonal;
+            let offdiag: f64 = differences.map(|d| d * d).sum();
+            sum += 2.0 * offdiag;
+        }
+    }
+    Ok(sum)
+}
+
+#[cfg(test)]
 /// Full Frobenius inner product: diagonal weight one, off-diagonal weight two.
 pub(super) fn dot(lhs: &Array1<f64>, rhs: &Array1<f64>, n: usize, spin: usize) -> f64 {
     let triangle = len(n);

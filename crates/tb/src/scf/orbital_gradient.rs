@@ -51,12 +51,28 @@ fn copy_physical_fock(fock: ArrayView2<'_, f64>, mut full: ArrayViewMut2<'_, f64
     }
 }
 
-/// Restricted integer-occupation residual FC - SC(C^T FC).
-pub(crate) fn occupied_stationarity_max(
+// Match the column panel width of algebra's blocked DSYGST reduction.
+const OCCUPIED_PANEL: usize = 32;
+
+/// Maximum over all occupied columns of FC - SC(C^T FC).
+#[cfg(test)]
+fn occupied_stationarity_max(
     fock: ArrayView2<'_, f64>,
     coefficients: ArrayView2<'_, f64>,
     overlap: ArrayView2<'_, f64>,
     occupied: usize,
+) -> Result<f64> {
+    occupied_stationarity_max_until(fock, coefficients, overlap, occupied, f64::INFINITY)
+}
+
+/// Return the exact maximum unless a panel already proves it exceeds `limit`.
+/// In that case the returned maximum is a lower bound.
+pub(super) fn occupied_stationarity_max_until(
+    fock: ArrayView2<'_, f64>,
+    coefficients: ArrayView2<'_, f64>,
+    overlap: ArrayView2<'_, f64>,
+    occupied: usize,
+    limit: f64,
 ) -> Result<f64> {
     let n = overlap.nrows();
     validate_square("occupied overlap", overlap)?;
@@ -70,34 +86,49 @@ pub(crate) fn occupied_stationarity_max(
     // split_at preserves the column stride for a single occupied orbital.
     // Both C and its transpose then satisfy the dense BLAS layout contract.
     let (c, _) = coefficients.split_at(Axis(1), occupied);
-    let fock_len = n * n;
-    let projection_len = (n + occupied) * occupied;
-    let mut workspace = vec![0.0; fock_len.max(projection_len)];
-    let mut full = ArrayViewMut2::from_shape((n, n), &mut workspace[..fock_len])
-        .map_err(|e| Error::Linalg(e.to_string()))?;
+    let mut full = Array2::zeros((n, n));
     copy_physical_fock(fock, full.view_mut());
-    let mut residual = Array2::zeros((n, occupied));
-    let error = |e: algebra::Error| Error::Linalg(e.to_string());
-    gemm_into(full.view(), c, residual.view_mut()).map_err(error)?;
+    // Rejection can skip later columns. Validate every active input first.
+    if !full
+        .iter()
+        .chain(overlap.iter())
+        .chain(c.iter())
+        .all(|v| v.is_finite())
+    {
+        return Err(Error::Numerical(
+            "nonfinite occupied stationarity input".into(),
+        ));
+    }
 
-    // After FC, SC and C^T FC share the Fock workspace. Both matrices
-    // need contiguous rows of the same width until the final update.
-    let products =
-        ArrayViewMut2::from_shape((n + occupied, occupied), &mut workspace[..projection_len])
-            .map_err(|e| Error::Linalg(e.to_string()))?;
-    let (mut sc, mut projected) = products.split_at(Axis(0), n);
+    let error = |e: algebra::Error| Error::Linalg(e.to_string());
+    let mut sc = Array2::zeros((n, occupied));
     gemm_into(overlap, c, sc.view_mut()).map_err(error)?;
-    gemm_into(c.t(), residual.view(), projected.view_mut()).map_err(error)?;
-    gemm_update_into(sc.view(), projected.view(), residual.view_mut(), -1.0, 1.0)
-        .map_err(error)?;
+    let mut workspace = Array2::zeros((n + occupied, occupied.min(OCCUPIED_PANEL)));
     let mut maximum = 0.0_f64;
-    for &value in &residual {
-        if !value.is_finite() {
-            return Err(Error::Numerical(
-                "nonfinite occupied stationarity residual".into(),
-            ));
+    let mut remaining = c;
+    while remaining.ncols() != 0 {
+        let width = remaining.ncols().min(OCCUPIED_PANEL);
+        let (columns, rest) = remaining.split_at(Axis(1), width);
+        remaining = rest;
+        let (panel, _) = workspace.view_mut().split_at(Axis(1), width);
+        let (mut residual, mut projected) = panel.split_at(Axis(0), n);
+
+        // Project each FC panel onto the full occupied space.
+        gemm_into(full.view(), columns, residual.view_mut()).map_err(error)?;
+        gemm_into(c.t(), residual.view(), projected.view_mut()).map_err(error)?;
+        gemm_update_into(sc.view(), projected.view(), residual.view_mut(), -1.0, 1.0)
+            .map_err(error)?;
+        for &value in &residual {
+            if !value.is_finite() {
+                return Err(Error::Numerical(
+                    "nonfinite occupied stationarity residual".into(),
+                ));
+            }
+            maximum = maximum.max(value.abs());
         }
-        maximum = maximum.max(value.abs());
+        if maximum > limit {
+            break;
+        }
     }
     Ok(maximum)
 }
@@ -290,6 +321,34 @@ mod tests {
             occupied_stationarity_max(f.view(), c.view(), s.view(), 1),
             Err(Error::Numerical(_))
         ));
+    }
+
+    #[test]
+    fn occupied_panels_stop_only_after_a_strict_violation() {
+        let last = OCCUPIED_PANEL;
+        let occupied = last + 1;
+        let n = occupied + 1;
+        let mut f = Array2::zeros((n, n));
+        let mut c = Array2::eye(n);
+        let s = Array2::eye(n);
+        // The coupling across panels must cancel in the occupied projection.
+        f[[0, last]] = 1.0;
+        f[[last, 0]] = f64::NAN;
+        c[[0, occupied]] = f64::NAN;
+        f[[0, occupied]] = 1e-6;
+        f[[last, occupied]] = -2e-6;
+        let check = |f: &Array2<f64>| {
+            occupied_stationarity_max_until(f.view(), c.view(), s.view(), occupied, 1e-6)
+        };
+        assert_eq!(check(&f).unwrap(), 2e-6);
+        f[[0, occupied]] = 1.5e-6;
+        assert_eq!(check(&f).unwrap(), 1.5e-6);
+        assert_eq!(
+            occupied_stationarity_max(f.view(), c.view(), s.view(), occupied).unwrap(),
+            2e-6
+        );
+        f[[last, occupied]] = f64::INFINITY;
+        assert!(matches!(check(&f), Err(Error::Numerical(_))));
     }
 
     #[test]

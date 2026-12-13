@@ -373,25 +373,28 @@ impl OccupiedSubspace {
     }
 }
 
-/// Column width of the blocks `gemm_lower` computes.
-const LOWER_BLOCK: usize = 256;
-
-/// The lower triangle (and diagonal blocks) of `c = a b`, for symmetric
-/// products: each column block is one GEMM over the rows at or below it,
-/// about `(1 + LOWER_BLOCK / m) / 2` of the full product.
+/// The lower triangle (and diagonal) of `c = a b`, for symmetric products.
 fn gemm_lower(a: ArrayView2<'_, Real>, b: ArrayView2<'_, Real>, c: &mut Array2<Real>) -> Result<()> {
-    let m = c.nrows();
-    for c0 in (0..m).step_by(LOWER_BLOCK) {
-        let c1 = (c0 + LOWER_BLOCK).min(m);
-        dgemm(
-            1.0,
-            a.slice(s![c0.., ..]),
-            b.slice(s![.., c0..c1]),
-            0.0,
-            c.slice_mut(s![c0.., c0..c1]),
-        )?;
+    #[cfg(any(feature = "system-openblas", all(target_os = "macos", not(feature = "portable-math"))))]
+    {
+        const LOWER_BLOCK: usize = 256;
+        let m = c.nrows();
+        for c0 in (0..m).step_by(LOWER_BLOCK) {
+            let c1 = (c0 + LOWER_BLOCK).min(m);
+            dgemm(
+                1.0,
+                a.slice(s![c0.., ..]),
+                b.slice(s![.., c0..c1]),
+                0.0,
+                c.slice_mut(s![c0.., c0..c1]),
+            )?;
+        }
+        Ok(())
     }
-    Ok(())
+    #[cfg(all(not(feature = "system-openblas"), any(not(target_os = "macos"), feature = "portable-math")))]
+    {
+        crate::blas_backend::dgemm_lower(a, b, c.view_mut())
+    }
 }
 
 /// Rows per chunk of the memory-bound passes. Reductions add the chunks'
