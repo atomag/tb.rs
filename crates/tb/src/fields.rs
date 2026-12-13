@@ -383,6 +383,16 @@ impl<'a> FieldEvaluator<'a> {
         kinds: &[FieldKind],
         points: &[[Real; 3]],
     ) -> Result<Vec<Vec<Real>>> {
+        self.evaluate_points_with_progress(kinds, points, |_| {})
+    }
+
+    /// Report completed AO blocks without rebuilding the contraction workspace.
+    pub fn evaluate_points_with_progress(
+        &mut self,
+        kinds: &[FieldKind],
+        points: &[[Real; 3]],
+        mut completed: impl FnMut(usize),
+    ) -> Result<Vec<Vec<Real>>> {
         if points.iter().flatten().any(|x| !x.is_finite()) {
             return Err(Error::InvalidInput(
                 "field coordinates must be finite".into(),
@@ -402,6 +412,7 @@ impl<'a> FieldEvaluator<'a> {
                 .iter()
                 .all(|k| matches!(k, FieldKind::Density | FieldKind::KineticEnergyDensity))
             {
+                completed(points.len());
                 return Ok(kinds
                     .iter()
                     .map(|k| match k {
@@ -461,7 +472,8 @@ impl<'a> FieldEvaluator<'a> {
             Vec::new()
         };
         // Bound AO and spatially restricted contraction workspaces independently of the grid size.
-        for block in points.chunks(256) {
+        for (i, block) in points.chunks(256).enumerate() {
+            completed(i * 256);
             let mut bbox_min = [Real::INFINITY; 3];
             let mut bbox_max = [Real::NEG_INFINITY; 3];
             if self.periodic.is_none() {
@@ -630,6 +642,7 @@ impl<'a> FieldEvaluator<'a> {
                 );
             }
         }
+        completed(points.len());
         if let Some((rho, tau)) = precomputed_tau {
             for (kind, output) in kinds.iter().zip(&mut outputs) {
                 match kind {
