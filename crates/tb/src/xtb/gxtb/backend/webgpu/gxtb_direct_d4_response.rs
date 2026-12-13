@@ -1,5 +1,5 @@
 use super::*;
-use super::super::super::gxtb_resident_d4::{FiniteD4Geometry, FiniteD4Response};
+use super::super::super::gxtb_resident_d4::{D4Storage, FiniteD4Geometry, FiniteD4Response};
 use super::super::super::gxtb_mulliken::AtomMullikenStateGpu;
 use crate::disp::d4::ResidentD4;
 use dispersion::d4::D4Dispersion as Engine;
@@ -49,17 +49,35 @@ struct D4Factors {
     factors: wgpu::Buffer,
 }
 
+fn extent_sum(a: usize, b: usize) -> Result<usize> {
+    a.checked_add(b)
+        .filter(|&n| u32::try_from(n).is_ok())
+        .ok_or_else(|| Error::InvalidInput("D4 shader extent overflow".into()))
+}
+
+fn factor_extents(storage: &D4Storage, n: usize, finite: bool) -> Result<(usize, usize)> {
+    let square = product(n, n)?;
+    storage.bytes::<[f32; 4]>("C6 factors", square)?;
+    storage.bytes::<[[f32; 32]; 2]>("ATM records", n)?;
+    if !finite {
+        return Ok((square, square));
+    }
+    // Both triangular shaders invert the ordinal with sqrt(8 * ordinal + 1).
+    let pairs = product(n, extent_sum(n, 1)?)? / 2;
+    extent_sum(product(8, pairs - 1)?, 1)?;
+    Ok((square, pairs))
+}
+
 impl WebGpuContext {
     pub(crate) fn resident_d4_references(&self, structure: &Structure) -> Result<ResidentD4> {
-        if !(1..=1024).contains(&structure.natoms) {
-            return Err(Error::InvalidInput("invalid resident revD4 atom count".into()));
-        }
+        let storage = D4Storage::new(self);
+        factor_extents(&storage, structure.natoms, structure.periodic == PeriodicBoundary::None)?;
         let packed = ResidentReferences::new(structure)
             .map_err(|message| Error::InvalidInput(message.into()))?;
-        let limit = u64::from(self.device.limits().max_storage_buffer_binding_size);
-        if packed.table.len() as u64 * 4 > limit {
-            return Err(Error::InvalidInput("D4 reference data exceeds device capacity".into()));
-        }
+        storage.bytes::<u32>("species indices", packed.owners.len())?;
+        storage.bytes::<[u32; 8]>("species parameters", packed.species.len())?;
+        storage.bytes::<f32>("coordination radii", packed.radii.len())?;
+        storage.bytes::<f32>("reference tables", packed.table.len())?;
         // These read-only buffers belong to the topology, outside the geometry pool.
         let references = ResidentD4 {
             owners: self.create_storage("D4 species indices", &packed.owners)?,
@@ -86,7 +104,7 @@ impl WebGpuContext {
     ) -> Result<ScfDispersion> {
         let nat = structure.natoms;
         if structure.periodic != PeriodicBoundary::None
-            || !(1..=1024).contains(&nat)
+            || nat == 0
             || packed.atom_species.len() != nat
             || structure.elements.len() != nat
             || structure.positions.len() != nat
@@ -101,10 +119,14 @@ impl WebGpuContext {
         {
             return Err(Error::InvalidInput("invalid finite D4 cutoff".into()));
         }
+        let storage = D4Storage::new(self);
+        let positions = extent_sum(1, product(3, nat)?)?;
+        storage.bytes::<[f32; 4]>("positions", positions)?;
+        storage.bytes::<StaticAtom>("static atoms", nat)?;
         let mut atoms = Vec::with_capacity(nat);
         let mut charge_parameters = Vec::with_capacity(nat);
         // The finite layout uses the unused per-atom prefix for the third word.
-        let mut geometry = vec![[0.0_f32; 4]; 1 + 3 * nat];
+        let mut geometry = vec![[0.0_f32; 4]; positions];
         for (i, &kind) in packed.atom_species.iter().enumerate() {
             let kind = kind as usize;
             let p = &structure.positions[i];
@@ -222,45 +244,40 @@ impl D4Factors {
         let nat = packed.atom_species.len();
         let cutoff = packed.cutoff;
         let status = build.status.clone();
-        let count = (images.size() / size_of::<[i32; 4]>() as u64) as usize;
+        let storage = D4Storage::new(build.context);
+        let count = usize::try_from(images.size() / size_of::<[i32; 4]>() as u64)
+            .map_err(|_| Error::InvalidInput("D4 image count overflow".into()))?;
         product(nat, count)?;
-        let square = product(nat, nat)?;
-        let words = product(square, count.div_ceil(32))?;
-        let limit = u64::from(build.context.device.limits().max_storage_buffer_binding_size);
-        if words as u64 * 4 > limit || square as u64 * 16 > limit {
-            return Err(Error::InvalidInput("D4 geometry exceeds device capacity".into()));
-        }
-        let neutral=build.output::<GeometryAtom>("neutral D4 geometry atoms",nat)?;
         let split = u32::from(cell == [[0.0; 4]; 3]);
-        let np = build.uniform("neutral D4 atom extent", &[[u32n(nat)?, 0, split, 0], [0; 4]]);
-        build.invocations("gxtb_d4_geometry_neutral_main",&[(0,&np),(2,static_atoms),(5,&neutral)],nat)?;
+        let (square, pairs) = factor_extents(&storage, nat, split != 0)?;
+        let words = product(square, count.div_ceil(32))?;
         let ns = packed.charge.len();
         let nr = packed.reference_count;
         let rows = product(nat, ns)?;
         let weight_count = product(rows, packed.max_reference_count as usize)?;
         let wf = product(nr, 4)?;
-        let c6 = wf + product(ns, ns)?;
-        if weight_count as u64 * 8 > limit {
-            return Err(Error::InvalidInput("D4 reference data exceeds device capacity".into()));
-        }
+        let c6 = extent_sum(wf, product(ns, ns)?)?;
+        // The matrix pass overwrites every neighbor word after C6 consumes the weights.
+        // Round the scratch allocation to whole float2 entries for the weight binding.
+        let scratch_len = weight_count.max(words.div_ceil(2));
+        storage.bytes::<[f32; 2]>("weights and ATM neighbors", scratch_len)?;
+        let neutral=build.output::<GeometryAtom>("neutral D4 geometry atoms",nat)?;
+        let np = build.uniform("neutral D4 atom extent", &[[u32n(nat)?, 0, split, 0], [0; 4]]);
+        build.invocations("gxtb_d4_geometry_neutral_main",&[(0,&np),(2,static_atoms),(5,&neutral)],nat)?;
         // Mode zero leaves charge numerators to SCF and ATM. The reference table
         // copies each coefficient to its transpose, so the finite
         // contraction can mirror C6 and exchange the two CN derivatives.
-        let (flags, pairs) = if cell == [[0.0; 4]; 3] {
-            (0x400, product(nat, nat + 1)? / 2)
-        } else {
-            (0, square)
-        };
+        let flags = if split != 0 { 0x400 } else { 0 };
         let layout = [
             [u32n(nat)?, u32n(ns)?, packed.max_reference_count, u32n(nr)?],
             [0, u32n(wf)?, u32n(c6)?, flags],
         ];
         let rp = build.uniform("D4 reference extents", &layout);
-        let weights = build.output::<[f32; 2]>("D4 geometry weights", weight_count)?;
+        let scratch = build.output::<[f32; 2]>("D4 weights and ATM neighbors", scratch_len)?;
         let factors = build.output::<[f32; 4]>("D4 geometric C6 and derivatives", square)?;
         let bindings = [
             (0, &rp), (1, &neutral), (2, &packed.owners), (3, &packed.species),
-            (4, &packed.table), (5, &weights), (6, &factors), (7, &status),
+            (4, &packed.table), (5, &scratch), (6, &factors), (7, &status),
         ];
         build.invocations("gxtb_response_d4_weights_main", &bindings, rows)?;
         build.invocations("gxtb_response_d4_c6_main", &bindings, pairs)?;
@@ -271,9 +288,8 @@ impl D4Factors {
         if three[2].abs() < f64::EPSILON as f32 {
             three[2] = 0.0;
         }
-        let mask=build.output::<u32>("D4 moving ATM neighbors",words)?;
         let matrix=build.output::<f32>("D4 geometry pair matrix",square)?;
-        let atm=build.output::<[f32;32]>("D4 neutral ATM records",2*nat)?;
+        let atm=build.output::<[f32;32]>("D4 neutral ATM records",product(2, nat)?)?;
         let mut tasks = [GeometryTask::zeroed(); 2];
         for (i, r) in [cutoff.disp2, cutoff.disp3].into_iter().enumerate() {
             let radius = r as f32;
@@ -311,9 +327,9 @@ impl D4Factors {
         let matrix_groups = if split != 0 { pairs.div_ceil(64) } else { square };
         let params=build.uniform("D4 fixed cell and atom extent",&GeometryParams{counts:[u32n(nat)?,u32n(nat)?,0,0],cell});
         build.workgroups("gxtb_d4_lattice_matrix_main",&[(0,&params),(1,&neutral),(2,&tasks),(4,&status),
-            (6,images),(7,&mask),(8,&matrix),(9,&factors)],matrix_groups)?;
+            (6,images),(7,&scratch),(8,&matrix),(9,&factors)],matrix_groups)?;
         build.workgroups("gxtb_d4_lattice_atm_main",&[(0,&params),(1,&neutral),(2,&tasks),(3,&atm),
-            (4,&status),(5,&factors),(6,images),(7,&mask)],nat)?;
+            (4,&status),(5,&factors),(6,images),(7,&scratch)],nat)?;
         Ok(Self { neutral, matrix, atm, params, tasks, factors })
     }
 }
@@ -366,17 +382,27 @@ impl ScfDispersion {
             return Err(Error::InvalidInput("missing finite D4 derivative geometry".into()));
         };
         let n = charge_parameters.len();
-        let mut build = Recorder::new(context)?;
-        let status = build.status.clone();
-        if !(1..=1024).contains(&n)
-            || state.size() != (n * size_of::<AtomMullikenStateGpu>()) as u64
+        let storage = D4Storage::new(context);
+        let records = product(2, n)?;
+        // The gather shader addresses both planes in scalar words.
+        product(32, records)?;
+        if state.size() != storage.bytes::<AtomMullikenStateGpu>("response state", n)?
             || !state.usage().contains(wgpu::BufferUsages::STORAGE)
-            || d4.atoms.size() != (n * size_of::<GeometryAtom>()) as u64
+            || d4.atoms.size() != storage.bytes::<GeometryAtom>("response atoms", n)?
             || !d4.atoms.usage().contains(wgpu::BufferUsages::STORAGE)
-            || atm.size() != (2 * n * size_of::<[f32; 32]>()) as u64
+            || atm.size() != storage.bytes::<[f32; 32]>("ATM records", records)?
+            || !atm.usage().contains(wgpu::BufferUsages::STORAGE)
         {
             return Err(Error::InvalidInput("invalid finite D4 response buffers".into()));
         }
+        let sigma = product(3, n)?;
+        let rows = extent_sum(sigma, 9)?;
+        // Only the readback test appends a status word and one exchange word per shell.
+        let extra_rows = if shells == 0 { 0 } else { extent_sum(shells, 1)?.div_ceil(2) };
+        let output_rows = extent_sum(rows, extra_rows)?;
+        storage.bytes::<[f32; 2]>("response output", output_rows)?;
+        let mut build = Recorder::new(context)?;
+        let status = build.status.clone();
         // Both spin layouts store charge_magnet.x at the start of each record.
         let stride = size_of::<AtomMullikenStateGpu>() / size_of::<f32>();
         let params = build.uniform("finite D4 response layout", &[
@@ -385,24 +411,20 @@ impl ScfDispersion {
         build.invocations("gxtb_finite_d4_charges_main", &[
             (0, &params), (3, &d4.atoms), (6, state),
         ], n)?;
-        let pair = build.output::<[f32; 32]>("finite D4 pair response", 2 * n)?;
+        let pair = build.output::<[f32; 32]>("finite D4 pair response", records)?;
         build.workgroups("gxtb_d4_lattice_pair_main", &[
             (0, &d4.params), (1, &d4.atoms), (2, &d4.tasks), (3, &pair),
             (4, &status), (5, &d4.factors), (6, &d4.images),
         ], n)?;
 
-        let sigma = 3 * n;
-        let rows = sigma + 9;
-        // Only the readback test appends a status word and one exchange word per shell.
-        let extra_rows = if shells == 0 { 0 } else { (shells + 1).div_ceil(2) };
         let output = build.output::<[f32; 2]>(
-            "finite D4 gradient, strain and handoff", rows + extra_rows,
+            "finite D4 gradient, strain and handoff", output_rows,
         )?;
         // One thread owns each atom. Nine groups reduce the strain components.
         // The combined CN adjoint replaces the charge after the last pair read.
         build.workgroups("gxtb_finite_d4_gather_main", &[
             (0, &params), (3, &d4.atoms), (4, &status), (7, &pair), (8, atm), (9, &output),
-        ], n.div_ceil(64) + 9)?;
+        ], extent_sum(n.div_ceil(64), 9)?)?;
         // CN strain can now overwrite the first plane of the pair records.
         let domain = cn_response::Domain::finite_d4(pair, &d4.radii, &d4.images, n);
         domain.append(&mut build, &d4.atoms, [[0.0; 4]; 3], 2, d4.cn_cutoff, 7.5, 0, sigma, &output)?;

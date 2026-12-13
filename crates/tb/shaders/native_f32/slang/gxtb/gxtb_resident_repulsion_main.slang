@@ -1,13 +1,13 @@
 // Charge-dependent g-xTB semi-classical repulsion from a geometry/CN-static
-// atom-pair kernel matrix. Each invocation accumulates a strided atom subset;
-// one workgroup reduces the complete finite-system energy.
+// atom-pair kernel matrix. Dispatch boundaries make charges and row sums
+// visible to all workgroups before the next stage reads them.
 
 struct RepulsionParams
 {
     uint atom_count;
     uint energy_slot;
     uint reserved0;
-    uint reserved1;
+    uint stage;
 };
 
 struct AtomMullikenState
@@ -26,15 +26,15 @@ struct AtomMullikenState
 [[vk::binding(2, 0)]] StructuredBuffer<float> kernel_matrix;
 // zeff0, linear charge scale, quadratic charge scale, reserved
 [[vk::binding(3, 0)]] StructuredBuffer<float4> charge_parameters;
-// per-atom energy partial and dE/dq atom potential
+// Stage 1 stores both words of each row sum until stage 2 writes energy and dE/dq.
 [[vk::binding(4, 0)]] RWStructuredBuffer<float2> atom_output;
 // compensated energy slots shared by the resident total-energy reduction
 [[vk::binding(5, 0)]] RWStructuredBuffer<float2> extra_energy;
 
-groupshared float partial_hi[256];
-groupshared float partial_lo[256];
-// Compute each charge polynomial once; 8 KiB covers the validated atom limit.
-groupshared float2 effective_charge[1024];
+[[vk::binding(6, 0)]] RWStructuredBuffer<float2> effective_charge;
+
+// The row product and the energy tree use this storage in separate dispatches.
+groupshared float2 partial[256];
 
 float2 scaled_zeff(uint atom)
 {
@@ -86,31 +86,58 @@ float2 mul_ds(float2 a, float2 b)
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void gxtb_resident_repulsion_main(uint3 local : SV_GroupThreadID)
+void gxtb_resident_repulsion_main(uint3 gid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 {
-    let lane = local.x;
-    for (var atom = lane; atom < params.atom_count; atom += 256u)
+    let row = gid.x;
+    if (params.stage == 0u)
     {
-        effective_charge[atom] = scaled_zeff(atom);
+        if (row < params.atom_count)
+        {
+            effective_charge[row] = scaled_zeff(row);
+        }
+        return;
     }
-    GroupMemoryBarrierWithGroupSync();
+    if (params.stage == 1u)
+    {
+        var matvec = float2(0.0);
+        for (var base = 0u; base < params.atom_count; base += 256u)
+        {
+            // Lanes without a row still load charges and reach both barriers.
+            let count = min(256u, params.atom_count - base);
+            if (lane < count)
+            {
+                partial[lane] = effective_charge[base + lane];
+            }
+            GroupMemoryBarrierWithGroupSync();
+            if (row < params.atom_count)
+            {
+                let offset = row * params.atom_count + base;
+                for (var source = 0u; source < count; source += 1u)
+                {
+                    matvec = add_ds(matvec, mul_scalar(partial[source], kernel_matrix[offset + source]));
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+        if (row < params.atom_count)
+        {
+            atom_output[row] = matvec;
+        }
+        return;
+    }
+
+    // One workgroup preserves the original strided lane sums and binary tree.
     var lane_energy = float2(0.0);
     for (var atom = lane; atom < params.atom_count; atom += 256u)
     {
-        var matvec = float2(0.0);
-        for (var source = 0u; source < params.atom_count; source = source + 1u)
-        {
-            matvec = add_ds(matvec, mul_scalar(effective_charge[source],
-                                               kernel_matrix[atom * params.atom_count + source]));
-        }
+        let matvec = atom_output[atom];
         let energy = 0.5 * mul_ds(effective_charge[atom], matvec);
         let potential = mul_scalar(matvec, scaled_zeff_derivative(atom));
         atom_output[atom] = float2(energy.x + energy.y, potential.x + potential.y);
         lane_energy = add_ds(lane_energy, energy);
     }
 
-    partial_hi[lane] = lane_energy.x;
-    partial_lo[lane] = lane_energy.y;
+    partial[lane] = lane_energy;
     GroupMemoryBarrierWithGroupSync();
 
     var stride = 128u;
@@ -122,10 +149,7 @@ void gxtb_resident_repulsion_main(uint3 local : SV_GroupThreadID)
         }
         if (lane < stride)
         {
-            let pair = add_ds(float2(partial_hi[lane], partial_lo[lane]),
-                              float2(partial_hi[lane + stride], partial_lo[lane + stride]));
-            partial_hi[lane] = pair.x;
-            partial_lo[lane] = pair.y;
+            partial[lane] = add_ds(partial[lane], partial[lane + stride]);
         }
         GroupMemoryBarrierWithGroupSync();
         stride = stride / 2u;
@@ -133,6 +157,6 @@ void gxtb_resident_repulsion_main(uint3 local : SV_GroupThreadID)
 
     if (lane == 0u)
     {
-        extra_energy[params.energy_slot] = float2(partial_hi[0], partial_lo[0]);
+        extra_energy[params.energy_slot] = partial[0];
     }
 }

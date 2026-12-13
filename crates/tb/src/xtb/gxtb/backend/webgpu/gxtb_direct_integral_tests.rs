@@ -192,11 +192,13 @@ impl<'a> IntegralGraph<'a> {
             };
             f.sph_count + 1
         ];
-        for pair in &f.pairs {
-            let count = (f.params.values[2] as usize / 49)
+        let role = f.params.values[3];
+        let width = if role == 1.0 || role == 3.0 { 1 } else { 19 };
+        for (k, pair) in f.pairs.iter().enumerate() {
+            let count = width
                 * (2 * f.shells[pair.indices[0] as usize][3] as usize + 1)
                 * (2 * f.shells[pair.indices[1] as usize][3] as usize + 1);
-            let first = pair.indices[3] as usize;
+            let first = k * f.params.values[2] as usize;
             poison[first..first + count].fill(Jet {
                 g: [f32::NAN; 4],
                 q: [f32::NAN; 4],
@@ -217,16 +219,14 @@ impl<'a> IntegralGraph<'a> {
             (7, &status),
         ];
         let steps = [
-            "gxtb_response_integral_cartesian_main",
-            "gxtb_response_integral_spherical_main",
+            ("gxtb_response_integral_cartesian_packed_main", f.cart_count),
+            ("gxtb_response_integral_spherical_packed_main", f.sph_count),
         ]
-        .map(|entry| {
-            shader_step(
-                context,
-                entry,
-                &bindings,
-                [2, f.pairs.len().div_ceil(2) as u32, 1],
-            )
+        .map(|(entry, jets)| {
+            // Limit row width to exercise two-dimensional grids and row padding.
+            let groups = (jets / width).div_ceil(64) as u32;
+            let x = groups.min(2);
+            shader_step(context, entry, &bindings, [x, groups.div_ceil(x), 1])
         });
         Self {
             context,
@@ -403,14 +403,29 @@ fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivativ
     );
     // Compare the compact overlap and selective normal paths to the full
     // oracle above. Skipped pairs must leave the poisoned destination intact.
-    for role in [1, 2, 3] {
+    // The eight s/p pairs occupy 72 slots. The last p/p pair spans two groups.
+    let oracle_pairs = f.pairs.clone();
+    let guard = actual[f.sph_count];
+    for (role, max_l) in [(1, 3), (2, 3), (3, 3), (2, 1), (3, 1)] {
+        f.pairs = oracle_pairs
+            .iter()
+            .copied()
+            .filter(|p| {
+                p.indices[..2]
+                    .iter()
+                    .all(|&i| f.shells[i as usize][3] <= max_l)
+            })
+            .collect();
+        f.params.counts[0] = f.pairs.len() as u32;
         let width = if role == 2 { 19 } else { 1 };
-        f.params.values = [25.0, (100 * width) as f32, (49 * width) as f32, role as f32];
-        f.cart_count = f.pairs.len() * 100 * width;
-        f.sph_count = f.pairs.len() * 49 * width;
+        let l = max_l as usize;
+        let cart_stride = ((l + 1) * (l + 2) / 2).pow(2) * width;
+        let sph_stride = (2 * l + 1).pow(2) * width;
+        f.params.values = [25.0, cart_stride as f32, sph_stride as f32, role as f32];
+        f.cart_count = f.pairs.len() * cart_stride;
+        f.sph_count = f.pairs.len() * sph_stride;
         for (k, pair) in f.pairs.iter_mut().enumerate() {
             pair.mode = if role == 3 { 0 } else { [1, 2, 16, 7, u32::MAX][k % 5] };
-            pair.indices[3] = (k * 49 * width) as u32;
         }
         let (result, code) = IntegralGraph::new(&context, &f).run();
         assert_eq!(code, 0);
@@ -421,16 +436,20 @@ fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivativ
                 _ => true,
             };
             let size = |i: u32| 2 * f.shells[i as usize][3] as usize + 1;
-            for j in 0..size(pair.indices[0]) * size(pair.indices[1]) {
-                let jet = result[k * 49 * width + j * width];
+            let elements = size(pair.indices[0]) * size(pair.indices[1]);
+            let block = &result[k * sph_stride..(k + 1) * sph_stride];
+            for j in 0..elements {
+                let jets = &block[j * width..(j + 1) * width];
                 if live {
-                    assert_eq!(jet, actual[k * SPH_STRIDE + j * 19]);
+                    let first = pair.indices[3] as usize + j * 19;
+                    assert_eq!(jets, &actual[first..first + width]);
                 } else {
-                    assert!(jet.g[0].is_nan());
+                    assert!(jets.iter().all(|jet| jet.g[0].is_nan()));
                 }
             }
+            assert!(block[elements * width..].iter().all(|&jet| jet == guard));
         }
-        assert_eq!(result[f.sph_count], actual[actual.len() - 1]);
+        assert_eq!(result[f.sph_count], guard);
     }
     super::super::super::physical::assert_molecular_windows(&context).unwrap();
     assert_field_strain(&context).unwrap();

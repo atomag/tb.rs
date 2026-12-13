@@ -85,9 +85,8 @@ struct Work<'a> {
     scratch: &'a Scratch,
     scaled: wgpu::Buffer,
     capacity: usize,
-    cartesian_stride: usize,
-    spherical_stride: usize,
-    scaled_stride: usize,
+    cartesian_elements: usize,
+    spherical_elements: usize,
     basis: &'a BasisSet,
     normal_basis: &'a BasisSet,
     sources: Sources,
@@ -230,9 +229,8 @@ pub(super) fn append(
         scaled: build
             .output::<[[f32; 4]; 2]>("H0 response bounded scaled Jets", capacity * ns * ns)?,
         capacity,
-        cartesian_stride: 19 * nc * nc,
-        spherical_stride: 19 * ns * ns,
-        scaled_stride: ns * ns,
+        cartesian_elements: nc * nc,
+        spherical_elements: ns * ns,
         basis,
         normal_basis,
         sources,
@@ -349,7 +347,7 @@ impl Work<'_> {
                 u32n(self.sources.quadrupole_potential)?,
                 0,
                 1,
-                u32n(self.scaled_stride)?,
+                u32n(self.spherical_elements)?,
             ],
             cell: self.cell,
             magnetic: [
@@ -371,7 +369,8 @@ impl Work<'_> {
         let status = build.status.clone();
         let pairs = &self.scratch.window.pairs;
         let jets = &self.scratch.spherical;
-        let divisor = if eht { 19 } else { 1 };
+        // One invocation computes all channels of one matrix element.
+        let width = if eht { 1 } else { 19 };
         {
             let params = build.uniform(
                 "H0 response integral parameters",
@@ -384,8 +383,8 @@ impl Work<'_> {
                     ],
                     values: [
                         intcut as f32,
-                        (self.cartesian_stride / divisor) as f32,
-                        (self.spherical_stride / divisor) as f32,
+                        (self.cartesian_elements * width) as f32,
+                        (self.spherical_elements * width) as f32,
                         if eht { 1.0 } else { 2.0 },
                     ],
                     cell: self.cell,
@@ -401,8 +400,16 @@ impl Work<'_> {
                 (6, jets),
                 (7, &status),
             ];
-            build.workgroups("gxtb_response_integral_cartesian_main", &bindings, count)?;
-            build.workgroups("gxtb_response_integral_spherical_main", &bindings, count)?;
+            build.invocations(
+                "gxtb_response_integral_cartesian_packed_main",
+                &bindings,
+                product(count, self.cartesian_elements)?,
+            )?;
+            build.invocations(
+                "gxtb_response_integral_spherical_packed_main",
+                &bindings,
+                product(count, self.spherical_elements)?,
+            )?;
         }
         Ok(())
     }
@@ -425,7 +432,7 @@ impl Work<'_> {
                         u32n(count)?,
                         u32n(self.basis.nsh)?,
                         u32n(self.rows.nat)?,
-                        u32n(self.scaled_stride)?,
+                        u32n(self.spherical_elements)?,
                     ],
                     cell: self.cell,
                 },

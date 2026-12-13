@@ -122,15 +122,15 @@ pub(super) fn append(
             (6, &scratch.spherical),
             (7, &status),
         ];
-        build.workgroups(
-            "gxtb_response_integral_cartesian_main",
+        build.invocations(
+            "gxtb_response_integral_cartesian_packed_main",
             &bindings,
-            count,
+            product(count, scratch.acp_cart)?,
         )?;
-        build.workgroups(
-            "gxtb_response_integral_spherical_main",
+        build.invocations(
+            "gxtb_response_integral_spherical_packed_main",
             &bindings,
-            count,
+            product(count, scratch.acp_sph)?,
         )?;
         let cp = build.uniform(
             "ACP contraction parameters",

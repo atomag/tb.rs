@@ -1,4 +1,5 @@
 use super::super::{GxtbRepulsionAtomF32, GxtbRepulsionPairParametersF32};
+use super::gxtb_resident_repulsion::RepulsionLimits;
 use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
@@ -47,7 +48,20 @@ pub(super) struct GxtbRepulsionResident {
     pair_output: wgpu::Buffer,
     pair_pipeline: wgpu::ComputePipeline,
     pair_bind_group: wgpu::BindGroup,
-    pair_workgroups: [u32; 3],
+}
+
+// The pair and scatter shaders both index only the X dimension. Each
+// unordered pair needs an index, a parameter record and an output record.
+fn pair_dispatch(limits: &RepulsionLimits, count: usize) -> Result<[u32; 3]> {
+    let largest = size_of::<RepulsionPairParametersGpu>()
+        .max(size_of::<RepulsionPairOutputGpu>())
+        .max(size_of::<[u32; 2]>());
+    if count > limits.storage_bytes / largest {
+        return Err(Error::InvalidInput(
+            "resident repulsion pair storage exceeds the device limit".into(),
+        ));
+    }
+    limits.dispatch(count, 64)
 }
 
 fn finite(mut values: impl Iterator<Item = f32>) -> bool {
@@ -83,12 +97,12 @@ fn validate_pairs(pairs: &[[u32; 2]], atom_count: usize, label: &str) -> Result<
 }
 
 impl GxtbRepulsionResident {
-    pub(super) fn new(
+    fn new(
         context: &WebGpuContext,
         positions: &[[f32; 3]],
         pairs: &[[u32; 2]],
         atoms: &[GxtbRepulsionAtomF32],
-        pair_parameters: &[GxtbRepulsionPairParametersF32],
+        pair_parameters: impl ExactSizeIterator<Item = GxtbRepulsionPairParametersF32>,
         distance_floor: f32,
     ) -> Result<Self> {
         let packed_positions = validate_positions(positions, "g-xTB repulsion")?;
@@ -150,7 +164,7 @@ impl GxtbRepulsionResident {
         }
 
         let mut packed_pairs = Vec::with_capacity(pair_parameters.len());
-        for (index, parameters) in pair_parameters.iter().copied().enumerate() {
+        for (index, parameters) in pair_parameters.enumerate() {
             if !finite(
                 [
                     parameters.first_order,
@@ -287,7 +301,6 @@ impl GxtbRepulsionResident {
             pair_output,
             pair_pipeline,
             pair_bind_group,
-            pair_workgroups: [div_ceil(params.pair_count, 64), 1, 1],
         })
     }
 }
@@ -298,14 +311,18 @@ impl WebGpuContext {
         model: &crate::xtb::gxtb::Model,
         prepared: &crate::xtb::gxtb::PreparedSystem,
     ) -> Result<wgpu::Buffer> {
-        if let Some(geometry) = prepared.device_one_electron.as_ref().and_then(|owner| owner.periodic_geometry.as_ref()) {
+        let nat = model.atomic_numbers().len();
+        let limits = RepulsionLimits::new(&self.device.limits());
+        let matrix_len = limits.matrix_len(nat)?;
+        if let Some(geometry) = prepared
+            .device_one_electron
+            .as_ref()
+            .and_then(|owner| owner.periodic_geometry.as_ref())
+        {
             return Ok(geometry.repulsion.clone());
         }
         let input = prepared.state.repulsion_input();
-        let nat = model.atomic_numbers().len();
-        if nat == 0
-            || nat > 1024
-            || input.positions.dim() != (nat, 3)
+        if input.positions.dim() != (nat, 3)
             || input.translations.ncols() != 3
             || input.translations.nrows() == 0
             || input
@@ -315,18 +332,33 @@ impl WebGpuContext {
                 .any(|value| !value.is_finite())
         {
             return Err(Error::InvalidInput(
-                "resident repulsion requires valid geometry with 1..=1024 atoms".into(),
+                "resident repulsion requires finite positions and translations".into(),
             ));
         }
         if input.translations.nrows() != 1 || input.translations.iter().any(|&value| value != 0.0) {
-            return Err(Error::InvalidInput("periodic repulsion requires device geometry preparation".into()));
+            return Err(Error::InvalidInput(
+                "periodic repulsion requires device geometry preparation".into(),
+            ));
         }
-        let matrix = self.create_output::<f32>("resident repulsion geometry kernel", nat * nat)?;
         if nat == 1 {
-            return Ok(matrix);
+            return self.create_output::<f32>("resident repulsion geometry kernel", matrix_len);
+        }
+        // The checked square also bounds the triangle and its u32 indices.
+        let pair_count = (matrix_len - nat) / 2;
+        let groups = pair_dispatch(&limits, pair_count)?;
+        if nat > limits.storage_bytes / size_of::<RepulsionAtomGpu>() {
+            return Err(Error::InvalidInput(
+                "resident repulsion atom storage exceeds the device limit".into(),
+            ));
         }
         let tables = &model.repulsion().element;
         let parameters = &model.repulsion().parameters;
+        let cutoff = parameters.cutoff as f32;
+        if !cutoff.is_finite() || cutoff <= 0.0 {
+            return Err(Error::InvalidInput(
+                "resident repulsion cutoff must be finite and positive".into(),
+            ));
+        }
         let positions = (0..nat)
             .map(|atom| std::array::from_fn(|axis| input.positions[[atom, axis]] as f32))
             .collect::<Vec<_>>();
@@ -347,29 +379,32 @@ impl WebGpuContext {
                 }
             })
             .collect::<Vec<_>>();
-        let pair_count = nat * (nat - 1) / 2;
         let mut pairs = Vec::with_capacity(pair_count);
-        let mut pair_parameters = Vec::with_capacity(pair_count);
         for row in 1..nat {
             for col in 0..row {
-                let pair = parameters.pairs[[model.element_ids()[col], model.element_ids()[row]]];
                 pairs.push([row as u32, col as u32]);
-                pair_parameters.push(GxtbRepulsionPairParametersF32 {
-                    first_order: pair.inverse.first_order as f32,
-                    inverse_scale: pair.inverse.scale as f32,
-                    second_order: pair.inverse.second_order as f32,
-                    third_order: pair.inverse.third_order as f32,
-                    fourth_order: pair.inverse.fourth_order as f32,
-                    distance_offset: pair.r_offset as f32,
-                    primary_exponent: pair.damping.primary_exponent as f32,
-                    secondary_exponent: pair.damping.secondary_exponent as f32,
-                    secondary_alpha_scale: pair.damping.secondary_alpha_scale as f32,
-                    secondary_weight: pair.damping.secondary_weight as f32,
-                });
             }
         }
+        // Pack each law during validation without a second full parameter array.
+        let ids = model.element_ids();
+        let pair_parameters = pairs.iter().map(|&[row, col]| {
+            let pair = parameters.pairs[[ids[col as usize], ids[row as usize]]];
+            GxtbRepulsionPairParametersF32 {
+                first_order: pair.inverse.first_order as f32,
+                inverse_scale: pair.inverse.scale as f32,
+                second_order: pair.inverse.second_order as f32,
+                third_order: pair.inverse.third_order as f32,
+                fourth_order: pair.inverse.fourth_order as f32,
+                distance_offset: pair.r_offset as f32,
+                primary_exponent: pair.damping.primary_exponent as f32,
+                secondary_exponent: pair.damping.secondary_exponent as f32,
+                secondary_alpha_scale: pair.damping.secondary_alpha_scale as f32,
+                secondary_weight: pair.damping.secondary_weight as f32,
+            }
+        });
         let pairs =
-            GxtbRepulsionResident::new(self, &positions, &pairs, &atoms, &pair_parameters, 1.0e-6)?;
+            GxtbRepulsionResident::new(self, &positions, &pairs, &atoms, pair_parameters, 1.0e-6)?;
+        let matrix = self.create_output::<f32>("resident repulsion geometry kernel", matrix_len)?;
         #[repr(C)]
         #[derive(Clone, Copy, Pod, Zeroable)]
         struct MatrixParams {
@@ -377,12 +412,6 @@ impl WebGpuContext {
             pair_count: u32,
             cutoff_squared: f32,
             minimum_squared: f32,
-        }
-        let cutoff = parameters.cutoff as f32;
-        if !cutoff.is_finite() || cutoff <= 0.0 {
-            return Err(Error::InvalidInput(
-                "resident repulsion cutoff must be finite and positive".into(),
-            ));
         }
         let params = self.create_uniform(
             "repulsion geometry scatter params",
@@ -403,7 +432,7 @@ impl WebGpuContext {
             });
             pass.set_pipeline(&pairs.pair_pipeline);
             pass.set_bind_group(0, &pairs.pair_bind_group, &[]);
-            pass.dispatch_workgroups(pairs.pair_workgroups[0], 1, 1);
+            pass.dispatch_workgroups(groups[0], 1, 1);
             self.telemetry.record_dispatch();
             let mut cursor = ResidentDispatchCursor::direct();
             self.encode_dispatch_in_pass_with_cursor(
@@ -416,11 +445,46 @@ impl WebGpuContext {
                     (3, &pairs.pair_output),
                     (4, &matrix),
                 ],
-                [div_ceil(pair_count as u32, 64), 1, 1],
+                groups,
                 &mut cursor,
             );
         }
         self.submit(encoder.finish());
         Ok(matrix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repulsion_storage_and_dispatch_limits_are_independent() {
+        let atoms = 1800;
+        let pairs = atoms * (atoms - 1) / 2;
+        let pair_bytes = (pairs * size_of::<RepulsionPairParametersGpu>()) as u64;
+        let groups = (pairs as u32).div_ceil(64);
+        let mut device = wgpu::Limits {
+            max_storage_buffer_binding_size: pair_bytes,
+            max_buffer_size: pair_bytes,
+            max_compute_workgroups_per_dimension: groups,
+            ..Default::default()
+        };
+        let limits = RepulsionLimits::new(&device);
+        let square = limits.matrix_len(atoms).unwrap();
+        assert_eq!(square, 3_240_000);
+        assert_eq!(pair_dispatch(&limits, pairs).unwrap(), [25_299, 1, 1]);
+        assert!(limits.matrix_len(0).is_err());
+        assert!(limits.matrix_len(usize::MAX).is_err());
+
+        device.max_compute_workgroups_per_dimension -= 1;
+        assert!(pair_dispatch(&RepulsionLimits::new(&device), pairs).is_err());
+        device.max_compute_workgroups_per_dimension = groups;
+        device.max_storage_buffer_binding_size -= 1;
+        assert!(pair_dispatch(&RepulsionLimits::new(&device), pairs).is_err());
+        device.max_buffer_size = (square * size_of::<f32>()) as u64;
+        let limits = RepulsionLimits::new(&device);
+        assert_eq!(limits.matrix_len(atoms).unwrap(), square);
+        assert!(limits.matrix_len(atoms + 1).is_err());
     }
 }

@@ -348,19 +348,36 @@ bool layout_valid()
            params.values.z >= 1.0;
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void gxtb_response_integral_cartesian_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORKGROUPS,
-                                           uint lane : SV_GroupIndex)
+// The stride counts Jets. Each invocation owns all channels of one element.
+uint2 integral_element(uint3 group, uint3 grid, uint lane, float stride)
 {
-    let index = group.x + group.y * grid.x;
-    if (index >= params.counts.x)
+    let block = group.x + group.y * grid.x;
+    // Padding in the last grid row must not wrap back to the first pair.
+    if (params.counts.x == 0u || block > 0xffffffffu / 64u)
     {
-        return;
+        return uint2(params.counts.x, 0u);
     }
     if (!layout_valid())
     {
         status[0].or (1u);
+        return uint2(params.counts.x, 0u);
+    }
+    // Round up so that even a short stride reaches the skip and validity checks.
+    let elements = 1u + (uint(stride) - 1u) / channels();
+    let slot = block * 64u + lane;
+    return uint2(slot / elements, slot % elements);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void gxtb_response_integral_cartesian_packed_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORKGROUPS,
+                                           uint lane : SV_GroupIndex)
+{
+    let task = integral_element(group, grid, lane, params.values.y);
+    let index = task.x;
+    let element = task.y;
+    if (index >= params.counts.x)
+    {
         return;
     }
     let pair = pairs[index];
@@ -380,7 +397,7 @@ void gxtb_response_integral_cartesian_main(uint3 group : SV_GroupID, uint3 grid 
     let width = channels();
     let order = select(width == 1u, 0u, 2u);
     let cart_base = index * uint(params.values.y);
-    for (var element = lane; element < ni * nj; element += 64u)
+    if (element < ni * nj)
     {
         var r = asfloat(pair.image_scale.xyz);
         if ((pair.info.z & 32u) == 0u)
@@ -396,7 +413,7 @@ void gxtb_response_integral_cartesian_main(uint3 group : SV_GroupID, uint3 grid 
             {
                 cartesian[cart_base + width * element + ch] = (Jet)0;
             }
-            continue;
+            return;
         }
         let li = powers(si.indices.w, element % ni);
         let lj = powers(sj.indices.w, element / ni);
@@ -462,17 +479,14 @@ void gxtb_response_integral_cartesian_main(uint3 group : SV_GroupID, uint3 grid 
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void gxtb_response_integral_spherical_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORKGROUPS,
+void gxtb_response_integral_spherical_packed_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORKGROUPS,
                                            uint lane : SV_GroupIndex)
 {
-    let index = group.x + group.y * grid.x;
+    let task = integral_element(group, grid, lane, params.values.z);
+    let index = task.x;
+    let element = task.y;
     if (index >= params.counts.x)
     {
-        return;
-    }
-    if (!layout_valid())
-    {
-        status[0].or (1u);
         return;
     }
     let pair = pairs[index];
@@ -492,7 +506,7 @@ void gxtb_response_integral_spherical_main(uint3 group : SV_GroupID, uint3 grid 
     let width = channels();
     let cart_base = index * uint(params.values.y);
     let spherical_base = index * uint(params.values.z);
-    for (var element = lane; element < nr * nc; element += 64u)
+    if (element < nr * nc)
     {
         Jet values[19] = {};
         for (var r = 0u; r < ncart(sj.indices.w); r += 1u)

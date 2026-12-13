@@ -3,6 +3,38 @@ use crate::error::{Error, Result};
 use crate::xtb::gxtb_xtb_param_data::SHELL_INCREMENT;
 use bytemuck::{Pod, Zeroable};
 
+// D4 binds whole buffers. Shader array indices are u32 even on 64-bit hosts.
+pub(super) struct D4Storage(u64);
+
+impl D4Storage {
+    pub(super) fn new(context: &WebGpuContext) -> Self {
+        let limits = context.device.limits();
+        Self(limits.max_storage_buffer_binding_size.min(limits.max_buffer_size))
+    }
+
+    pub(super) fn bytes<T>(&self, label: &str, count: usize) -> Result<u64> {
+        let bytes = count.checked_mul(size_of::<T>())
+            .filter(|_| count != 0 && u32::try_from(count).is_ok())
+            .ok_or_else(|| Error::InvalidInput(format!("invalid D4 {label} extent {count}")))? as u64;
+        if bytes > self.0 {
+            return Err(Error::InvalidInput(format!(
+                "D4 {label} requires {bytes} bytes, device binding limit is {}", self.0
+            )));
+        }
+        Ok(bytes)
+    }
+
+    fn require<T>(&self, label: &str, buffer: &wgpu::Buffer, count: usize) -> Result<()> {
+        let bytes = self.bytes::<T>(label, count)?;
+        if buffer.size() < bytes || buffer.size() > self.0
+            || !buffer.usage().contains(wgpu::BufferUsages::STORAGE)
+        {
+            return Err(Error::InvalidInput(format!("invalid D4 {label} binding")));
+        }
+        Ok(())
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct GxtbResidentD4ParamsGpu {
@@ -62,8 +94,11 @@ impl FiniteD4Response {
         shells: usize,
     ) -> Result<(&'a wgpu::Buffer, usize)> {
         let end = self.rows * size_of::<[f32; 2]>();
-        let bytes = shells * size_of::<f32>();
-        if (end + 4 + bytes) as u64 > self.output.size() || bytes as u64 > exchange.size() {
+        let bytes = shells.checked_mul(size_of::<f32>())
+            .ok_or_else(|| Error::InvalidInput("D4 exchange size overflow".into()))?;
+        let total = (end + 4).checked_add(bytes)
+            .ok_or_else(|| Error::InvalidInput("D4 handoff size overflow".into()))?;
+        if total as u64 > self.output.size() || bytes as u64 > exchange.size() {
             return Err(Error::InvalidInput("invalid finite D4 derivative handoff".into()));
         }
         if !self.values.is_empty() {
@@ -75,7 +110,7 @@ impl FiniteD4Response {
         }
         encoder.copy_buffer_to_buffer(&self.status, 0, &self.output, end as u64, 4);
         encoder.copy_buffer_to_buffer(exchange, 0, &self.output, (end + 4) as u64, bytes as u64);
-        Ok((&self.output, end + 4 + bytes))
+        Ok((&self.output, total))
     }
 
     pub(super) fn decode<'a>(&mut self, data: &'a [u8]) -> Result<&'a [u8]> {
@@ -174,13 +209,15 @@ impl GxtbResidentClassicalGraph {
         let matrix_len = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("resident ATM matrix extent overflows usize".into())
         })?;
-        let max_words = context.device.limits().max_storage_buffer_binding_size as usize
-            / size_of::<u32>();
-        if n == 0
-            || matrix_len > max_words
-            || d4.atm_c6.len() != matrix_len
+        // The first two words per atom hold energy. The remaining words hold neighbor indices.
+        let word_count = n.checked_mul(2).and_then(|v| matrix_len.checked_add(v))
+            .ok_or_else(|| Error::InvalidInput("resident ATM scratch extent overflow".into()))?;
+        let storage = D4Storage::new(context);
+        storage.bytes::<u32>("ATM scratch", word_count)?;
+        storage.bytes::<[f32; 4]>("ATM atoms", n)?;
+        storage.require::<[f32; 2]>("electronic energy", electronic_energy, 1)?;
+        if d4.atm_c6.len() != matrix_len
             || increments.len() != n
-            || electronic_energy.size() < size_of::<[f32; 2]>() as u64
             || !d4
                 .atm_atoms
                 .iter()
@@ -237,11 +274,6 @@ impl GxtbResidentClassicalGraph {
         let atoms = context.create_storage("resident ATM atoms", &d4.atm_atoms)?;
         let c6 = context.create_storage("resident ATM C6", &d4.atm_c6)?;
         let increments = context.create_storage("resident atomic increments", &increments)?;
-        // Preserve the first n [f32; 2] energies, followed by integer-only
-        // scratch: a contiguous [atom, neighbor_slot] array of ordered indices.
-        let word_count = n.checked_mul(2 + n)
-            .filter(|&count| count <= max_words)
-            .ok_or_else(|| Error::InvalidInput("resident ATM scratch exceeds device capacity".into()))?;
         let atom_energy = context.create_output::<u32>(
             "resident classical atom energies and compact neighbors", word_count)?;
         let atom = super::gxtb_resident_response::Step::new(
@@ -258,8 +290,10 @@ impl GxtbResidentClassicalGraph {
         increments: &[[f32; 2]],
     ) -> Result<Self> {
         let n = increments.len();
-        if electronic_energy.size() < size_of::<[f32; 2]>() as u64
-            || atm.size() != (2 * n * size_of::<[f32; 32]>()) as u64
+        let storage = D4Storage::new(context);
+        storage.require::<[f32; 2]>("electronic energy", electronic_energy, 1)?;
+        if atm.size() != storage.bytes::<[[f32; 32]; 2]>("ATM records", n)?
+            || !atm.usage().contains(wgpu::BufferUsages::STORAGE)
         {
             return Err(Error::InvalidInput("invalid resident D4 energy buffers".into()));
         }
@@ -321,34 +355,21 @@ impl GxtbResidentD4Graph {
             .ok_or_else(|| {
                 Error::InvalidInput("resident D4 matrix extent overflows usize".to_string())
             })?;
-        let atom_state_bytes = input
-            .atom_count
-            .checked_mul(7 * size_of::<[f32; 4]>())
-            .ok_or_else(|| {
-                Error::InvalidInput("resident D4 atom-state bytes overflow usize".to_string())
-            })? as u64;
-        let atom_output_bytes = input
-            .atom_count
-            .checked_mul(size_of::<[f32; 2]>())
-            .ok_or_else(|| {
-                Error::InvalidInput("resident D4 output bytes overflow usize".to_string())
-            })? as u64;
-        let energy_bytes = energy_slot
-            .checked_add(1)
-            .and_then(|slots| slots.checked_mul(size_of::<[f32; 2]>()))
-            .ok_or_else(|| {
-                Error::InvalidInput("resident D4 energy-slot bytes overflow usize".to_string())
-            })? as u64;
-        if input.atom_count == 0
-            || input.atom_count > 1024
-            || !input.kernel_matrix.usage().contains(wgpu::BufferUsages::STORAGE)
-            || input.kernel_matrix.size() != (4*matrix_len) as u64
+        let storage = D4Storage::new(context);
+        let matrix_bytes = storage.bytes::<f32>("pair matrix", matrix_len)?;
+        storage.bytes::<[f32; 4]>("charge parameters", input.atom_count)?;
+        storage.require::<super::gxtb_mulliken::AtomMullikenStateGpu>(
+            "atom state", atom_state, input.atom_count,
+        )?;
+        storage.require::<[f32; 2]>("atom output", atom_output, input.atom_count)?;
+        let slots = energy_slot.checked_add(1)
+            .ok_or_else(|| Error::InvalidInput("resident D4 energy slot overflow".into()))?;
+        storage.require::<[f32; 2]>("extra energy", extra_energy, slots)?;
+        if !input.kernel_matrix.usage().contains(wgpu::BufferUsages::STORAGE)
+            || input.kernel_matrix.size() != matrix_bytes
             || input.charge_parameters.len() != input.atom_count
             || !input.charge_parameters.iter().flatten()
                 .all(|value| value.is_finite())
-            || atom_state.size() < atom_state_bytes
-            || atom_output.size() < atom_output_bytes
-            || extra_energy.size() < energy_bytes
         {
             return Err(Error::InvalidInput(
                 "resident g-xTB D4 inputs are inconsistent or non-finite".to_string(),
@@ -456,7 +477,7 @@ mod tests {
         };
 
         let context = WebGpuContext::request_blocking().expect("GPU for atom reduction boundaries");
-        for n in [257, 288, 1024] {
+        for n in [257, 288, 1024, 1025] {
             let charges = (0..n)
                 .map(|i| (i % 13) as f32 * 0.02 - 0.12)
                 .collect::<Vec<_>>();
@@ -692,13 +713,13 @@ mod tests {
             vec![Element::Carbon; 3],
             vec![Point3::origin(), Point3::new(1.0, 0.0, 0.0), Point3::new(3.0, 3.0, -1.0)],
         ).unwrap();
-        // Atoms 1 and 65 share a CN lane. At B and B+1 even the middle
+        // Atoms 1 and 1025 share a CN lane. At B and B+1 even the middle
         // words coincide. The last two copies cross high and middle boundaries.
-        let n = 67;
+        let n = 1027;
         let shift = (1_u64 << 52) as f64;
         let b = shift + (1_u64 << 27) as f64;
         let copies = [
-            ([1, 65, 66], Point3::new(16_777_216.0, shift, -shift)),
+            ([1, n - 2, n - 1], Point3::new(16_777_216.0, shift, -shift)),
             ([2, 3, 4], Point3::new(b, shift, -shift)),
             ([5, 6, 7], Point3::new(shift - 1.0, shift - 1.0, -shift + 1.0)),
             ([8, 9, 10], Point3::new(-b - 1.0, b - 1.0, -b + 1.0)),

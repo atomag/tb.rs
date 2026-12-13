@@ -1862,7 +1862,6 @@ impl D4Dispersion {
         structure: &Structure,
         d4_cache: &mut DispersionCache,
     ) -> Result<GxtbD4SRevResidentF32> {
-        self.update(structure, d4_cache)?;
         let model = match &self.model {
             D4DispersionModel::D4SRev(model) => model,
             _ => {
@@ -1872,12 +1871,18 @@ impl D4Dispersion {
             }
         };
         let nat = structure.natoms;
-        if nat == 0 || nat > 1024 || model.ncoup != nat {
+        if nat == 0 || model.ncoup != nat {
             return Err(Error::InvalidInput(format!(
-                "resident D4S-rev factorization requires 1..=1024 coupled atoms, got nat={nat} ncoup={}",
+                "resident D4S-rev requires one coupling per atom, got nat={nat} ncoup={}",
                 model.ncoup
             )));
         }
+        // The update allocates dense Real matrices. The resident shader indexes pairs with u32.
+        nat.checked_mul(nat)
+            .filter(|&pairs| u32::try_from(pairs).is_ok())
+            .and_then(|pairs| std::alloc::Layout::array::<Real>(pairs).ok())
+            .ok_or_else(|| Error::InvalidInput("resident D4S-rev pair extent overflow".into()))?;
+        self.update(structure, d4_cache)?;
         let factors = d4_cache.rev_factor.as_ref().ok_or_else(|| {
             Error::InvalidInput("resident D4S-rev pair factors are unavailable".into())
         })?;
