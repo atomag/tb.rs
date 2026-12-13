@@ -23,16 +23,20 @@ libm.workspace = true
 bytemuck = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+libc = { version = "0.2", optional = true }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.11"
 wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "spirv", "naga-ir", "metal", "vulkan", "dx12", "gles"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "gles", "webgpu"] }
 
 [features]
 default = []
-webgpu = ["dep:bytemuck", "dep:wgpu", "dep:pollster", "dep:naga"]
+webgpu = ["dep:bytemuck", "dep:wgpu", "dep:pollster", "dep:naga", "dep:libc", "dep:futures-util"]
 precompiled-shaders = ["webgpu", "wgpu/spirv", "naga/spv-out"]
 external-shader-pack = ["precompiled-shaders"]
 

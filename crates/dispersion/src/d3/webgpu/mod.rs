@@ -54,7 +54,7 @@ const ENTRIES: [&str; 5] = [
 ];
 
 /// A device, input-domain, or readback error. No CPU fallback is attempted.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GpuError(pub String);
 impl fmt::Display for GpuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -187,12 +187,15 @@ static CN_RADII: [[f32; 2]; data::MAX_ELEMENT + 1] = {
 
 /// Device/queue and cached compute pipelines, shared across independent molecules.
 pub struct GpuD3Context {
+    cache: crate::webgpu::driver_cache::Cache,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     pipelines: Vec<wgpu::ComputePipeline>,
     adapter: Option<wgpu::AdapterInfo>,
-    periodic_pipelines: std::sync::OnceLock<Arc<periodic::PeriodicPipelines>>,
+    periodic_pipelines: std::sync::OnceLock<GpuResult<Arc<periodic::PeriodicPipelines>>>,
+    #[cfg(target_arch = "wasm32")]
+    periodic_init: futures_util::lock::Mutex<()>,
 }
 impl GpuD3Context {
     /// Request a hardware adapter. Missing adapters and software adapters are errors.
@@ -213,6 +216,8 @@ impl GpuD3Context {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("D3 resident device"),
+                #[cfg(not(target_arch = "wasm32"))]
+                required_features: adapter.features() & wgpu::Features::PIPELINE_CACHE,
                 required_limits: wgpu::Limits {
                     max_storage_buffer_binding_size: adapter
                         .limits()
@@ -224,7 +229,11 @@ impl GpuD3Context {
             })
             .await
             .map_err(error)?;
-        let mut context = Self::build(device, queue).await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let cache = crate::webgpu::driver_cache::open(&device, &info, "ctb/d3");
+        #[cfg(target_arch = "wasm32")]
+        let cache = None;
+        let mut context = Self::build(device, queue, cache).await?;
         context.adapter = Some(info);
         Ok(Arc::new(context))
     }
@@ -232,10 +241,14 @@ impl GpuD3Context {
     /// Share an existing device/queue with the rest of a GPU-resident application.
     /// The caller must supply a queue belonging to this device.
     pub async fn from_device(device: wgpu::Device, queue: wgpu::Queue) -> GpuResult<Arc<Self>> {
-        Ok(Arc::new(Self::build(device, queue).await?))
+        Ok(Arc::new(Self::build(device, queue, None).await?))
     }
 
-    async fn build(device: wgpu::Device, queue: wgpu::Queue) -> GpuResult<Self> {
+    async fn build(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        cache: crate::webgpu::driver_cache::Cache,
+    ) -> GpuResult<Self> {
         let limits = device.limits();
         if limits.max_storage_buffers_per_shader_stage < 7
             || limits.max_compute_invocations_per_workgroup < 64
@@ -283,7 +296,7 @@ impl GpuD3Context {
                     module: &module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: cache.as_ref().map(|(cache, _)| cache),
                 })
             })
             .collect();
@@ -291,12 +304,15 @@ impl GpuD3Context {
             return Err(error(e));
         }
         Ok(Self {
+            cache,
             device,
             queue,
             layout,
             pipelines,
             adapter: None,
             periodic_pipelines: std::sync::OnceLock::new(),
+            #[cfg(target_arch = "wasm32")]
+            periodic_init: futures_util::lock::Mutex::new(()),
         })
     }
     /// Device used by this context for buffer consumers and command encoding.

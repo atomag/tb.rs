@@ -33,10 +33,10 @@ const ENTRIES: [&str; 11] = [
 ];
 pub(super) struct Kernels {
     layout: wgpu::BindGroupLayout,
-    pipelines: Vec<wgpu::ComputePipeline>,
+    pub(super) pipelines: Vec<wgpu::ComputePipeline>,
 }
 impl Kernels {
-    fn new(ctx: &GpuD4Context) -> Self {
+    pub(super) fn new(ctx: &GpuD4Context) -> Self {
         let device = ctx.device();
         let entries = (0..9)
             .map(|i| wgpu::BindGroupLayoutEntry {
@@ -79,7 +79,7 @@ impl Kernels {
                     module: &module,
                     entry_point: Some(name),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: ctx.cache.as_ref().map(|(cache, _)| cache),
                 })
             })
             .collect();
@@ -256,10 +256,7 @@ impl GpuEeq2019 {
                 wgpu::BufferUsages::COPY_SRC,
             )
         });
-        let kernels = context
-            .eeq_kernels
-            .get_or_init(|| Arc::new(Kernels::new(&context)))
-            .clone();
+        let kernels = Arc::clone(context.kernels(&context.eeq_kernels, Kernels::new)?);
         let buffers = [
             &config,
             &positions,

@@ -187,3 +187,9 @@ pub use xtb::{
 
 #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
 mod browser;
+
+/// Compile resident g-xTB pipelines and return their device and queue for density setup.
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+pub fn prepare_gpu(backend: wgpu::Backend) -> Result<(usize, wgpu::Device, wgpu::Queue)> {
+    scf::f32_native::WebGpuContext::prepare_resident(backend)
+}

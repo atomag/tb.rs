@@ -46,6 +46,9 @@ nalgebra.workspace = true
 libm.workspace = true
 bytemuck = { workspace = true, optional = true }
 
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+libc = { version = "0.2", optional = true }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "spirv", "naga-ir", "metal", "vulkan", "dx12", "gles"] }
@@ -57,7 +60,7 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"]
 default = ["runtime-diagnostics"]
 runtime-diagnostics = ["tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]
 # Native builds load validated SPIR-V and hand-written WGSL. Browsers use WGSL.
-webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:tb-shaders", "dep:naga", "dep:atomio-device"]
+webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:tb-shaders", "dep:naga", "dep:atomio-device", "dep:libc"]
 # Source-free builds also package hand-written WGSL as SPIR-V.
 precompiled-shaders = ["webgpu", "tb-shaders/precompiled-shaders", "wgpu/spirv"]
 external-shader-pack = ["precompiled-shaders", "tb-shaders/external-shader-pack"]

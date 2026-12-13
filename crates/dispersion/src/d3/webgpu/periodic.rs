@@ -38,10 +38,30 @@ pub(super) struct PeriodicPipelines {
     pipelines: Vec<wgpu::ComputePipeline>,
 }
 impl PeriodicPipelines {
+    #[cfg(not(target_arch = "wasm32"))]
     async fn get(context: &GpuD3Context) -> GpuResult<Arc<Self>> {
-        if let Some(p) = context.periodic_pipelines.get() {
-            return Ok(Arc::clone(p));
+        context
+            .periodic_pipelines
+            .get_or_init(|| pollster::block_on(Self::build(context)))
+            .clone()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn get(context: &GpuD3Context) -> GpuResult<Arc<Self>> {
+        let slot = &context.periodic_pipelines;
+        if let Some(result) = slot.get() {
+            return result.clone();
         }
+        // Browser validation yields to the event loop. Recheck after the first caller finishes.
+        let _guard = context.periodic_init.lock().await;
+        if let Some(result) = slot.get() {
+            return result.clone();
+        }
+        let result = Self::build(context).await;
+        slot.get_or_init(|| result).clone()
+    }
+
+    async fn build(context: &GpuD3Context) -> GpuResult<Arc<Self>> {
         let device = &context.device;
         if device.limits().max_storage_buffers_per_shader_stage < 8 {
             return Err(error("periodic D3 requires eight storage buffer bindings"));
@@ -84,18 +104,24 @@ impl PeriodicPipelines {
                     module: &module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: context.cache.as_ref().map(|(cache, _)| cache),
                 })
             })
             .collect();
         if let Some(e) = scope.pop().await {
             return Err(error(e));
         }
-        let value = Arc::new(Self { layout, pipelines });
-        let _ = context.periodic_pipelines.set(Arc::clone(&value));
-        Ok(Arc::clone(
-            context.periodic_pipelines.get().unwrap_or(&value),
-        ))
+        Ok(Arc::new(Self { layout, pipelines }))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GpuD3Context {
+    /// Prepare both D3 graphs without a structure or any dispatch.
+    pub async fn prepare_pipelines(&self) -> GpuResult<usize> {
+        let periodic = PeriodicPipelines::get(self).await?;
+        crate::webgpu::driver_cache::save::<true>(&self.cache).map_err(error)?;
+        Ok(self.pipelines.len() + periodic.pipelines.len())
     }
 }
 

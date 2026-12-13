@@ -101,10 +101,10 @@ const HEAD_BYTES: u64 = 16;
 
 pub(super) struct Kernels {
     layout: wgpu::BindGroupLayout,
-    pipelines: Vec<wgpu::ComputePipeline>,
+    pub(super) pipelines: Vec<wgpu::ComputePipeline>,
 }
 impl Kernels {
-    fn new(ctx: &GpuD4Context) -> Self {
+    pub(super) fn new(ctx: &GpuD4Context) -> Self {
         let device = ctx.device();
         let entries = (0..9)
             .map(|i| wgpu::BindGroupLayoutEntry {
@@ -142,7 +142,7 @@ impl Kernels {
                     module: &module,
                     entry_point: Some(name),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: ctx.cache.as_ref().map(|(cache, _)| cache),
                 })
             })
             .collect();
@@ -563,10 +563,7 @@ impl GpuEeqBulk {
             n as u64 * 4,
             storage | copy_src,
         );
-        let kernels = context
-            .bulk_kernels
-            .get_or_init(|| Arc::new(Kernels::new(&context)))
-            .clone();
+        let kernels = Arc::clone(context.kernels(&context.bulk_kernels, Kernels::new)?);
         let group = |label,
                      params: &wgpu::Buffer,
                      slot3: &wgpu::Buffer,

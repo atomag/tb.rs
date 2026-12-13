@@ -119,6 +119,10 @@ struct MatrixParamsGpu {
     reserved2: f32,
 }
 
+// Cache pack errors with the module so all entries see the same resolution.
+type ShaderResult<T> = std::result::Result<T, String>;
+type ShaderSlot<T> = Arc<OnceLock<ShaderResult<T>>>;
+
 pub(crate) struct WebGpuShared {
     _instance: wgpu::Instance,
     // Only the Vulkan memory heap query needs the adapter after device creation.
@@ -129,43 +133,20 @@ pub(crate) struct WebGpuShared {
     adapter_info: wgpu::AdapterInfo,
     lost_reason: Arc<Mutex<Option<String>>>,
     uncaptured_error: Arc<Mutex<Option<String>>>,
-    modules: Mutex<HashMap<usize, Arc<OnceLock<wgpu::ShaderModule>>>>,
+    modules: Mutex<HashMap<usize, ShaderSlot<wgpu::ShaderModule>>>,
     /// Compiles run outside the map lock. A request for a pipeline that is
     /// still compiling joins that compile instead of starting another.
-    pipelines: Mutex<HashMap<(&'static str, &'static str), Arc<OnceLock<wgpu::ComputePipeline>>>>,
+    pipelines: Mutex<HashMap<(&'static str, &'static str), ShaderSlot<wgpu::ComputePipeline>>>,
     #[cfg(not(target_arch = "wasm32"))]
     prewarm_started: std::sync::atomic::AtomicBool,
     /// Driver pipeline cache persisted across processes (Vulkan only).
     #[cfg(not(target_arch = "wasm32"))]
-    pipeline_cache: Option<(wgpu::PipelineCache, std::path::PathBuf)>,
+    pipeline_cache: driver_cache::Cache,
 }
 
-/// Open the persisted driver pipeline cache for this adapter, if supported.
 #[cfg(not(target_arch = "wasm32"))]
-fn open_pipeline_cache(
-    device: &wgpu::Device,
-    info: &wgpu::AdapterInfo,
-) -> Option<(wgpu::PipelineCache, std::path::PathBuf)> {
-    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
-        return None;
-    }
-    let directory = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".cache")))?
-        .join("ctb");
-    let path = directory.join(wgpu::util::pipeline_cache_key(info)?);
-    let data = std::fs::read(&path).ok();
-    // SAFETY: the file is keyed by `pipeline_cache_key` and written only from
-    // `PipelineCache::get_data`; `fallback` discards data the driver rejects.
-    let cache = unsafe {
-        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-            label: Some("tb pipeline cache"),
-            data: data.as_deref(),
-            fallback: true,
-        })
-    };
-    Some((cache, path))
-}
+#[path = "../../../../tb-shaders/driver_cache.rs"]
+mod driver_cache;
 
 /// Kernels of the molecular resident g-xTB path in first-use order: device
 /// one-electron preparation, SCF, then the energy-weighted density for forces.
@@ -929,7 +910,14 @@ impl WebGpuContext {
         } else {
             wgpu::Features::empty()
         };
+        // QC imports resident densities on this device using its Vulkan SPIR-V pack.
+        let density_features = if adapter_info.backend == wgpu::Backend::Vulkan {
+            adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS
+        } else {
+            wgpu::Features::empty()
+        };
         let required_features = pipeline_cache_feature
+            | density_features
             | if std::env::var_os("TB_DEBUG_WEBGPU_STAGE_TIMESTAMPS").is_some()
                 && adapter.features().contains(timestamp_features)
             {
@@ -962,7 +950,7 @@ impl WebGpuContext {
                 Some(format!("{reason:?}: {message}"));
         });
         #[cfg(not(target_arch = "wasm32"))]
-        let pipeline_cache = open_pipeline_cache(&device, &adapter_info);
+        let pipeline_cache = driver_cache::open(&device, &adapter_info, "ctb");
         Ok(WebGpuShared {
             #[cfg(not(target_arch = "wasm32"))]
             pipeline_cache,
@@ -1047,23 +1035,33 @@ impl WebGpuContext {
     pub(crate) fn request_blocking_with_selector(
         selector: &gxtb::scf::AdapterSelector,
     ) -> Result<Self> {
+        let (shared, started) = Self::shared_device(selector)?;
+        let context = Self::from_shared(shared, u64::from(started.is_some()));
+        if let Some(started) = started {
+            context
+                .telemetry
+                .record_device_initialization(started.elapsed());
+        }
+        Ok(context)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shared_device(
+        selector: &gxtb::scf::AdapterSelector,
+    ) -> Result<(Arc<WebGpuShared>, Option<std::time::Instant>)> {
         let mut shared = WEBGPU_SHARED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = shared.get(selector) {
             if existing.check_health().is_ok() {
-                return Ok(Self::from_shared(Arc::clone(existing), 0));
+                return Ok((Arc::clone(existing), None));
             }
         }
         shared.remove(selector);
         let started = std::time::Instant::now();
         let created = Arc::new(pollster::block_on(Self::request_shared(selector))?);
         shared.insert(selector.clone(), Arc::clone(&created));
-        let context = Self::from_shared(created, 1);
-        context
-            .telemetry
-            .record_device_initialization(started.elapsed());
-        Ok(context)
+        Ok((created, Some(started)))
     }
 
     /// Create a calculation session sharing the device and pipeline cache while
@@ -1099,7 +1097,10 @@ impl WebGpuContext {
     }
 
     fn pipeline(&self, kernel: WgslKernelSource) -> wgpu::ComputePipeline {
-        let (pipeline, compiled) = self.shared.pipeline(kernel);
+        let (pipeline, compiled) = self
+            .shared
+            .pipeline(kernel)
+            .unwrap_or_else(|err| panic!("{err}"));
         if compiled {
             self.telemetry.record_pipeline_compilation();
         }
@@ -1121,6 +1122,36 @@ impl WebGpuResources {
 }
 
 impl WebGpuContext {
+    /// Explicit installation waits for each shared pipeline, including any
+    /// compilation already in progress. No geometry or SCF graph is needed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prepare_resident(
+        backend: wgpu::Backend,
+    ) -> Result<(usize, wgpu::Device, wgpu::Queue)> {
+        let (shared, _) = Self::shared_device(&gxtb::scf::AdapterSelector::Default)?;
+        if shared.adapter_info.backend != backend {
+            return Err(Error::InvalidInput(format!(
+                "xTB requested {backend:?}, selected {:?}",
+                shared.adapter_info.backend
+            )));
+        }
+        let mut prepared = 0;
+        for entry in RESIDENT_GXTB_KERNELS {
+            let kernel = find_kernel(entry)?;
+            shared.pipeline(kernel).map_err(Error::External)?;
+            shared
+                .check_health()
+                .map_err(|err| Error::External(format!("{entry}: {err}")))?;
+            prepared += 1;
+        }
+        shared
+            .prewarm_started
+            .store(true, std::sync::atomic::Ordering::Release);
+        driver_cache::save::<true>(&shared.pipeline_cache)
+            .map_err(|err| Error::External(format!("cannot save xTB GPU pipeline cache: {err}")))?;
+        Ok((prepared, shared.device.clone(), shared.queue.clone()))
+    }
+
     /// Compile the resident g-xTB kernels on background threads, once per
     /// device. Driver compilation then overlaps host setup and earlier device
     /// stages instead of running serially inside the first command encoding.
@@ -1143,20 +1174,13 @@ impl WebGpuContext {
             std::thread::spawn(move || {
                 while let Some(entry) = RESIDENT_GXTB_KERNELS.get(next.fetch_add(1, Ordering::Relaxed)) {
                     if let Ok(kernel) = find_kernel(entry) {
-                        shared.pipeline(kernel);
+                        let _ = shared.pipeline(kernel);
                     }
                 }
                 // The last prewarm worker persists the driver cache; failures only
                 // cost a cold compile in a later process.
                 if running.fetch_sub(1, Ordering::AcqRel) == 1 {
-                    if let Some((cache, path)) = shared.pipeline_cache.as_ref() {
-                        if let (Some(data), Some(directory)) = (cache.get_data(), path.parent()) {
-                            let staging = path.with_extension(format!("tmp{}", std::process::id()));
-                            let _ = std::fs::create_dir_all(directory)
-                                .and_then(|()| std::fs::write(&staging, data))
-                                .and_then(|()| std::fs::rename(&staging, path));
-                        }
-                    }
+                    let _ = driver_cache::save::<false>(&shared.pipeline_cache);
                 }
             });
         }
@@ -1164,7 +1188,7 @@ impl WebGpuContext {
 }
 
 impl WebGpuShared {
-    fn shader_module(&self, kernel: WgslKernelSource) -> wgpu::ShaderModule {
+    fn shader_module(&self, kernel: WgslKernelSource) -> ShaderResult<wgpu::ShaderModule> {
         // Several legacy filenames can refer to one native Slang module.
         let slot = Arc::clone(
             self.modules
@@ -1176,9 +1200,9 @@ impl WebGpuShared {
         slot.get_or_init(|| self.create_shader_module(kernel)).clone()
     }
 
-    fn create_shader_module(&self, kernel: WgslKernelSource) -> wgpu::ShaderModule {
+    fn create_shader_module(&self, kernel: WgslKernelSource) -> ShaderResult<wgpu::ShaderModule> {
         // wgpu validates SPIR-V with Naga. On Apple, Naga emits Metal Shading Language.
-        let source = match kernel.shader_source().unwrap_or_else(|error| panic!("{error}")) {
+        let source = match kernel.shader_source()? {
             tb_shaders::ShaderSource::Wgsl(text) => wgpu::ShaderSource::Wgsl(Cow::Borrowed(text)),
             #[cfg(any(not(target_arch = "wasm32"), feature = "precompiled-shaders"))]
             tb_shaders::ShaderSource::SpirV(bytes) => {
@@ -1187,15 +1211,16 @@ impl WebGpuShared {
             #[cfg(all(target_arch = "wasm32", not(feature = "precompiled-shaders")))]
             tb_shaders::ShaderSource::SpirV(_) => panic!("The browser catalog requires WGSL"),
         };
-        self.device
+        Ok(self
+            .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(kernel.source_name),
                 source,
-            })
+            }))
     }
 
     /// Return the cached pipeline and whether this call compiled it.
-    fn pipeline(&self, kernel: WgslKernelSource) -> (wgpu::ComputePipeline, bool) {
+    fn pipeline(&self, kernel: WgslKernelSource) -> ShaderResult<(wgpu::ComputePipeline, bool)> {
         let slot = Arc::clone(
             self.pipelines
                 .lock()
@@ -1207,10 +1232,10 @@ impl WebGpuShared {
         let pipeline = slot
             .get_or_init(|| {
                 compiled = true;
-                self.compile_pipeline(kernel, &self.shader_module(kernel))
+                Ok(self.compile_pipeline(kernel, &self.shader_module(kernel)?))
             })
-            .clone();
-        (pipeline, compiled)
+            .clone()?;
+        Ok((pipeline, compiled))
     }
 
     fn compile_pipeline(
@@ -2093,6 +2118,19 @@ pub(crate) fn symmetrize_device_matrix(matrix: &mut ndarray::Array2<f64>) {
             matrix[[row, col]] = value;
             matrix[[col, row]] = value;
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn resident_pipeline_catalog() {
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in RESIDENT_GXTB_KERNELS {
+        let kernel = find_kernel(entry).unwrap();
+        assert!(
+            seen.insert((kernel.source_name, kernel.entry_point)),
+            "{entry}"
+        );
     }
 }
 

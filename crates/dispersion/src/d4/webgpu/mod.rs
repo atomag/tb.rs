@@ -36,7 +36,7 @@ pub use options::{AtmCharges, Damping, Options, Precision};
 pub use pass::{GpuD4, GpuD4Result};
 
 /// A device, input-domain, or terminal numerical error. CPU fallback is never selected.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GpuError(pub String);
 impl fmt::Display for GpuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -72,6 +72,7 @@ const PERIODIC_ENTRIES: [(&str, usize); 4] = [
 /// Shared device, queue, and pipelines for any number of D4-family instances.
 /// Different instances have independent state; reuse of one instance is queue-ordered.
 pub struct GpuD4Context {
+    cache: crate::webgpu::driver_cache::Cache,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layouts: Vec<wgpu::BindGroupLayout>,
@@ -83,9 +84,9 @@ pub struct GpuD4Context {
     energy_only_status: wgpu::Buffer,
     adapter: Option<wgpu::AdapterInfo>,
     #[cfg(not(target_arch = "wasm32"))]
-    eeq_kernels: std::sync::OnceLock<Arc<eeq_gpu::Kernels>>,
+    eeq_kernels: std::sync::OnceLock<GpuResult<Arc<eeq_gpu::Kernels>>>,
     #[cfg(not(target_arch = "wasm32"))]
-    bulk_kernels: std::sync::OnceLock<Arc<eeq_bulk::Kernels>>,
+    bulk_kernels: std::sync::OnceLock<GpuResult<Arc<eeq_bulk::Kernels>>>,
 }
 impl GpuD4Context {
     /// Request a hardware adapter. A software/CPU adapter is an explicit error.
@@ -112,20 +113,30 @@ impl GpuD4Context {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("independent D4 device"),
+                #[cfg(not(target_arch = "wasm32"))]
+                required_features: adapter.features() & wgpu::Features::PIPELINE_CACHE,
                 required_limits,
                 ..Default::default()
             })
             .await
             .map_err(error)?;
-        let mut context = Self::build(device, queue).await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let cache = crate::webgpu::driver_cache::open(&device, &info, "ctb/d4");
+        #[cfg(target_arch = "wasm32")]
+        let cache = None;
+        let mut context = Self::build(device, queue, cache).await?;
         context.adapter = Some(info);
         Ok(Arc::new(context))
     }
     /// Share a caller-owned device and its queue. The caller must use matching handles.
     pub async fn from_device(device: wgpu::Device, queue: wgpu::Queue) -> GpuResult<Arc<Self>> {
-        Ok(Arc::new(Self::build(device, queue).await?))
+        Ok(Arc::new(Self::build(device, queue, None).await?))
     }
-    async fn build(device: wgpu::Device, queue: wgpu::Queue) -> GpuResult<Self> {
+    async fn build(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        cache: crate::webgpu::driver_cache::Cache,
+    ) -> GpuResult<Self> {
         let limits = device.limits();
         if limits.max_storage_buffers_per_shader_stage < 7
             || limits.max_compute_workgroup_size_x < 64
@@ -188,7 +199,7 @@ impl GpuD4Context {
                 module: &modules[layout],
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: cache.as_ref().map(|(cache, _)| cache),
             })
         };
         let pipelines = ENTRIES
@@ -263,7 +274,7 @@ impl GpuD4Context {
                 module: &periodic_module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: cache.as_ref().map(|(cache, _)| cache),
             })
         });
         let [p_layout0, p_layout1] = periodic_layout_vec
@@ -282,6 +293,7 @@ impl GpuD4Context {
             })
         };
         Ok(Self {
+            cache,
             device,
             queue,
             #[cfg(not(target_arch = "wasm32"))]
@@ -298,6 +310,40 @@ impl GpuD4Context {
             bulk_kernels: std::sync::OnceLock::new(),
         })
     }
+    // Installation and both solvers share each validation result. Only the
+    // initializing thread opens a scope. Popping it does not wait for GPU work.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn kernels<'a, K>(
+        &self,
+        slot: &'a std::sync::OnceLock<GpuResult<Arc<K>>>,
+        build: fn(&Self) -> K,
+    ) -> GpuResult<&'a Arc<K>> {
+        slot.get_or_init(|| {
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let kernels = build(self);
+            if let Some(err) = pollster::block_on(scope.pop()) {
+                return Err(error(err));
+            }
+            Ok(Arc::new(kernels))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+    }
+
+    /// Prepare molecular and periodic EEQ on the calculator device.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prepare_pipelines(&self) -> GpuResult<usize> {
+        let molecular = self.kernels(&self.eeq_kernels, eeq_gpu::Kernels::new)?;
+        let bulk = self.kernels(&self.bulk_kernels, eeq_bulk::Kernels::new)?;
+        crate::webgpu::driver_cache::save::<true>(&self.cache).map_err(error)?;
+        // The compact molecular pipeline has its own slot outside both arrays.
+        Ok(self.pipelines.len()
+            + 1
+            + self.periodic_pipelines.len()
+            + molecular.pipelines.len()
+            + bulk.pipelines.len())
+    }
+
     /// Device for command encoding and downstream resident consumers.
     pub fn device(&self) -> &wgpu::Device {
         &self.device

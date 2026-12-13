@@ -8,6 +8,9 @@
 
 use std::sync::{Arc, OnceLock};
 
+#[path = "../../tb-shaders/driver_cache.rs"]
+pub(crate) mod driver_cache;
+
 pub use crate::d3::webgpu::{
     GpuD3, GpuD3Context, GpuD3Result, GpuPeriodicD3, PeriodicGradientConvention,
 };
@@ -89,7 +92,7 @@ macro_rules! shader_module {
         #[cfg(any(tb_native_shaders, feature = "precompiled-shaders"))]
         let source = {
             #[cfg(feature = "external-shader-pack")]
-            let bytes = $crate::webgpu::pack_entry($name);
+            let bytes = $crate::webgpu::pack_entry($name).unwrap_or_else(|err| panic!("{err}"));
             #[cfg(not(feature = "external-shader-pack"))]
             let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
             $crate::webgpu::spirv::source(device, $name, bytes)
@@ -107,8 +110,14 @@ pub(crate) use shader_module;
 #[cfg(any(feature = "external-shader-pack", all(test, feature = "precompiled-shaders")))]
 mod pack;
 
+/// Load the complete validated inventory before constructing any device contexts.
 #[cfg(feature = "external-shader-pack")]
-pub(crate) fn pack_entry(name: &str) -> &'static [u8] {
+pub fn prepare_shader_pack() -> Result<(), String> {
+    pack_entry("d3_molecular").map(|_| ())
+}
+
+#[cfg(feature = "external-shader-pack")]
+pub(crate) fn pack_entry(name: &str) -> Result<&'static [u8], String> {
     struct ParsedPack {
         data: Vec<u8>,
         entries: pack::Ranges,
@@ -135,10 +144,10 @@ pub(crate) fn pack_entry(name: &str) -> &'static [u8] {
     }
     static PACK: OnceLock<Result<ParsedPack, String>> = OnceLock::new();
     let parsed = PACK.get_or_init(ParsedPack::load);
-    let pack = parsed.as_ref().unwrap_or_else(|err| panic!("{err}"));
+    let pack = parsed.as_ref().map_err(Clone::clone)?;
     let range = pack
         .entries
         .get(name)
-        .unwrap_or_else(|| panic!("dispersion shader pack missing entry `{name}`"));
-    &pack.data[range.clone()]
+        .ok_or_else(|| format!("dispersion shader pack missing entry `{name}`"))?;
+    Ok(&pack.data[range.clone()])
 }
