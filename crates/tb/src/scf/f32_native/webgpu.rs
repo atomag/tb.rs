@@ -147,66 +147,8 @@ pub(crate) struct WebGpuShared {
 #[cfg(not(target_arch = "wasm32"))]
 use wgpu::driver_cache;
 
-/// Kernels of the molecular resident g-xTB path in first-use order: device
-/// one-electron preparation, SCF, then the energy-weighted density for forces.
 #[cfg(not(target_arch = "wasm32"))]
-const RESIDENT_GXTB_KERNELS: &[&str] = &[
-    "gxtb_overlap_shell_pair_positions_main",
-    "gxtb_acp_hamiltonian_from_weight_output_main",
-    "gxtb_first_order_energy_potential_main",
-    "gxtb_second_order_energy_potential_main",
-    "gxtb_third_order_energy_potential_main",
-    "gxtb_fourth_order_shell_energy_potential_main",
-    "gxtb_aes_atom_potential_main",
-    "gxtb_scf_fock_main",
-    "block_jacobi_init_main",
-    "block_jacobi_rotation_main",
-    "block_jacobi_right_main",
-    "block_jacobi_norm_main",
-    "block_jacobi_control_main",
-    "block_jacobi_sort_main",
-    "lowdin_main",
-    "lowdin_metric_main",
-    "lowdin_refine_main",
-    "gxtb_repulsion_pair_main",
-    "gxtb_repulsion_matrix_main",
-    "resident_fock_diis_error_main",
-    "resident_fock_diis_main",
-    "resident_fock_diis_mix_main",
-    "gxtb_resident_mulliken_indexed_main",
-    "gxtb_resident_repulsion_main",
-    "gxtb_resident_d4_main",
-    "gxtb_scf_atom_potential_resident_main",
-    "gxtb_scf_shell_potential_resident_main",
-    "gxtb_resident_final_atom_scalar_main",
-    "gxtb_kfock_sparse_right_main",
-    "gxtb_kfock_sparse_transpose_right_main",
-    "gxtb_kfock_hadamard_shell_main",
-    "gxtb_kfock_scalar_onsite_main",
-    "gxtb_kfock_sparse_source_main",
-    "gxtb_kfock_finalize_complete_main",
-    "gxtb_kfock_energy_pair_main",
-    "gxtb_kfock_coefficients_resident_main",
-    "gxtb_resident_potential_energy_reduce_main",
-    "gxtb_resident_total_energy_partial_main",
-    "gxtb_resident_total_energy_reduce_main",
-    "gxtb_resident_scf_control_main",
-    "gxtb_resident_scf_handoff_main",
-    "gxtb_resident_final_energy_main",
-    "aufbau_occupation_main",
-    "spectral_metric_product_main",
-    "spectral_rayleigh_main",
-    "spectral_terminal_frame_materialize_main",
-    "spectral_metric_error_main",
-    "spectral_metric_correct_main",
-    "density_compensated_rollover_main",
-    "occupied_products_main",
-    "occupied_projection_main",
-    "occupied_residual_main",
-    "occupied_residual_reduce_main",
-    "occupied_weighted_factor_main",
-    "occupied_weighted_density_main",
-];
+const RESIDENT_GXTB_KERNELS: &[&str] = include!("webgpu/preparation.rs");
 
 impl WebGpuShared {
     fn device_local_bytes(&self) -> Option<u64> {
@@ -1135,7 +1077,10 @@ impl WebGpuContext {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prewarm_resident_gxtb_pipelines(&self) {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        if self.shared.prewarm_started.swap(true, Ordering::AcqRel) {
+        // Python prepares the installation catalog before the first calculation.
+        if self.shared.prewarm_started.swap(true, Ordering::AcqRel)
+            || driver_cache::managed_root("TB").is_some()
+        {
             return;
         }
         let next = Arc::new(AtomicUsize::new(0));
