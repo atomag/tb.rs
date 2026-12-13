@@ -88,11 +88,10 @@ pub struct OccupiedSubspace {
     bt: Array2<Real>,
     v: Array2<Real>,
     x: Array2<Real>,
-    r: Array2<Real>,
     gram_o: Array2<Real>,
     gram_v: Array2<Real>,
-    history_x: Vec<Array2<Real>>,
-    history_f: Vec<Array2<Real>>,
+    history_y: [Array2<Real>; HISTORY],
+    history_f: [Array2<Real>; HISTORY],
 }
 
 /// Sweeps kept for the Pulay extrapolation of `X`.
@@ -117,11 +116,10 @@ impl OccupiedSubspace {
             bt: empty(),
             v: empty(),
             x: empty(),
-            r: empty(),
             gram_o: empty(),
             gram_v: empty(),
-            history_x: Vec::new(),
-            history_f: Vec::new(),
+            history_y: std::array::from_fn(|_| empty()),
+            history_f: std::array::from_fn(|_| empty()),
         }
     }
 
@@ -174,11 +172,10 @@ impl OccupiedSubspace {
         self.bt = Array2::zeros((nv, nocc));
         self.v = Array2::zeros((nv, nv));
         self.x = Array2::zeros((nv, nocc));
-        self.r = Array2::zeros((nv, nocc));
         self.gram_o = Array2::zeros((nocc, nocc));
         self.gram_v = Array2::zeros((nv, nv));
-        self.history_x = (0..HISTORY).map(|_| Array2::zeros((nv, nocc))).collect();
-        self.history_f = (0..HISTORY).map(|_| Array2::zeros((nv, nocc))).collect();
+        self.history_y = std::array::from_fn(|_| Array2::zeros((nv, nocc)));
+        self.history_f = std::array::from_fn(|_| Array2::zeros((nv, nocc)));
     }
 
     /// Rotate the retained basis onto the occupied subspace of `fock`, whose
@@ -261,9 +258,9 @@ impl OccupiedSubspace {
         let tolerance = (options.relative_tolerance * rotation).max(options.absolute_tolerance);
         let blocks_ms = blocks_started.elapsed_ms();
         let sweeps_started = Timer::start();
-        // Pulay (Anderson) extrapolation over the last HISTORY sweeps: each
-        // sweep stores X_k and its preconditioned step f_k = −R(X_k) ⊘ D, and
-        // the next X is Σ c_k (X_k + f_k) with Σ c_k = 1 minimizing |Σ c_k f_k|.
+        // Store f_k = −R(X_k) ⊘ D and Y_k = X_k + f_k once per sweep.
+        // Pulay extrapolation gives X = Σ c_k Y_k with Σ c_k = 1
+        // and minimizes |Σ c_k f_k| over the last HISTORY sweeps.
         let mut overlaps = [[0.0 as Real; HISTORY]; HISTORY];
         let mut stored = 0usize;
         let mut next_slot = 0usize;
@@ -271,30 +268,34 @@ impl OccupiedSubspace {
         for sweep in 1..=options.max_sweeps {
             // W = V − X B, R = Bᵀ + W X − X A: the same residual as
             // Bᵀ + V X − X (A + B X) with an nv x nv instead of an
-            // no x no intermediate. The products leave R − Bᵀ in `r`.
+            // no x no intermediate.
             let w = &mut self.gram_v;
             par_copy(w, &self.v);
             dgemm(-1.0, self.x.view(), self.bt.t(), 1.0, w.view_mut())?;
-            dgemm(1.0, w.view(), self.x.view(), 0.0, self.r.view_mut())?;
-            dgemm(-1.0, self.x.view(), self.a.view(), 1.0, self.r.view_mut())?;
 
+            // The slot is free or evicted. The first product overwrites it.
+            // The new step replaces its entire overlap row and column.
             let slot = next_slot;
+            let r = &mut self.history_f[slot];
+            dgemm(1.0, w.view(), self.x.view(), 0.0, r.view_mut())?;
+            dgemm(-1.0, self.x.view(), self.a.view(), 1.0, r.view_mut())?;
+
             next_slot = (next_slot + 1) % HISTORY;
             stored = (stored + 1).min(HISTORY);
             let (step_max, dots) = sweep_step(
-                &self.r,
                 &self.bt,
                 &self.x,
                 &diag_a,
                 &diag_v,
-                &mut self.history_x,
+                &mut self.history_y[slot],
                 &mut self.history_f,
                 slot,
                 stored,
             );
             correction = step_max;
             if correction <= tolerance {
-                combine(&mut self.x, &self.history_x, &self.history_f, &unit(slot));
+                // A swap would skip the addition to +0.0 for a negative zero in Y.
+                combine(&mut self.x, &self.history_y, &unit(slot));
                 return Ok(Ok(OccupiedUpdateStats {
                     sweeps: sweep,
                     first_order_rotation: rotation,
@@ -310,13 +311,11 @@ impl OccupiedSubspace {
                 overlaps[other][slot] = *dot;
             }
             match pulay_coefficients(&overlaps, stored) {
-                Some(coefficients) => {
-                    combine(&mut self.x, &self.history_x, &self.history_f, &coefficients)
-                }
+                Some(coefficients) => combine(&mut self.x, &self.history_y, &coefficients),
                 None => {
                     // Degenerate history: take the plain step and restart.
-                    combine(&mut self.x, &self.history_x, &self.history_f, &unit(slot));
-                    self.history_x.swap(0, slot);
+                    combine(&mut self.x, &self.history_y, &unit(slot));
+                    self.history_y.swap(0, slot);
                     self.history_f.swap(0, slot);
                     overlaps[0][0] = overlaps[slot][slot];
                     stored = 1;
@@ -562,50 +561,48 @@ fn unit(slot: usize) -> [Real; HISTORY] {
     coefficients
 }
 
-/// One sweep's step: `f = −(r + Bᵀ) ⊘ D` into `history_f[slot]`, `x` into
-/// `history_x[slot]`; returns `max |f|` and the dot products of `f` with the
-/// first `stored` stored steps.
+/// Replace `r = R − Bᵀ` in `history_f[slot]` with `f = −(r + Bᵀ) ⊘ D`.
+/// Store `Y = X + f` and return `max |f|` and the dots with all active steps.
 #[allow(clippy::too_many_arguments)]
 fn sweep_step(
-    r: &Array2<Real>,
     bt: &Array2<Real>,
     x: &Array2<Real>,
     diag_a: &[Real],
     diag_v: &[Real],
-    history_x: &mut [Array2<Real>],
-    history_f: &mut [Array2<Real>],
+    y: &mut Array2<Real>,
+    history_f: &mut [Array2<Real>; HISTORY],
     slot: usize,
     stored: usize,
 ) -> (Real, [Real; HISTORY]) {
     let (rows, cols) = x.dim();
     let chunks = rows.div_ceil(PASS_ROWS);
     let mut results = vec![(0.0 as Real, [0.0 as Real; HISTORY]); chunks];
-    let (r, bt, x) = (contiguous(r), contiguous(bt), contiguous(x));
-    let stored_x = Shared::new(contiguous_mut(&mut history_x[slot]));
-    let steps: Vec<Shared<Real>> = history_f
-        .iter_mut()
-        .map(|step| Shared::new(contiguous_mut(step)))
-        .collect();
+    let (bt, x) = (contiguous(bt), contiguous(x));
+    let y = Shared::new(contiguous_mut(y));
+    let steps = history_f
+        .each_mut()
+        .map(|step| Shared::new(contiguous_mut(step)));
     let partial = Shared::new(&mut results);
     for_chunks(chunks, rows * cols, |chunk| {
         let (r0, r1) = chunk_rows(chunk, rows);
         let (e0, e1) = (r0 * cols, r1 * cols);
-        // SAFETY: chunks cover disjoint row ranges of `history_x[slot]` and
+        // SAFETY: chunks cover disjoint row ranges of `y` and
         // `history_f[slot]` and distinct entries of `results`.
-        let (kept, step, result) = unsafe {
+        let (y, step, result) = unsafe {
             (
-                stored_x.range(e0, e1),
+                y.range(e0, e1),
                 steps[slot].range(e0, e1),
                 &mut partial.range(chunk, chunk + 1)[0],
             )
         };
-        kept.copy_from_slice(&x[e0..e1]);
         let mut largest: Real = 0.0;
         for a in r0..r1 {
             let base = (a - r0) * cols;
             for i in 0..cols {
-                let value = -(r[e0 + base + i] + bt[e0 + base + i]) / (diag_v[a] - diag_a[i]);
-                step[base + i] = value;
+                let j = base + i;
+                let value = -(step[j] + bt[e0 + j]) / (diag_v[a] - diag_a[i]);
+                step[j] = value;
+                y[j] = x[e0 + j] + value;
                 largest = largest.max(value.abs());
             }
         }
@@ -632,30 +629,26 @@ fn sweep_step(
     (largest, dots)
 }
 
-/// `x = Σ_k c_k (X_k + f_k)` over the stored sweeps.
+/// `x = Σ_k c_k Y_k` in slot order. Zero coefficients can refer to stale slots.
 fn combine(
     x: &mut Array2<Real>,
-    history_x: &[Array2<Real>],
-    history_f: &[Array2<Real>],
+    history_y: &[Array2<Real>; HISTORY],
     coefficients: &[Real; HISTORY],
 ) {
     let (rows, cols) = x.dim();
     let out = Shared::new(contiguous_mut(x));
-    let used: Vec<(Real, &[Real], &[Real])> = coefficients
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| **c != 0.0)
-        .map(|(k, c)| (*c, contiguous(&history_x[k]), contiguous(&history_f[k])))
-        .collect();
     for_chunks(rows.div_ceil(PASS_ROWS), rows * cols, |chunk| {
         let (r0, r1) = chunk_rows(chunk, rows);
         let (e0, e1) = (r0 * cols, r1 * cols);
         // SAFETY: chunks cover disjoint row ranges of `x`.
         let out = unsafe { out.range(e0, e1) };
         out.fill(0.0);
-        for (c, kept, step) in &used {
-            for ((value, k), f) in out.iter_mut().zip(&kept[e0..e1]).zip(&step[e0..e1]) {
-                *value += c * (k + f);
+        for (&c, y) in coefficients.iter().zip(history_y) {
+            if c == 0.0 {
+                continue;
+            }
+            for (value, candidate) in out.iter_mut().zip(&contiguous(y)[e0..e1]) {
+                *value += c * candidate;
             }
         }
     });
@@ -749,6 +742,10 @@ mod tests {
 
         let mut subspace = OccupiedSubspace::new();
         subspace.capture(&c, nocc)?;
+        // Stale slots must not affect the residual or the extrapolation.
+        for slot in subspace.history_y.iter_mut().chain(&mut subspace.history_f) {
+            slot.fill(Real::NAN);
+        }
         let perturbed = &fock + &(1e-3 * matrix(n, 7));
 
         let mut reference = perturbed.clone();
@@ -767,6 +764,7 @@ mod tests {
             .update(&mut updated, &mut estimates, &options)?
             .expect("small perturbation is accepted");
         assert!(stats.sweeps >= 2);
+        assert!(updated.iter().all(|v| v.is_finite()));
         let error = (&density(&updated, nocc) - &density(&reference, nocc))
             .iter()
             .fold(0.0 as Real, |m, v| m.max(v.abs()));

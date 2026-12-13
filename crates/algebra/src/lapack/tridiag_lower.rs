@@ -3,13 +3,10 @@
 //!
 //! The matrix is the lower triangle of a column-major `n x n` buffer (the
 //! upper triangle of the row-major array the eigensolver receives). The
-//! reduction is LAPACK's `dsytrd` with `dlatrd` panels: each column costs one
-//! symmetric matrix-vector product over the not yet updated trailing matrix,
-//! which only reads it, and every `NB` columns a rank-`2 NB` update of the
-//! trailing lower triangle runs as one triangular GEMM. faer's fused
-//! reduction instead reads and writes the trailing matrix for every column.
-//! The product is split into fixed column chunks of equal triangle area, one
-//! per `TB_THREADS` worker, each accumulating into its own vector.
+//! blocked prefix uses `dlatrd` panels. Each symmetric matrix-vector product
+//! reads the trailing triangle in fixed column chunks of equal area, one
+//! per worker. Each panel applies one rank-`2 NB` update to that triangle.
+//! The final block uses `dsytd2` with an immediate rank-2 update per reflector.
 //!
 //! The reflectors are stored as LAPACK stores them: `v_j` has a unit at row
 //! `j + 1` and `A(j + 2.., j)` below it. `apply_q` forms `Q Z` with
@@ -25,7 +22,7 @@ use ndarray::{ArrayView2, ArrayViewMut2, ShapeBuilder};
 
 /// Panel width of the reduction.
 const NB: usize = 32;
-/// Trailing order below which the remaining columns form one last panel.
+/// Maximum order of the unblocked reduction.
 const NX: usize = 128;
 /// Reflectors per block of the back-transformation.
 const BACK_NB: usize = 128;
@@ -41,7 +38,7 @@ const BACK_MIN_WORK_PER_THREAD: usize = 16_000_000;
 
 pub(crate) struct Tridiagonalizer {
     tau: Vec<Real>,
-    /// Panel `W`, `m x nb` column-major.
+    /// Panel `W`, `m x NB` column-major.
     w: Vec<Real>,
     /// `[V2 W2 V2]` for the trailing update, `m2 x 3 NB` column-major.
     u: Vec<Real>,
@@ -102,11 +99,29 @@ impl Tridiagonalizer {
         }
         let mut o = 0;
         while o + NX < n {
-            self.panel(a, n, o, NB, e);
+            self.panel(a, n, o, e);
             self.trailing_update(a, n, o);
             o += NB;
         }
-        self.panel(a, n, o, n - o, e);
+        // The final block needs only one update vector. The diagonal
+        // remains in A until all reflectors have been applied.
+        for g in o..n - 1 {
+            let c0 = g + 1;
+            let (left, right) = a.split_at_mut(c0 * n);
+            let v = &mut left[g * n + c0..];
+            let tau = make_reflector(v, &mut e[g]);
+            self.tau[g] = tau;
+            if tau == 0.0 {
+                continue;
+            }
+            let w = &mut d[c0..];
+            w.fill(0.0);
+            symv_columns(right, n, c0, 0, v.len(), v, w);
+            finish_w(tau, v, w);
+            for (j, column) in right.chunks_exact_mut(n).enumerate() {
+                update_column(&mut column[c0 + j..], &v[j..], &w[j..]);
+            }
+        }
         for j in 0..n {
             d[j] = a[j * n + j];
             if j + 1 < n {
@@ -115,14 +130,14 @@ impl Tridiagonalizer {
         }
     }
 
-    /// `dlatrd`: reduce columns `o..o + nb` of the trailing block `[o, n)`
+    /// `dlatrd`: reduce columns `o..o + NB` of the trailing block `[o, n)`
     /// and leave `W` such that the block's update is `V Wᵀ + W Vᵀ`.
-    fn panel(&mut self, a: &mut [Real], n: usize, o: usize, nb: usize, e: &mut [Real]) {
+    fn panel(&mut self, a: &mut [Real], n: usize, o: usize, e: &mut [Real]) {
         let m = n - o;
         self.w.clear();
-        self.w.resize(m * nb, 0.0);
+        self.w.resize(m * NB, 0.0);
         let w = &mut self.w;
-        for i in 0..nb {
+        for i in 0..NB {
             let g = o + i;
             if i > 0 {
                 // A(g.., g) -= V(g.., ..i) W(i, ..i)ᵀ + W(i.., ..i) V(g, ..i)ᵀ
@@ -131,24 +146,11 @@ impl Tridiagonalizer {
                 for j in 0..i {
                     let v_col = &left[(o + j) * n + g..(o + j) * n + n];
                     let w_col = &w[j * m + i..(j + 1) * m];
-                    let (wij, vij) = (w[j * m + i], left[(o + j) * n + g]);
-                    for ((out, v), w) in column.iter_mut().zip(v_col).zip(w_col) {
-                        *out -= v * wij + w * vij;
-                    }
+                    update_column(column, v_col, w_col);
                 }
             }
-            if i + 1 == m {
-                break;
-            }
             let (left, right) = a.split_at_mut((g + 1) * n);
-            let tau = {
-                let v = &mut left[g * n + g + 1..(g + 1) * n];
-                let (alpha, x) = v.split_first_mut().expect("reflector has a head");
-                let tau = dlarfg(m - i - 1, alpha, x, 1);
-                e[g] = *alpha;
-                *alpha = 1.0;
-                tau
-            };
+            let tau = make_reflector(&mut left[g * n + g + 1..], &mut e[g]);
             self.tau[g] = tau;
             let left = &*left;
             let v = &left[g * n + g + 1..(g + 1) * n];
@@ -156,7 +158,7 @@ impl Tridiagonalizer {
             let y = &mut w_rest[i + 1..m];
             // t = [Wᵀ v, Vᵀ v] over the panel's earlier columns, computed
             // alongside the symmetric product.
-            let mut t = [0.0 as Real; 2 * (NX + NB)];
+            let mut t = [0.0 as Real; 2 * NB];
             let panel = PanelColumns {
                 w: w_done,
                 w_start: i + 1,
@@ -172,9 +174,7 @@ impl Tridiagonalizer {
                 axpy(-t[j], &left[(o + j) * n + g + 1..(o + j) * n + n], y);
                 axpy(-t[i + j], &w_done[j * m + i + 1..(j + 1) * m], y);
             }
-            y.iter_mut().for_each(|value| *value *= tau);
-            let alpha = -0.5 * tau * dot(y, v);
-            axpy(alpha, v, y);
+            finish_w(tau, v, y);
         }
     }
 
@@ -404,6 +404,31 @@ impl Tridiagonalizer {
             return Err(crate::Error::Numerical("apply_q: GEMM failed".to_string()));
         }
         Ok(())
+    }
+}
+
+/// Save the subdiagonal in `e` until the reduction restores it in `a`.
+fn make_reflector(v: &mut [Real], e: &mut Real) -> Real {
+    let len = v.len();
+    let (alpha, x) = v.split_first_mut().expect("reflector has a head");
+    let tau = dlarfg(len, alpha, x, 1);
+    *e = *alpha;
+    *alpha = 1.0;
+    tau
+}
+
+/// Form `w = y - (tau / 2) (vᵀ y) v` from `A v`, where `y = tau A v`.
+fn finish_w(tau: Real, v: &[Real], w: &mut [Real]) {
+    w.iter_mut().for_each(|value| *value *= tau);
+    let alpha = -0.5 * tau * dot(w, v);
+    axpy(alpha, v, w);
+}
+
+/// Subtract one column of `v wᵀ + w vᵀ`. All slices start at the diagonal row.
+fn update_column(column: &mut [Real], v: &[Real], w: &[Real]) {
+    let (vj, wj) = (v[0], w[0]);
+    for ((out, vi), wi) in column.iter_mut().zip(v).zip(w) {
+        *out -= vi * wj + wi * vj;
     }
 }
 
@@ -718,11 +743,25 @@ mod tests {
 
     #[test]
     fn reduction_and_back_transformation_diagonalize_the_matrix() -> Result<()> {
+        let mut tridiag = Tridiagonalizer::new();
+        let (mut d, mut e) = (Vec::new(), Vec::new());
+
+        // A zero tail and a length-one column both give identity reflectors.
+        let unused = Real::MAX;
+        let original = [1.0, -2.0, 0.0, unused, 3.0, 4.0, unused, unused, 5.0];
+        let mut a = original;
+        tridiag.reduce(&mut a, 3, &mut d, &mut e);
+        assert_eq!(tridiag.tau, [0.0, 0.0]);
+        assert_eq!(d, [1.0, 3.0, 5.0]);
+        assert_eq!(e, [-2.0, 4.0]);
+        assert_eq!(a, original);
+
+        tridiag.reduce(&mut [], 0, &mut d, &mut e);
+        assert!(d.is_empty() && e.is_empty() && tridiag.tau.is_empty());
+
         for n in [1, 2, 7, 130, 300, 1100] {
             let original = symmetric(n);
             let mut a = original.clone();
-            let mut tridiag = Tridiagonalizer::new();
-            let (mut d, mut e) = (Vec::new(), Vec::new());
             tridiag.reduce(&mut a, n, &mut d, &mut e);
 
             // Eigenvectors of the tridiagonal matrix by dense reference:
