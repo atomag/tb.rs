@@ -58,7 +58,12 @@ pub(super) enum AtmC6Source<'a> {
         gw: &'a [Real],
         dgwdcn: Option<&'a [Real]>,
     },
-    /// Precomputed dense $C_6$ (for `RevD4Factors` / multi-coupling D4S).
+    /// On-the-fly pair $C_6$ from factored `RevD4Factors` (zero $N \times N$ matrices).
+    RevFactors {
+        factors: &'a super::rev_factor::RevD4Factors,
+        charge_scales: &'a [Real],
+    },
+    /// Precomputed dense $C_6$ (for multi-coupling D4S and debug paths).
     Dense {
         c6: &'a Array2<Real>,
         dc6dcn: Option<&'a Array2<Real>>,
@@ -82,6 +87,10 @@ impl AtmC6Source<'_> {
                 let wb = &gw[b * mref..(b + 1) * mref];
                 model.pair_c6_flat(za, zb, wa, wb)
             }
+            Self::RevFactors {
+                factors,
+                charge_scales,
+            } => factors.pair_c6_only_scaled(a, b, charge_scales),
             Self::Dense { c6, .. } => c6[[b, a]],
         }
     }
@@ -109,6 +118,10 @@ impl AtmC6Source<'_> {
                     (model.pair_c6_flat(za, zb, wa, wb), 0.0, 0.0)
                 }
             }
+            Self::RevFactors {
+                factors,
+                charge_scales,
+            } => factors.pair_c6_deriv_scaled(a, b, charge_scales),
             Self::Dense { c6, dc6dcn } => {
                 let c6_ab = c6[[b, a]];
                 if let Some(dc6) = dc6dcn {

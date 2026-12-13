@@ -857,6 +857,79 @@ impl Expansion {
         Ok(())
     }
 
+    /// Assemble the symmetric `(nsh, nsh)` shell-charge Hessian `dV_sh / dq_sh`
+    /// combining TB1, TB2, TB3, and TB4 at the current reference state.
+    pub fn shell_charge_hessian(
+        &mut self,
+        basis: &BasisSet,
+        base: &ElectronicState,
+    ) -> Result<Array2<Real>> {
+        let qsh = base.qsh.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB Hessian needs shell charges".to_string())
+        })?;
+        let qat = base.qat.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB Hessian needs atomic charges".to_string())
+        })?;
+        validate_tb1_charge_inputs(&self.first_order, basis, qat.view(), qsh.view())?;
+        self.ensure_second_order_cache(basis)?;
+        self.ensure_third_order_tau(basis)?;
+
+        let nsh = basis.nsh;
+        let mut h = self
+            .second_order_cache
+            .as_ref()
+            .expect("Eq.101 cache ensured")
+            .amat()
+            .to_owned();
+
+        // TB1 onsite: atom-block-diagonal symmetric second derivative.
+        for iat in 0..qat.len() {
+            let d1 = gxtb_tb1_discontinuity_derivative(qat[iat]);
+            let d2 = gxtb_tb1_discontinuity_second_derivative(qat[iat]);
+            let start = basis.ish_at[iat];
+            let count = basis.nsh_at[iat];
+            let mut sum_mu_q = 0.0;
+            for local in 0..count {
+                let ish = start + local;
+                sum_mu_q += self.first_order.onsite_chemical_potential[ish] * qsh[ish];
+            }
+            let atom_diag = d2 * sum_mu_q;
+            for la in 0..count {
+                let s = start + la;
+                let mu_s = self.first_order.onsite_chemical_potential[s];
+                for lb in 0..count {
+                    let t = start + lb;
+                    let mu_t = self.first_order.onsite_chemical_potential[t];
+                    h[[s, t]] += d1 * (mu_s + mu_t) + atom_diag;
+                }
+            }
+        }
+
+        // TB3 two-body shell Hessian.
+        let tau = &self.third_order.tau_matrix;
+        let g = &self.third_order.shell_hubbard_derivatives;
+        for ish in 0..nsh {
+            let mut u = 0.0;
+            for jsh in 0..nsh {
+                u += tau[[ish, jsh]] * qsh[jsh];
+            }
+            h[[ish, ish]] += (2.0 / 3.0) * g[ish] * u;
+            let gi_qi = (2.0 / 3.0) * g[ish] * qsh[ish];
+            for jsh in 0..nsh {
+                let gj_qj = (2.0 / 3.0) * g[jsh] * qsh[jsh];
+                h[[ish, jsh]] += gi_qi * tau[[ish, jsh]] + gj_qj * tau[[jsh, ish]];
+            }
+        }
+
+        // TB4 diagonal shell Hessian.
+        let tb4_deriv = self.fourth_order.shell_hubbard_derivatives(basis)?;
+        for ish in 0..nsh {
+            h[[ish, ish]] += 0.5 * qsh[ish] * qsh[ish] * tb4_deriv[ish];
+        }
+
+        Ok(h)
+    }
+
     fn add_potential_with_component_trace(
         &mut self,
         _structure: &Structure,

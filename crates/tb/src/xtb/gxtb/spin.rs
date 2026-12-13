@@ -227,6 +227,20 @@ impl Polarization {
         Ok(())
     }
 
+    /// Assemble the symmetric block-diagonal `(nsh, nsh)` spin-polarization shell kernel.
+    pub fn shell_spin_hessian(&self) -> Array2<Real> {
+        let mut h = Array2::<Real>::zeros((self.total_shells, self.total_shells));
+        for (&offset, wll) in self.atom_shell_offsets.iter().zip(&self.atom_wll) {
+            let n = wll.nrows();
+            for i in 0..n {
+                for j in 0..n {
+                    h[[offset + i, offset + j]] = wll[[i, j]];
+                }
+            }
+        }
+        h
+    }
+
     fn validate_shell_vector(&self, shell_values: &[Real], label: &str) -> Result<()> {
         if shell_values.len() != self.total_shells {
             return Err(Error::InvalidInput(format!(

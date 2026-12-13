@@ -585,3 +585,56 @@ pub(crate) fn xtb_gxtb_unit_field_ao_lowering_gradient_with_runtime(
         None,
     )
 }
+
+/// Assemble the symmetric `(nsh, nsh)` SCC shell-charge (and optional spin) Hessian
+/// kernels used by the Woodbury CPKS preconditioner.
+pub(crate) fn xtb_gxtb_shell_preconditioner_kernels_with_runtime(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
+    accuracy: &ScfOptions,
+    nspin: usize,
+    runtime: &mut SinglepointExecutionRuntime,
+) -> Result<Vec<Array2<Real>>> {
+    if !calc.h0.is_gxtb() {
+        return Err(Error::InvalidInput(
+            "shell preconditioner kernels require native g-xTB".to_string(),
+        ));
+    }
+    prepare_singlepoint_runtime(
+        runtime,
+        mol,
+        calc,
+        false,
+        accuracy.integral_cutoff,
+        &accuracy.gxtb_execution,
+        &accuracy.gxtb_adapter,
+    )?;
+    let interaction_kernel =
+        prepare_quadratic_interaction_kernel(mol, calc, &mut runtime.interaction_cache)?;
+    let prepared = runtime.scf.runtime_view_mut()?;
+    let PreparedMethodScfRuntimeMut::Gxtb(gxtb) = prepared.method else {
+        return Err(Error::InvalidInput(
+            "shell preconditioner kernels require a prepared g-xTB runtime".to_string(),
+        ));
+    };
+    let components = gxtb.pre_scf_components.as_deref().ok_or_else(|| {
+        Error::InvalidInput("shell preconditioner kernels require prepared g-xTB components".into())
+    })?;
+    let basis = &components.acp_basis;
+    let mut charge_kernel = gxtb.shell_tb_runtime.shell_charge_hessian(basis, wfn)?;
+    if let Some(kernel) = &interaction_kernel {
+        for s in 0..basis.nsh {
+            let a = basis.sh2at[s];
+            for t in 0..basis.nsh {
+                charge_kernel[[s, t]] += kernel[[a, basis.sh2at[t]]];
+            }
+        }
+    }
+    if nspin >= 2 {
+        let spin_kernel = gxtb.spin_polarization.shell_spin_hessian();
+        Ok(vec![charge_kernel, spin_kernel])
+    } else {
+        Ok(vec![charge_kernel])
+    }
+}

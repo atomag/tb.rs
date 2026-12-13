@@ -412,6 +412,51 @@ impl D4Dispersion {
             }
         }
 
+        // Fast zero-N^2-C6 hot path for factored D4S-rev when debug snapshots are disabled.
+        if !pair_debug && d4_cache.rev_factor.is_some() {
+            let _ = self.ensure_pair_cache_with_grad(structure, d4_cache)?;
+            let debug_pair_split = d4_pair_split_debug_enabled();
+            let mut split = debug_pair_split.then(|| pair::PairSplitDebug::new(nat));
+            let mut dedcn = Array1::zeros(nat);
+            {
+                let factors = d4_cache.rev_factor.as_ref().expect("rev_factor checked");
+                let (values, _) = factors.charge_values(q.as_ref());
+                let pairs = d4_cache
+                    .pair_cache
+                    .as_ref()
+                    .expect("pair_cache was ensured");
+                pairs.accumulate_derivatives_with(
+                    gradient,
+                    sigma.as_deref_mut(),
+                    &mut dedcn,
+                    split.as_mut(),
+                    |i, j| factors.pair_c6_deriv_scaled(i, j, &values),
+                );
+            }
+            if let Some(split) = split.as_ref() {
+                debug_print_d4_gradient_if_requested(
+                    "pair_self",
+                    &Array2::zeros((nat, 3)),
+                    &split.self_sigma,
+                    Some(&split.self_dedcn),
+                );
+                debug_print_d4_gradient_if_requested(
+                    "pair_cross",
+                    gradient,
+                    &split.cross_sigma,
+                    Some(&split.cross_dedcn),
+                );
+            }
+            self.accumulate_cn_chain_rule(
+                structure,
+                d4_cache,
+                dedcn.as_slice().expect("contiguous dedcn"),
+                gradient,
+                sigma,
+            )?;
+            return Ok(());
+        }
+
         d4_cache.ensure_q_state(model, structure, q.as_ref());
         let _ = self.ensure_pair_cache_with_grad(structure, d4_cache)?;
         let mut dedcn = Array1::zeros(nat);
@@ -589,30 +634,34 @@ impl D4Dispersion {
                 "D4S-rev response needs finite atom charges".into(),
             ));
         }
-        let Some(rev) = d4_cache.rev_factor.as_ref() else {
+        if d4_cache.rev_factor.is_none() {
             return Err(Error::InvalidInput(
                 "analytic SCF dispersion gradient response requires the D4S-rev factorized backend"
                     .to_string(),
             ));
-        };
-        let mut c6_response = Array2::<Real>::zeros((nat, nat));
-        let mut dc6dcn_response = Array2::<Real>::zeros((nat, nat));
-        rev.atomic_c6_response_into(
-            q.as_ref(),
-            dq.as_ref(),
-            &mut c6_response,
-            &mut dc6dcn_response,
-        );
+        }
+        let _ = self.ensure_pair_cache_with_grad(structure, d4_cache)?;
         let mut dedcn = Array1::zeros(nat);
-        self.accumulate_two_body_derivatives_dense(
-            structure,
-            d4_cache,
-            &c6_response,
-            &dc6dcn_response,
-            gradient,
-            Some(sigma),
-            &mut dedcn,
-        )?;
+        {
+            let rev = d4_cache.rev_factor.as_ref().expect("rev_factor checked");
+            let (values, first) = rev.charge_values(q.as_ref());
+            let dn: Vec<Real> = first
+                .iter()
+                .zip(dq.as_ref().iter())
+                .map(|(&di, &dqi)| di * dqi)
+                .collect();
+            let pairs = d4_cache
+                .pair_cache
+                .as_ref()
+                .expect("pair_cache was ensured");
+            pairs.accumulate_derivatives_with(
+                gradient,
+                Some(sigma),
+                &mut dedcn,
+                None,
+                |i, j| rev.pair_c6_deriv_response(i, j, &values, &dn),
+            );
+        }
         self.accumulate_cn_chain_rule(
             structure,
             d4_cache,

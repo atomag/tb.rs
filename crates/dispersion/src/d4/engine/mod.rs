@@ -1171,6 +1171,21 @@ impl D4Dispersion {
                 );
             }
             energies
+        } else if let Some(factors) = d4_cache.rev_factor.as_ref().filter(|_| !debug_nonsc) {
+            let (charge_scales, _) = factors.charge_values(&q0);
+            atm::atm_energies(
+                structure,
+                element_indices,
+                self.model.r4r2(),
+                &trans,
+                self.cutoff.disp3,
+                self.cutoff_widths[1],
+                atm_damping,
+                atm::AtmC6Source::RevFactors {
+                    factors,
+                    charge_scales: &charge_scales,
+                },
+            )
         } else {
             let mut c6 = Array2::zeros((nat, nat));
             if let Some(factors) = d4_cache.rev_factor.as_ref() {
@@ -1337,37 +1352,50 @@ impl D4Dispersion {
                 collect_atomwise,
                 true,
             )
+        } else if let Some(factors) = d4_cache.rev_factor.as_ref() {
+            let (charge_scales, _) = factors.charge_values(&q0);
+            atm::atm_derivatives(
+                structure,
+                element_indices,
+                self.model.r4r2(),
+                &trans,
+                self.cutoff.disp3,
+                self.cutoff_widths[1],
+                atm_damping,
+                atm::AtmC6Source::RevFactors {
+                    factors,
+                    charge_scales: &charge_scales,
+                },
+                variational,
+                collect_atomwise,
+                true,
+            )
         } else {
             let mut c6 = Array2::zeros((nat, nat));
             let mut dc6dcn = Array2::zeros((nat, nat));
-            if let Some(factors) = d4_cache.rev_factor.as_ref() {
-                let mut dc6dq_scratch = Array2::zeros((nat, nat));
-                factors.atomic_c6_into(&q0, &mut c6, Some((&mut dc6dcn, &mut dc6dq_scratch)));
-            } else {
-                let model = &self.model;
-                let shape = (model.max_reference_count(), nat, model.ncoup());
-                let mut gwvec = Array3::zeros(shape);
-                let mut gwdcn = Array3::zeros(shape);
-                let mut gwdq = Array3::zeros(shape);
-                let mut dc6dq_scratch = Array2::zeros((nat, nat));
-                model.fill_reference_weights(
-                    structure,
-                    &d4_cache.cn,
-                    &q0,
-                    &mut gwvec,
-                    Some(&mut gwdcn),
-                    Some(&mut gwdq),
-                );
-                model.fill_atomic_c6(
-                    structure,
-                    &gwvec,
-                    Some(&gwdcn),
-                    Some(&gwdq),
-                    &mut c6,
-                    Some(&mut dc6dcn),
-                    Some(&mut dc6dq_scratch),
-                );
-            }
+            let model = &self.model;
+            let shape = (model.max_reference_count(), nat, model.ncoup());
+            let mut gwvec = Array3::zeros(shape);
+            let mut gwdcn = Array3::zeros(shape);
+            let mut gwdq = Array3::zeros(shape);
+            let mut dc6dq_scratch = Array2::zeros((nat, nat));
+            model.fill_reference_weights(
+                structure,
+                &d4_cache.cn,
+                &q0,
+                &mut gwvec,
+                Some(&mut gwdcn),
+                Some(&mut gwdq),
+            );
+            model.fill_atomic_c6(
+                structure,
+                &gwvec,
+                Some(&gwdcn),
+                Some(&gwdq),
+                &mut c6,
+                Some(&mut dc6dcn),
+                Some(&mut dc6dq_scratch),
+            );
             atm::atm_derivatives(
                 structure,
                 element_indices,
@@ -1892,7 +1920,7 @@ impl D4Dispersion {
             .iter()
             .map(|p| p.map(|value| value as f32))
             .collect();
-        let kernel_matrix: Vec<f32> = factors.kernel.iter().map(|&value| value as f32).collect();
+        let kernel_matrix: Vec<f32> = factors.dense_kernel_f32();
         if charge_parameters
             .iter()
             .flatten()

@@ -232,6 +232,9 @@ trait NuclearKernel<const N: usize> {
     fn potential_jacobian(&mut self,density:&[Matrix;N])->Result<([Matrix;N],Array1<f64>)>;
     fn jacobian(&mut self, density: &[Matrix; N]) -> Result<[Matrix; N]>;
     fn contract(&mut self, density: &[Matrix; N], metric: &Matrix) -> Result<Matrix>;
+    fn shell_preconditioner_kernels(&mut self) -> Result<Vec<Matrix>> {
+        Ok(Vec::new())
+    }
 }
 
 impl NuclearKernel<1> for GxtbFockResponse<'_> {
@@ -250,6 +253,10 @@ impl NuclearKernel<1> for GxtbFockResponse<'_> {
             .explicit_nuclear_derivative_contraction(&density[0], metric)?
             .gradient)
     }
+
+    fn shell_preconditioner_kernels(&mut self) -> Result<Vec<Matrix>> {
+        GxtbFockResponse::shell_preconditioner_kernels(self)
+    }
 }
 
 impl NuclearKernel<2> for GxtbUnrestrictedFockResponse<'_> {
@@ -267,6 +274,10 @@ impl NuclearKernel<2> for GxtbUnrestrictedFockResponse<'_> {
         Ok(self
             .explicit_nuclear_derivative_contraction(density, metric)?
             .gradient)
+    }
+
+    fn shell_preconditioner_kernels(&mut self) -> Result<Vec<Matrix>> {
+        GxtbUnrestrictedFockResponse::shell_preconditioner_kernels(self)
     }
 }
 
@@ -609,11 +620,23 @@ impl SpinOrbitals {
     }
 }
 
+enum ShellPreconditioner<const N: usize> {
+    Dense(Matrix),
+    MatrixFree {
+        k_eff: Matrix,
+        nsh: usize,
+        iao_sh: Vec<usize>,
+        nao_sh: Vec<usize>,
+        ao2sh: Vec<usize>,
+        overlap_mo: [Matrix; N],
+    },
+}
+
 struct Susceptibility<const N: usize> {
     spins: [SpinOrbitals; N],
     ranges: [Range<usize>; N],
     pairs: usize,
-    shell_preconditioner: Option<Matrix>,
+    shell_preconditioner: Option<ShellPreconditioner<N>>,
 }
 
 impl<const N: usize> Susceptibility<N> {
@@ -634,55 +657,202 @@ impl<const N: usize> Susceptibility<N> {
 
     /// Invert the positive shell-charge part with the Woodbury identity.
     /// The Krylov operator still includes the complete SCC and exchange kernel.
+    /// Uses dense `Q` when `shells * pairs <= RESPONSE_CACHE_ELEMENTS`, and a
+    /// matrix-free `O(nsh^2 + nao^2)` `K_eff` representation otherwise.
     fn prepare_shell_preconditioner(
         &mut self,
         basis: &BasisSet,
         overlap: &Matrix,
         kernels: &[Matrix],
     ) -> Result<()> {
-        let shells = N * basis.nsh;
-        if self.pairs == 0 || shells.saturating_mul(self.pairs) > RESPONSE_CACHE_ELEMENTS {
+        let nsh = basis.nsh;
+        let shells = kernels.len() * nsh;
+        if self.pairs == 0 || shells == 0 {
             return Ok(());
         }
         let overlap_mo: [Matrix; N] =
             std::array::from_fn(|s| overlap.dot(&self.spins[s].coefficients));
-        let shell_projection = |channel, shell, mut target: ArrayViewMut1<'_, f64>| {
-            let ao = basis.iao_sh[shell]..basis.iao_sh[shell] + basis.nao_sh[shell];
-            for (s, spin) in self.spins.iter().enumerate() {
-                let sign = if channel == 0 || s == 0 { 1.0 } else { -1.0 };
-                let sc = &overlap_mo[s];
-                let c = &spin.coefficients;
-                let mut row = target.slice_mut(s![self.ranges[s].clone()]);
-                for (value, pair) in row.iter_mut().zip(&spin.pairs) {
-                    let (i, j) = (pair.i, pair.j);
-                    let sum: f64 = ao.clone()
-                        .map(|mu| c[[mu, i]] * sc[[mu, j]] + c[[mu, j]] * sc[[mu, i]])
-                        .sum();
-                    let factor = if i == j { 0.5 } else { 1.0 };
-                    *value = -sign * factor * pair.factor * sum;
+        if shells.saturating_mul(self.pairs) <= RESPONSE_CACHE_ELEMENTS {
+            let shell_projection = |channel, shell, mut target: ArrayViewMut1<'_, f64>| {
+                let ao = basis.iao_sh[shell]..basis.iao_sh[shell] + basis.nao_sh[shell];
+                for (s, spin) in self.spins.iter().enumerate() {
+                    let sign = if channel == 0 || s == 0 { 1.0 } else { -1.0 };
+                    let sc = &overlap_mo[s];
+                    let c = &spin.coefficients;
+                    let mut row = target.slice_mut(s![self.ranges[s].clone()]);
+                    for (value, pair) in row.iter_mut().zip(&spin.pairs) {
+                        let (i, j) = (pair.i, pair.j);
+                        let sum: f64 = ao
+                            .clone()
+                            .map(|mu| c[[mu, i]] * sc[[mu, j]] + c[[mu, j]] * sc[[mu, i]])
+                            .sum();
+                        let factor = if i == j { 0.5 } else { 1.0 };
+                        *value = -sign * factor * pair.factor * sum;
+                    }
+                    spin.remove_chemical_potential(row);
                 }
-                spin.remove_chemical_potential(row);
+            };
+            let mut projection = Matrix::zeros((shells, self.pairs));
+            for (channel, kernel) in kernels.iter().enumerate() {
+                let mut block = Matrix::zeros((nsh, self.pairs));
+                for (shell, row) in block.rows_mut().into_iter().enumerate() {
+                    shell_projection(channel, shell, row);
+                }
+                let (values, vectors) = crate::lapack::eigenvalues_eigenvectors(kernel)?;
+                let sqrt = values.mapv(|v| v.max(0.0).sqrt());
+                let start = channel * nsh;
+                projection
+                    .slice_mut(s![start..start + nsh, ..])
+                    .assign(&((&vectors * &sqrt).t().dot(&block)));
             }
-        };
-        let mut projection = Matrix::zeros((shells, self.pairs));
-        for (channel, kernel) in kernels.iter().enumerate() {
-            let mut block = Matrix::zeros((basis.nsh, self.pairs));
-            for (shell, row) in block.rows_mut().into_iter().enumerate() {
-                shell_projection(channel, shell, row);
-            }
-            let (values, vectors) = crate::lapack::eigenvalues_eigenvectors(kernel)?;
-            let sqrt = values.mapv(|v| v.max(0.0).sqrt());
-            let start = channel * basis.nsh;
-            projection.slice_mut(s![start..start + basis.nsh, ..])
-                .assign(&((&vectors * &sqrt).t().dot(&block)));
+            // Q = (I + B Bᵀ)⁻¹/² B, up to an orthogonal rotation of its rows.
+            // The preconditioner is I - Qᵀ Q.
+            let mut gram = projection.dot(&projection.t());
+            gram.diag_mut().mapv_inplace(|v| v + 1.0);
+            let (values, vectors) = crate::lapack::eigenvalues_eigenvectors(&gram)?;
+            let inverse_sqrt = values.mapv(|v| v.max(1.0).sqrt().recip());
+            self.shell_preconditioner = Some(ShellPreconditioner::Dense(
+                (&vectors * &inverse_sqrt).t().dot(&projection),
+            ));
+            return Ok(());
         }
-        // Q = (I + B Bᵀ)⁻¹/² B, up to an orthogonal rotation of its rows.
-        // The preconditioner is I - Qᵀ Q.
-        let mut gram = projection.dot(&projection.t());
+
+        // Matrix-free path: build `chi0_s = P_s P_s^T` (`nsh x nsh`) per spin in pair batches,
+        // avoiding any `O(shells * pairs)` allocation.
+        let mut chi0_spin: [Matrix; N] = std::array::from_fn(|_| Matrix::zeros((nsh, nsh)));
+        const PAIR_BATCH: usize = 2048;
+        for (s, spin) in self.spins.iter().enumerate() {
+            let sc = &overlap_mo[s];
+            let c = &spin.coefficients;
+            // Collect off-diagonal pairs in batches; diagonal pairs (kT > 0) together for chem-pot removal.
+            let mut diag_indices = Vec::new();
+            let mut off_indices = Vec::new();
+            for (idx, p) in spin.pairs.iter().enumerate() {
+                if p.i == p.j {
+                    diag_indices.push(idx);
+                } else {
+                    off_indices.push(idx);
+                }
+            }
+            let mut blk = Matrix::zeros((nsh, PAIR_BATCH.min(off_indices.len().max(1))));
+            for chunk in off_indices.chunks(PAIR_BATCH) {
+                let mut view = blk.slice_mut(s![.., ..chunk.len()]);
+                for (col, &p_idx) in chunk.iter().enumerate() {
+                    let pair = &spin.pairs[p_idx];
+                    let (i, j) = (pair.i, pair.j);
+                    for sh in 0..nsh {
+                        let ao0 = basis.iao_sh[sh];
+                        let ao1 = ao0 + basis.nao_sh[sh];
+                        let mut sum = 0.0;
+                        for mu in ao0..ao1 {
+                            sum += c[[mu, i]] * sc[[mu, j]] + c[[mu, j]] * sc[[mu, i]];
+                        }
+                        view[[sh, col]] = -pair.factor * sum;
+                    }
+                }
+                algebra::blas::gemm_update_into(
+                    view.view(),
+                    view.t(),
+                    chi0_spin[s].view_mut(),
+                    1.0,
+                    1.0,
+                )
+                .map_err(|e| Error::Linalg(e.to_string()))?;
+            }
+            if !diag_indices.is_empty() {
+                let mut dblk = Matrix::zeros((nsh, diag_indices.len()));
+                for sh in 0..nsh {
+                    let ao0 = basis.iao_sh[sh];
+                    let ao1 = ao0 + basis.nao_sh[sh];
+                    let mut weighted = 0.0;
+                    for (col, &p_idx) in diag_indices.iter().enumerate() {
+                        let pair = &spin.pairs[p_idx];
+                        let i = pair.i;
+                        let mut sum = 0.0;
+                        for mu in ao0..ao1 {
+                            sum += c[[mu, i]] * sc[[mu, i]];
+                        }
+                        let val = -pair.factor * sum;
+                        dblk[[sh, col]] = val;
+                        weighted += pair.factor * val;
+                    }
+                    let shift = weighted / spin.slope_sum;
+                    for (col, &p_idx) in diag_indices.iter().enumerate() {
+                        dblk[[sh, col]] -= spin.pairs[p_idx].factor * shift;
+                    }
+                }
+                algebra::blas::gemm_update_into(
+                    dblk.view(),
+                    dblk.t(),
+                    chi0_spin[s].view_mut(),
+                    1.0,
+                    1.0,
+                )
+                .map_err(|e| Error::Linalg(e.to_string()))?;
+            }
+        }
+
+        // Assemble coupled channel susceptibility `chi0` (`shells x shells`).
+        let mut chi0 = Matrix::zeros((shells, shells));
+        for c0 in 0..kernels.len() {
+            for c1 in 0..kernels.len() {
+                let mut block = Matrix::zeros((nsh, nsh));
+                for s in 0..N {
+                    let sign0 = if c0 == 0 || s == 0 { 1.0 } else { -1.0 };
+                    let sign1 = if c1 == 0 || s == 0 { 1.0 } else { -1.0 };
+                    block.scaled_add(sign0 * sign1, &chi0_spin[s]);
+                }
+                chi0.slice_mut(s![c0 * nsh..(c0 + 1) * nsh, c1 * nsh..(c1 + 1) * nsh])
+                    .assign(&block);
+            }
+        }
+
+        // Factor positive-semidefinite part of each channel kernel into block-diagonal `L` (`shells x r`).
+        let mut l_cols: Vec<(usize, Array1<f64>)> = Vec::new();
+        for (channel, kernel) in kernels.iter().enumerate() {
+            let sym = (kernel + &kernel.t()) * 0.5;
+            let (values, vectors) = crate::lapack::eigenvalues_eigenvectors(&sym)?;
+            for (k, &v) in values.iter().enumerate() {
+                if v > 1e-12 {
+                    l_cols.push((channel, &vectors.column(k) * v.sqrt()));
+                }
+            }
+        }
+        if l_cols.is_empty() {
+            return Ok(());
+        }
+        let r = l_cols.len();
+        let mut l_mat = Matrix::zeros((shells, r));
+        for (col, (channel, vec)) in l_cols.iter().enumerate() {
+            l_mat
+                .slice_mut(s![channel * nsh..(channel + 1) * nsh, col])
+                .assign(vec);
+        }
+        let mut gram = l_mat.t().dot(&chi0.dot(&l_mat));
         gram.diag_mut().mapv_inplace(|v| v + 1.0);
-        let (values, vectors) = crate::lapack::eigenvalues_eigenvectors(&gram)?;
-        let inverse_sqrt = values.mapv(|v| v.max(1.0).sqrt().recip());
-        self.shell_preconditioner = Some((&vectors * &inverse_sqrt).t().dot(&projection));
+        let gram_sym = (&gram + &gram.t()) * 0.5;
+        let (g_vals, g_vecs) = crate::lapack::eigenvalues_eigenvectors(&gram_sym)?;
+        let g_inv_sqrt = g_vals.mapv(|v| v.max(1.0).sqrt().recip());
+        let l_u = l_mat.dot(&g_vecs);
+        let mut l_tilde = Matrix::zeros((shells, r));
+        for col in 0..r {
+            let scale = g_inv_sqrt[col];
+            for row in 0..shells {
+                l_tilde[[row, col]] = l_u[[row, col]] * scale;
+            }
+        }
+        let k_eff = l_tilde.dot(&l_tilde.t());
+        if k_eff.iter().any(|x| !x.is_finite()) {
+            return Ok(());
+        }
+        self.shell_preconditioner = Some(ShellPreconditioner::MatrixFree {
+            k_eff,
+            nsh,
+            iao_sh: basis.iao_sh.clone(),
+            nao_sh: basis.nao_sh.clone(),
+            ao2sh: basis.ao2sh.clone(),
+            overlap_mo,
+        });
         Ok(())
     }
 
@@ -787,7 +957,138 @@ impl<const N: usize> Susceptibility<N> {
 
     fn precondition(&self, v: &Matrix) -> Matrix {
         match &self.shell_preconditioner {
-            Some(q) => v - &q.t().dot(&q.dot(v)),
+            Some(ShellPreconditioner::Dense(q)) => v - &q.t().dot(&q.dot(v)),
+            Some(ShellPreconditioner::MatrixFree {
+                k_eff,
+                nsh,
+                iao_sh,
+                nao_sh,
+                ao2sh,
+                overlap_mo,
+            }) => {
+                let nsh = *nsh;
+                let channels = k_eff.nrows() / nsh;
+                let ncols = v.ncols();
+                let mut q_chan = Matrix::zeros((channels * nsh, ncols));
+                for col in 0..ncols {
+                    let mut dq_spin: [Array1<f64>; N] = std::array::from_fn(|_| Array1::zeros(nsh));
+                    for (s, spin) in self.spins.iter().enumerate() {
+                        let u = v.slice(s![self.ranges[s].clone(), col]);
+                        let sc = &overlap_mo[s];
+                        let c = &spin.coefficients;
+                        if let Some(split) = spin.occupied_virtual_split {
+                            let nv = c.ncols() - split;
+                            let mut u_mat = Matrix::zeros((nv, split));
+                            for (p, &val) in spin.pairs.iter().zip(u.iter()) {
+                                u_mat[[p.j - split, p.i]] = p.factor * val;
+                            }
+                            let c_o = c.slice(s![.., ..split]);
+                            let c_v = c.slice(s![.., split..]);
+                            let sc_o = sc.slice(s![.., ..split]);
+                            let sc_v = sc.slice(s![.., split..]);
+                            let x = algebra::blas::gemm_views(c_v, u_mat.view())
+                                .expect("compatible preconditioner C_v * U");
+                            let y = algebra::blas::gemm_views(sc_v, u_mat.view())
+                                .expect("compatible preconditioner SC_v * U");
+                            for sh in 0..nsh {
+                                let ao0 = iao_sh[sh];
+                                let ao1 = ao0 + nao_sh[sh];
+                                let mut sum = 0.0;
+                                for mu in ao0..ao1 {
+                                    for i in 0..split {
+                                        sum += x[[mu, i]] * sc_o[[mu, i]]
+                                            + y[[mu, i]] * c_o[[mu, i]];
+                                    }
+                                }
+                                dq_spin[s][sh] = -sum;
+                            }
+                        } else {
+                            let d_mo = spin.response_density_mo(u);
+                            let x = algebra::blas::gemm_views(c.view(), d_mo.view())
+                                .expect("compatible preconditioner C * D");
+                            let nao_cols = c.ncols();
+                            for sh in 0..nsh {
+                                let ao0 = iao_sh[sh];
+                                let ao1 = ao0 + nao_sh[sh];
+                                let mut sum = 0.0;
+                                for mu in ao0..ao1 {
+                                    for i in 0..nao_cols {
+                                        sum += x[[mu, i]] * sc[[mu, i]];
+                                    }
+                                }
+                                dq_spin[s][sh] = -sum;
+                            }
+                        }
+                    }
+                    for ch in 0..channels {
+                        let mut dst = q_chan.slice_mut(s![ch * nsh..(ch + 1) * nsh, col]);
+                        for s in 0..N {
+                            let sign = if ch == 0 || s == 0 { 1.0 } else { -1.0 };
+                            dst.scaled_add(sign, &dq_spin[s]);
+                        }
+                    }
+                }
+                let v_chan = k_eff.dot(&q_chan);
+                let mut out = v.clone();
+                for col in 0..ncols {
+                    for (s, spin) in self.spins.iter().enumerate() {
+                        let mut v_s = Array1::<f64>::zeros(nsh);
+                        for ch in 0..channels {
+                            let sign = if ch == 0 || s == 0 { 1.0 } else { -1.0 };
+                            v_s.scaled_add(sign, &v_chan.slice(s![ch * nsh..(ch + 1) * nsh, col]));
+                        }
+                        let sc = &overlap_mo[s];
+                        let c = &spin.coefficients;
+                        let nao = c.nrows();
+                        let mut target = out.slice_mut(s![self.ranges[s].clone(), col]);
+                        if let Some(split) = spin.occupied_virtual_split {
+                            let c_o = c.slice(s![.., ..split]);
+                            let c_v = c.slice(s![.., split..]);
+                            let sc_o = sc.slice(s![.., ..split]);
+                            let sc_v = sc.slice(s![.., split..]);
+                            let mut v_sc_o = Matrix::zeros((nao, split));
+                            let mut v_c_o = Matrix::zeros((nao, split));
+                            for mu in 0..nao {
+                                let vm = v_s[ao2sh[mu]];
+                                for i in 0..split {
+                                    v_sc_o[[mu, i]] = vm * sc_o[[mu, i]];
+                                    v_c_o[[mu, i]] = vm * c_o[[mu, i]];
+                                }
+                            }
+                            let w1 = algebra::blas::gemm_views(c_v.t(), v_sc_o.view())
+                                .expect("compatible preconditioner C_v^T * vSC_o");
+                            let w2 = algebra::blas::gemm_views(sc_v.t(), v_c_o.view())
+                                .expect("compatible preconditioner SC_v^T * vC_o");
+                            for (dst, p) in target.iter_mut().zip(&spin.pairs) {
+                                let (a, i) = (p.j - split, p.i);
+                                // P^T v_s has negative sign, so `v - P^T (K_eff P v)` adds `+p.factor * (w1 + w2)`.
+                                *dst += p.factor * (w1[[a, i]] + w2[[a, i]]);
+                            }
+                        } else {
+                            let nmo = c.ncols();
+                            let mut v_sc = Matrix::zeros((nao, nmo));
+                            let mut v_c = Matrix::zeros((nao, nmo));
+                            for mu in 0..nao {
+                                let vm = v_s[ao2sh[mu]];
+                                for i in 0..nmo {
+                                    v_sc[[mu, i]] = vm * sc[[mu, i]];
+                                    v_c[[mu, i]] = vm * c[[mu, i]];
+                                }
+                            }
+                            let w1 = algebra::blas::gemm_views(c.t(), v_sc.view())
+                                .expect("compatible preconditioner C^T * vSC");
+                            let w2 = algebra::blas::gemm_views(sc.t(), v_c.view())
+                                .expect("compatible preconditioner SC^T * vC");
+                            let f_mo = (&w1 + &w2) * 0.5;
+                            let mut corr = Array1::<f64>::zeros(spin.pairs.len());
+                            spin.add_perturbation(&f_mo, corr.view_mut());
+                            spin.remove_chemical_potential(corr.view_mut());
+                            target.scaled_add(1.0, &corr);
+                        }
+                    }
+                }
+                out
+            }
             None => v.clone(),
         }
     }
@@ -902,7 +1203,11 @@ fn field_response<const N: usize>(
     spins: [SpinOrbitals; N],
     dipole: DipoleResponse,
 ) -> Result<(MolecularPolarizability, Matrix)> {
-    let response = Susceptibility::new(spins);
+    let mut response = Susceptibility::new(spins);
+    let shell_kernels = kernel.shell_preconditioner_kernels()?;
+    if !shell_kernels.is_empty() {
+        response.prepare_shell_preconditioner(calc.basis(), calc.overlap()?, &shell_kernels)?;
+    }
     let mut derivatives = dipole.derivatives;
     let dof = derivatives.nrows();
     group.log(0, group.fields.0.len(), 0);
@@ -952,7 +1257,7 @@ fn nuclear_properties<const N: usize>(
     links: Option<berry::Links>,
 ) -> Result<NuclearOrbitalResponse> {
     let spins = if let Some(mode) = raman {
-        let response = Susceptibility::new(spins);
+        let mut response = Susceptibility::new(spins);
         if let Some(mut links) = links {
             let overlap = calculation.overlap()?;
             let mut operators = links
@@ -975,6 +1280,14 @@ fn nuclear_properties<const N: usize>(
         }
         let dipole = dipole.as_mut().expect("electric perturbation");
         let (alpha, fields) = kernel.with_interactions(cache, |op| {
+            let shell_kernels = op.shell_preconditioner_kernels()?;
+            if !shell_kernels.is_empty() {
+                response.prepare_shell_preconditioner(
+                    calculation.basis(),
+                    calculation.overlap()?,
+                    &shell_kernels,
+                )?;
+            }
             response.spin_field_response(op, calculation, &group, |s, b| dipole.operator(s, b))
         })?;
         let weights = if matches!(mode, RamanMode::BornNuclear | RamanMode::BornField) {

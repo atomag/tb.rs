@@ -805,8 +805,56 @@ impl PairCache {
     }
 
     /// Direct two-body gradient, optional virial `sigma`, and `dedcn` from
-    /// precomputed dense `c6` and `dc6dcn` (used by `RevD4Factors`, multi-coupling
-    /// D4S, and response/debug paths).
+    /// an on-the-fly pair `(c6_ij, dc6dcn_ij, dc6dcn_ji)` callback (zero `N^2` storage).
+    pub(super) fn accumulate_derivatives_with(
+        &self,
+        gradient: &mut Array2<Real>,
+        sigma: Option<&mut Array2<Real>>,
+        dedcn: &mut Array1<Real>,
+        split_debug: Option<&mut PairSplitDebug>,
+        pair_c6: impl Fn(usize, usize) -> (Real, Real, Real) + Sync,
+    ) {
+        debug_assert!(self.has_grad);
+        if self.half_j.is_empty() {
+            return;
+        }
+        let compute_sigma = sigma.is_some();
+        let mut sig = [0.0; 6];
+
+        if let Some(split) = split_debug {
+            self.accumulate_derivatives_core::<true, true>(
+                gradient,
+                &mut sig,
+                dedcn,
+                Some(split),
+                pair_c6,
+            );
+        } else if compute_sigma {
+            self.accumulate_derivatives_core::<true, false>(
+                gradient,
+                &mut sig,
+                dedcn,
+                None,
+                pair_c6,
+            );
+        } else {
+            self.accumulate_derivatives_core::<false, false>(
+                gradient,
+                &mut sig,
+                dedcn,
+                None,
+                pair_c6,
+            );
+        }
+
+        if let Some(sigma_out) = sigma {
+            add_symmetric_sigma(sigma_out, sig);
+        }
+    }
+
+    /// Direct two-body gradient, optional virial `sigma`, and `dedcn` from
+    /// precomputed dense `c6` and `dc6dcn` (used by multi-coupling
+    /// D4S and debug paths).
     pub(super) fn accumulate_derivatives_dense(
         &self,
         c6: &Array2<Real>,

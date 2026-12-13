@@ -65,15 +65,51 @@ use ndarray::{s, Array1, Array2};
 mod nuclear;
 pub use nuclear::{NuclearEnergyTerm, NuclearOrbitalResponse};
 
+/// Shell-space SCC Hessian inputs for exact matrix-free Woodbury CPKS preconditioning.
+#[derive(Debug, Clone)]
+pub struct ShellPreconditionerInputs {
+    /// Starting AO index of each shell (`len == nsh`).
+    pub iao_sh: Vec<usize>,
+    /// Number of AOs in each shell (`len == nsh`).
+    pub nao_sh: Vec<usize>,
+    /// Owning shell index of each AO (`len == nao`).
+    pub ao2sh: Vec<usize>,
+    /// AO overlap matrix (`nao x nao`).
+    pub overlap: Array2<Real>,
+    /// Symmetric `(nsh, nsh)` shell-charge SCC Hessian `dV_sh / dq_sh`.
+    pub shell_hessian: Array2<Real>,
+}
+
 /// Fock Jacobian-vector product `dF/dP . dP` for a fixed reference density.
 pub trait FockJacobian {
     /// Apply the Jacobian to a symmetric AO density change.
     fn apply_jacobian(&mut self, d_density: &Array2<Real>) -> Result<Array2<Real>>;
+
+    /// Optional shell-space SCC Hessian for exact Woodbury CPKS preconditioning.
+    fn scc_shell_preconditioner_inputs(&mut self) -> Result<Option<ShellPreconditionerInputs>> {
+        Ok(None)
+    }
 }
 
 impl FockJacobian for crate::xtb::gxtb::GxtbFockResponse<'_> {
     fn apply_jacobian(&mut self, d_density: &Array2<Real>) -> Result<Array2<Real>> {
         self.apply(d_density)
+    }
+
+    fn scc_shell_preconditioner_inputs(&mut self) -> Result<Option<ShellPreconditionerInputs>> {
+        let mut kernels = self.shell_preconditioner_kernels()?;
+        let Some(shell_hessian) = kernels.pop() else {
+            return Ok(None);
+        };
+        let basis = self.basis();
+        let overlap = self.overlap_ref()?.clone();
+        Ok(Some(ShellPreconditionerInputs {
+            iao_sh: basis.iao_sh.clone(),
+            nao_sh: basis.nao_sh.clone(),
+            ao2sh: basis.ao2sh.clone(),
+            overlap,
+            shell_hessian,
+        }))
     }
 }
 
@@ -144,6 +180,170 @@ pub struct OrbitalAdjoint {
     pub residual: Real,
 }
 
+/// Cached matrix-free Woodbury preconditioner `(D + M^T H_sh^+ M)^{-1}` in `O(nsh^2 + nao^2)` memory.
+struct WoodburyShellPreconditioner {
+    d_inv: Array2<Real>,
+    k_eff: Array2<Real>,
+    c_o: Array2<Real>,
+    c_v: Array2<Real>,
+    sc_o: Array2<Real>,
+    sc_v: Array2<Real>,
+    iao_sh: Vec<usize>,
+    nao_sh: Vec<usize>,
+    ao2sh: Vec<usize>,
+}
+
+impl WoodburyShellPreconditioner {
+    fn build(
+        c: &Array2<Real>,
+        eps: &Array1<Real>,
+        nocc: usize,
+        inputs: ShellPreconditionerInputs,
+    ) -> Result<Option<Self>> {
+        let nao = c.nrows();
+        let nv = nao - nocc;
+        let nsh = inputs.iao_sh.len();
+        if nsh == 0 || nv == 0 || nocc == 0 || inputs.shell_hessian.dim() != (nsh, nsh) {
+            return Ok(None);
+        }
+        let c_o = c.slice(s![.., ..nocc]).to_owned();
+        let c_v = c.slice(s![.., nocc..]).to_owned();
+        let sc_o = inputs.overlap.dot(&c_o);
+        let sc_v = inputs.overlap.dot(&c_v);
+
+        let d_inv = Array2::from_shape_fn((nv, nocc), |(a, i)| {
+            1.0 / (eps[nocc + a] - eps[i]).max(1e-3)
+        });
+        let d_inv_sqrt = d_inv.mapv(Real::sqrt);
+
+        // Build `chi_0 = M diag(D^{-1}) M^T` (`nsh x nsh`) in occupied-orbital batches,
+        // avoiding any `O(nsh * nv * nocc)` allocation.
+        let mut chi0 = Array2::<Real>::zeros((nsh, nsh));
+        let batch_occ = 16usize.min(nocc).max(1);
+        let mut m_blk = Array2::<Real>::zeros((nsh, batch_occ * nv));
+        for occ_start in (0..nocc).step_by(batch_occ) {
+            let occ_end = (occ_start + batch_occ).min(nocc);
+            let width = (occ_end - occ_start) * nv;
+            let mut blk = m_blk.slice_mut(s![.., ..width]);
+            for (local_i, i) in (occ_start..occ_end).enumerate() {
+                let col0 = local_i * nv;
+                for s in 0..nsh {
+                    let ao0 = inputs.iao_sh[s];
+                    let ao1 = ao0 + inputs.nao_sh[s];
+                    for a in 0..nv {
+                        let mut sum = 0.0;
+                        for mu in ao0..ao1 {
+                            sum += c_v[[mu, a]] * sc_o[[mu, i]] + sc_v[[mu, a]] * c_o[[mu, i]];
+                        }
+                        blk[[s, col0 + a]] = sum * d_inv_sqrt[[a, i]];
+                    }
+                }
+            }
+            algebra::blas::gemm_update_into(blk.view(), blk.t(), chi0.view_mut(), 1.0, 1.0)
+                .map_err(|e| Error::Linalg(e.to_string()))?;
+        }
+
+        // Factor the positive-semidefinite part `H_sh^+ = L L^T`.
+        let h_sym = (&inputs.shell_hessian + &inputs.shell_hessian.t()) * 0.5;
+        let (h_vals, h_vecs) = crate::lapack::eigenvalues_eigenvectors(&h_sym)?;
+        let pos_cols: Vec<usize> = h_vals
+            .iter()
+            .enumerate()
+            .filter_map(|(k, &v)| (v > 1e-12).then_some(k))
+            .collect();
+        if pos_cols.is_empty() {
+            return Ok(None);
+        }
+        let r = pos_cols.len();
+        let mut l_mat = Array2::<Real>::zeros((nsh, r));
+        for (col, &k) in pos_cols.iter().enumerate() {
+            let scale = h_vals[k].sqrt();
+            for s in 0..nsh {
+                l_mat[[s, col]] = h_vecs[[s, k]] * scale;
+            }
+        }
+
+        // Invert `G = I + L^T chi_0 L` (`r x r`, SPD with eigenvalues >= 1) and form
+        // `K_eff = L G^{-1} L^T` (`nsh x nsh`).
+        let chi_l = chi0.dot(&l_mat);
+        let mut gram = l_mat.t().dot(&chi_l);
+        gram.diag_mut().mapv_inplace(|v| v + 1.0);
+        let gram_sym = (&gram + &gram.t()) * 0.5;
+        let (g_vals, g_vecs) = crate::lapack::eigenvalues_eigenvectors(&gram_sym)?;
+        let g_inv_sqrt = g_vals.mapv(|v| v.max(1.0).sqrt().recip());
+        let l_u = l_mat.dot(&g_vecs);
+        let mut l_tilde = Array2::<Real>::zeros((nsh, r));
+        for col in 0..r {
+            let s = g_inv_sqrt[col];
+            for row in 0..nsh {
+                l_tilde[[row, col]] = l_u[[row, col]] * s;
+            }
+        }
+        let k_eff = l_tilde.dot(&l_tilde.t());
+        if k_eff.iter().any(|x| !x.is_finite()) {
+            return Ok(None);
+        }
+
+        Ok(Some(Self {
+            d_inv,
+            k_eff,
+            c_o,
+            c_v,
+            sc_o,
+            sc_v,
+            iao_sh: inputs.iao_sh,
+            nao_sh: inputs.nao_sh,
+            ao2sh: inputs.ao2sh,
+        }))
+    }
+
+    fn apply(&self, r_ov: &Array2<Real>) -> Array2<Real> {
+        let z0 = &self.d_inv * r_ov;
+        let nao = self.c_o.nrows();
+        let nocc = self.c_o.ncols();
+        let nsh = self.iao_sh.len();
+
+        // q = M * z0 (`nsh`)
+        let x = self.c_v.dot(&z0);
+        let y = self.sc_v.dot(&z0);
+        let mut q = Array1::<Real>::zeros(nsh);
+        for s in 0..nsh {
+            let ao0 = self.iao_sh[s];
+            let ao1 = ao0 + self.nao_sh[s];
+            let mut sum = 0.0;
+            for mu in ao0..ao1 {
+                for i in 0..nocc {
+                    sum += x[[mu, i]] * self.sc_o[[mu, i]] + y[[mu, i]] * self.c_o[[mu, i]];
+                }
+            }
+            q[s] = sum;
+        }
+
+        // v = K_eff * q (`nsh`)
+        let v = self.k_eff.dot(&q);
+
+        // w = M^T * v (`nv x nocc`)
+        let mut v_sc_o = Array2::<Real>::zeros((nao, nocc));
+        let mut v_c_o = Array2::<Real>::zeros((nao, nocc));
+        for mu in 0..nao {
+            let vm = v[self.ao2sh[mu]];
+            for i in 0..nocc {
+                v_sc_o[[mu, i]] = vm * self.sc_o[[mu, i]];
+                v_c_o[[mu, i]] = vm * self.c_o[[mu, i]];
+            }
+        }
+        let w = self.c_v.t().dot(&v_sc_o) + self.sc_v.t().dot(&v_c_o);
+
+        // z = z0 - D^{-1} * w
+        let mut z = z0;
+        ndarray::Zip::from(&mut z)
+            .and(&self.d_inv)
+            .and(&w)
+            .for_each(|z, &d, &w| *z -= d * w);
+        z
+    }
+}
+
 /// Canonical orbitals of one converged closed-shell state plus its Fock Jacobian.
 pub struct ClosedShellOrbitalResponse<J: FockJacobian> {
     jacobian: J,
@@ -151,6 +351,7 @@ pub struct ClosedShellOrbitalResponse<J: FockJacobian> {
     eps: Array1<Real>,
     nocc: usize,
     jacobian_products: usize,
+    shell_preconditioner: Option<Option<WoodburyShellPreconditioner>>,
 }
 
 fn symmetrize(m: &Array2<Real>) -> Array2<Real> {
@@ -211,7 +412,14 @@ impl<J: FockJacobian> ClosedShellOrbitalResponse<J> {
                 eps[nocc] - eps[nocc - 1]
             )));
         }
-        Ok(Self { jacobian, c, eps, nocc, jacobian_products: 0 })
+        Ok(Self {
+            jacobian,
+            c,
+            eps,
+            nocc,
+            jacobian_products: 0,
+            shell_preconditioner: None,
+        })
     }
 
     /// Orbital coefficients (`n x n`, columns are orbitals).
@@ -280,6 +488,20 @@ impl<J: FockJacobian> ClosedShellOrbitalResponse<J> {
         rhs: &Array2<Real>,
         options: &CpksOptions,
     ) -> Result<(Array2<Real>, usize, Real)> {
+        if self.shell_preconditioner.is_none() {
+            let built = match self.jacobian.scc_shell_preconditioner_inputs()? {
+                Some(inputs) => {
+                    WoodburyShellPreconditioner::build(&self.c, &self.eps, self.nocc, inputs)?
+                }
+                None => None,
+            };
+            self.shell_preconditioner = Some(built);
+        }
+        if let Some(woodbury) = self.shell_preconditioner.take().flatten() {
+            let res = solve_cp_response(rhs, options, |x| woodbury.apply(x), |x| self.apply_a(x));
+            self.shell_preconditioner = Some(Some(woodbury));
+            return res;
+        }
         let no = self.nocc;
         let precond = Array2::from_shape_fn(rhs.raw_dim(), |(a, i)| {
             1.0 / (self.eps[no + a] - self.eps[i]).max(1e-3)

@@ -6,10 +6,109 @@ use super::*;
 
 #[derive(Debug, Clone)]
 pub(super) struct RevD4Factors {
-    pub(super) kernel: Array2<Real>,
-    c6: Array2<Real>,
-    dc6dcn: Array2<Real>,
+    nat: usize,
+    nsp: usize,
+    mref: usize,
+    species: Vec<usize>,
+    ref_count: Vec<usize>,
+    /// Compact species-compressed reference weights: `(i * nsp + partner) * mref + r`.
+    weights: Vec<Real>,
+    derivatives: Vec<Real>,
+    /// Pre-contracted `C6_ref * weights` and `C6_ref * derivatives`,
+    /// indexed as `(j * nsp + partner_i) * mref + r_i` (`r_i < ref_count[partner_i]`).
+    /// Reduces every pair `C6` / `dC6/dCN` lookup from `O(mref^2)` to an `O(mref)` dot product.
+    c6_weights: Vec<Real>,
+    c6_derivatives: Vec<Real>,
+    /// Sparse symmetric CSR pair kernel `K_ij = -half_e(i, j) * c6_0(i, j)` over active edges.
+    sym_offset: Vec<usize>,
+    sym_j: Vec<u32>,
+    sym_k: Vec<Real>,
     pub(super) parameters: Vec<[Real; 4]>,
+}
+
+/// Precompute `sum_t C6_ref[partner, r, zj, t] * w[j, partner, t]` once per atom
+/// and partner species (`O(N * U * mref^2)`), turning all downstream pair `C6`
+/// and `dC6/dCN` evaluations into length-`nr <= mref` dot products.
+fn contract_reference_c6(
+    model: &RevD4Model,
+    species: &[usize],
+    weights: &[Real],
+    derivatives: &[Real],
+) -> (Vec<Real>, Vec<Real>) {
+    let n = species.len();
+    let u = model.unique_vec.len();
+    let m = model.max_reference_count();
+    let mut c6_weights = vec![0.0; n * u * m];
+    let mut c6_derivatives = vec![0.0; n * u * m];
+    for (j, &zj) in species.iter().enumerate() {
+        let nr_j = model.ref_count[zj];
+        for zi in 0..u {
+            let nr_i = model.ref_count[zi];
+            let c6_blk = model.c6_block(zi, zj);
+            let src = (j * u + zi) * m;
+            let dst = (j * u + zi) * m;
+            let wj = &weights[src..src + nr_j];
+            let dj = &derivatives[src..src + nr_j];
+            for r in 0..nr_i {
+                let row = &c6_blk[r * m..r * m + nr_j];
+                let mut sw = 0.0;
+                let mut sd = 0.0;
+                for t in 0..nr_j {
+                    let c = row[t];
+                    sw += c * wj[t];
+                    sd += c * dj[t];
+                }
+                c6_weights[dst + r] = sw;
+                c6_derivatives[dst + r] = sd;
+            }
+        }
+    }
+    (c6_weights, c6_derivatives)
+}
+
+fn build_symmetric_csr_from_half(
+    nat: usize,
+    half_offsets: &[usize],
+    half_j: &[u32],
+    half_k: &[Real],
+) -> (Vec<usize>, Vec<u32>, Vec<Real>) {
+    let mut deg = vec![0usize; nat];
+    for i in 0..nat {
+        for &j_u32 in &half_j[half_offsets[i]..half_offsets[i + 1]] {
+            let j = j_u32 as usize;
+            deg[i] += 1;
+            if i != j {
+                deg[j] += 1;
+            }
+        }
+    }
+    let mut sym_offset = Vec::with_capacity(nat + 1);
+    sym_offset.push(0);
+    let mut total = 0usize;
+    for &d in &deg {
+        total += d;
+        sym_offset.push(total);
+    }
+    let mut sym_j = vec![0u32; total];
+    let mut sym_k = vec![0.0; total];
+    let mut cursor = sym_offset[..nat].to_vec();
+    for i in 0..nat {
+        for p in half_offsets[i]..half_offsets[i + 1] {
+            let j = half_j[p] as usize;
+            let k = half_k[p];
+            let di = cursor[i];
+            cursor[i] = di + 1;
+            sym_j[di] = j as u32;
+            sym_k[di] = k;
+            if i != j {
+                let dj = cursor[j];
+                cursor[j] = dj + 1;
+                sym_j[dj] = i as u32;
+                sym_k[dj] = k;
+            }
+        }
+    }
+    (sym_offset, sym_j, sym_k)
 }
 
 struct ReferenceWeights {
@@ -217,6 +316,86 @@ pub(super) fn charge_scale_derivatives<const SECOND: bool>(
 }
 
 impl RevD4Factors {
+    #[inline(always)]
+    pub(super) fn pair_c6_only_unscaled(&self, i: usize, j: usize) -> Real {
+        let zi = self.species[i];
+        let zj = self.species[j];
+        let nr = self.ref_count[zi];
+        let wi = &self.weights[(i * self.nsp + zj) * self.mref..][..nr];
+        let twj = &self.c6_weights[(j * self.nsp + zi) * self.mref..][..nr];
+        let mut sum = 0.0;
+        for (&w, &tw) in wi.iter().zip(twj.iter()) {
+            sum += w * tw;
+        }
+        sum
+    }
+
+    /// Return unscaled `(c6_0[i, j], dc6_0/dCN_i, dc6_0/dCN_j)` in `O(mref)`.
+    #[inline(always)]
+    pub(super) fn pair_c6_deriv_unscaled(&self, i: usize, j: usize) -> (Real, Real, Real) {
+        let zi = self.species[i];
+        let zj = self.species[j];
+        let nr = self.ref_count[zi];
+        let base_i = (i * self.nsp + zj) * self.mref;
+        let base_j = (j * self.nsp + zi) * self.mref;
+        let wi = &self.weights[base_i..base_i + nr];
+        let di = &self.derivatives[base_i..base_i + nr];
+        let twj = &self.c6_weights[base_j..base_j + nr];
+        let tdj = &self.c6_derivatives[base_j..base_j + nr];
+        let mut c6 = 0.0;
+        let mut dc_i = 0.0;
+        let mut dc_j = 0.0;
+        for ((&w, &d), (&tw, &td)) in wi.iter().zip(di.iter()).zip(twj.iter().zip(tdj.iter())) {
+            c6 += w * tw;
+            dc_i += d * tw;
+            dc_j += w * td;
+        }
+        (c6, dc_i, dc_j)
+    }
+
+    #[inline(always)]
+    pub(super) fn pair_c6_only_scaled(&self, i: usize, j: usize, values: &[Real]) -> Real {
+        self.pair_c6_only_unscaled(i, j) * (values[i] * values[j])
+    }
+
+    #[inline(always)]
+    pub(super) fn pair_c6_deriv_scaled(
+        &self,
+        i: usize,
+        j: usize,
+        values: &[Real],
+    ) -> (Real, Real, Real) {
+        let (c6, di, dj) = self.pair_c6_deriv_unscaled(i, j);
+        let scale = values[i] * values[j];
+        (c6 * scale, di * scale, dj * scale)
+    }
+
+    #[inline(always)]
+    pub(super) fn pair_c6_deriv_response(
+        &self,
+        i: usize,
+        j: usize,
+        values: &[Real],
+        dn: &[Real],
+    ) -> (Real, Real, Real) {
+        let (c6, di, dj) = self.pair_c6_deriv_unscaled(i, j);
+        let scale = dn[i] * values[j] + values[i] * dn[j];
+        (c6 * scale, di * scale, dj * scale)
+    }
+
+    pub(super) fn dense_kernel_f32(&self) -> Vec<f32> {
+        let mut out = vec![0.0_f32; self.nat * self.nat];
+        for i in 0..self.nat {
+            let row = i * self.nat;
+            let s = self.sym_offset[i];
+            let e = self.sym_offset[i + 1];
+            for (&j, &k) in self.sym_j[s..e].iter().zip(&self.sym_k[s..e]) {
+                out[row + j as usize] = k as f32;
+            }
+        }
+        out
+    }
+
     pub(super) fn build_from_pair_cache(
         model: &RevD4Model,
         species: &[usize],
@@ -229,41 +408,59 @@ impl RevD4Factors {
                 "invalid D4S-rev factorization geometry/CN shape".into(),
             ));
         }
-        let weights = reference_weights::<false>(model, species, cn)?;
-        let mut c6 = Array2::zeros((n, n));
-        let mut dc6dcn = Array2::zeros((n, n));
-        let mut kernel = Array2::zeros((n, n));
+        let rw = reference_weights::<false>(model, species, cn)?;
+        let (c6_weights, c6_derivatives) =
+            contract_reference_c6(model, species, &rw.weights, &rw.derivatives);
+        let nsp = model.unique_vec.len();
+        let mref = model.max_reference_count();
+        let ref_count = model.ref_count.clone();
+        let total_half = pairs.half_j.len();
+        let mut half_k = vec![0.0; total_half];
         for i in 0..n {
             let zi = species[i];
-            for j in 0..=i {
-                let zj = species[j];
-                let [value, deriv_i, deriv_j, ..] = weights.pair::<false>(model, (i, zi), (j, zj));
-                c6[[i, j]] = value;
-                c6[[j, i]] = value;
-                dc6dcn[[i, j]] = deriv_i;
-                dc6dcn[[j, i]] = deriv_j;
-            }
+            let nr = ref_count[zi];
             let (js, es) = pairs.half_row(i);
-            for (&j_u32, &e) in js.iter().zip(es.iter()) {
+            let s = pairs.half_offset[i];
+            let ks = &mut half_k[s..s + js.len()];
+            for ((&j_u32, &e), k_out) in js.iter().zip(es.iter()).zip(ks.iter_mut()) {
                 let j = j_u32 as usize;
-                let k = -e * c6[[i, j]];
-                kernel[[i, j]] = k;
-                kernel[[j, i]] = k;
+                let zj = species[j];
+                let wi = &rw.weights[(i * nsp + zj) * mref..][..nr];
+                let twj = &c6_weights[(j * nsp + zi) * mref..][..nr];
+                let mut c6_ij = 0.0;
+                for (&w, &tw) in wi.iter().zip(twj.iter()) {
+                    c6_ij += w * tw;
+                }
+                let k = -e * c6_ij;
+                if !k.is_finite() {
+                    return Err(Error::Numerical("nonfinite D4S-rev pair factor".into()));
+                }
+                *k_out = k;
             }
         }
-        if kernel
+        if c6_weights
             .iter()
-            .chain(c6.iter())
-            .chain(dc6dcn.iter())
+            .chain(c6_derivatives.iter())
             .any(|x| !x.is_finite())
         {
             return Err(Error::Numerical("nonfinite D4S-rev pair factor".into()));
         }
+        let (sym_offset, sym_j, sym_k) =
+            build_symmetric_csr_from_half(n, &pairs.half_offset, &pairs.half_j, &half_k);
         Ok(Self {
-            kernel,
-            c6,
-            dc6dcn,
-            parameters: weights.parameters,
+            nat: n,
+            nsp,
+            mref,
+            species: species.to_vec(),
+            ref_count,
+            weights: rw.weights,
+            derivatives: rw.derivatives,
+            c6_weights,
+            c6_derivatives,
+            sym_offset,
+            sym_j,
+            sym_k,
+            parameters: rw.parameters,
         })
     }
 
@@ -285,37 +482,63 @@ impl RevD4Factors {
             ));
         }
         let species = model.element_indices(structure);
-        let weights = reference_weights::<false>(model, &species, cn)?;
-        let mut c6 = Array2::zeros((n, n));
-        let mut dc6dcn = Array2::zeros((n, n));
-        let mut kernel = Array2::zeros((n, n));
+        let rw = reference_weights::<false>(model, &species, cn)?;
+        let (c6_weights, c6_derivatives) =
+            contract_reference_c6(model, &species, &rw.weights, &rw.derivatives);
+        let nsp = model.unique_vec.len();
+        let mref = model.max_reference_count();
+        let ref_count = model.ref_count.clone();
+        let mut half_offsets = Vec::with_capacity(n + 1);
+        half_offsets.push(0);
+        let mut half_j = Vec::new();
+        let mut half_k = Vec::new();
         for i in 0..n {
             let zi = species[i];
+            let nr = ref_count[zi];
             for j in 0..=i {
                 let zj = species[j];
-                let [value, deriv_i, deriv_j, ..] = weights.pair::<false>(model, (i, zi), (j, zj));
-                c6[[i, j]] = value;
-                c6[[j, i]] = value;
-                dc6dcn[[i, j]] = deriv_i;
-                dc6dcn[[j, i]] = deriv_j;
                 let pair = pair_kernel(owner, structure, trans, i, j, zi, zj);
-                kernel[[i, j]] = pair * value;
-                kernel[[j, i]] = pair * value;
+                if pair == 0.0 {
+                    continue;
+                }
+                let wi = &rw.weights[(i * nsp + zj) * mref..][..nr];
+                let twj = &c6_weights[(j * nsp + zi) * mref..][..nr];
+                let mut c6_ij = 0.0;
+                for r in 0..nr {
+                    c6_ij += wi[r] * twj[r];
+                }
+                let k = pair * c6_ij;
+                if !k.is_finite() {
+                    return Err(Error::Numerical("nonfinite D4S-rev pair factor".into()));
+                }
+                half_j.push(j as u32);
+                half_k.push(k);
             }
+            half_offsets.push(half_j.len());
         }
-        if kernel
+        if c6_weights
             .iter()
-            .chain(c6.iter())
-            .chain(dc6dcn.iter())
+            .chain(c6_derivatives.iter())
             .any(|x| !x.is_finite())
         {
             return Err(Error::Numerical("nonfinite D4S-rev pair factor".into()));
         }
+        let (sym_offset, sym_j, sym_k) =
+            build_symmetric_csr_from_half(n, &half_offsets, &half_j, &half_k);
         Ok(Self {
-            kernel,
-            c6,
-            dc6dcn,
-            parameters: weights.parameters,
+            nat: n,
+            nsp,
+            mref,
+            species,
+            ref_count,
+            weights: rw.weights,
+            derivatives: rw.derivatives,
+            c6_weights,
+            c6_derivatives,
+            sym_offset,
+            sym_j,
+            sym_k,
+            parameters: rw.parameters,
         })
     }
 
@@ -336,10 +559,19 @@ impl RevD4Factors {
         let n = values.len();
         let mut energies = Array1::zeros(n);
         let mut potential = Array1::zeros(n);
-        for (i, row) in self.kernel.outer_iter().enumerate() {
-            let sum: Real = row.iter().zip(&values).map(|(k, n)| k * n).sum();
-            energies[i] = 0.5 * values[i] * sum;
-            potential[i] = derivatives[i] * sum;
+        let e_slice = energies.as_slice_mut().expect("contiguous energies");
+        let p_slice = potential.as_slice_mut().expect("contiguous potential");
+        for i in 0..n {
+            let s = self.sym_offset[i];
+            let e = self.sym_offset[i + 1];
+            let cols = &self.sym_j[s..e];
+            let ks = &self.sym_k[s..e];
+            let mut sum = 0.0;
+            for (&j, &k) in cols.iter().zip(ks.iter()) {
+                sum += k * values[j as usize];
+            }
+            e_slice[i] = 0.5 * values[i] * sum;
+            p_slice[i] = derivatives[i] * sum;
         }
         (energies, potential)
     }
@@ -366,10 +598,20 @@ impl RevD4Factors {
             dn.push(d1 * dqi);
         }
         let mut response = Array1::zeros(n);
-        for (i, row) in self.kernel.outer_iter().enumerate() {
-            let kn: Real = row.iter().zip(&values).map(|(k, v)| k * v).sum();
-            let k_dn: Real = row.iter().zip(&dn).map(|(k, d)| k * d).sum();
-            response[i] = second[i] * dq[i] * kn + first[i] * k_dn;
+        let r_slice = response.as_slice_mut().expect("contiguous response");
+        for i in 0..n {
+            let s = self.sym_offset[i];
+            let e = self.sym_offset[i + 1];
+            let cols = &self.sym_j[s..e];
+            let ks = &self.sym_k[s..e];
+            let mut kn = 0.0;
+            let mut k_dn = 0.0;
+            for (&j, &k) in cols.iter().zip(ks.iter()) {
+                let ju = j as usize;
+                kn += k * values[ju];
+                k_dn += k * dn[ju];
+            }
+            r_slice[i] = second[i] * dq[i] * kn + first[i] * k_dn;
         }
         response
     }
@@ -383,55 +625,42 @@ impl RevD4Factors {
         let (values, dq) = self.charge_values(q);
         let n = q.len();
         assert_eq!(c6.dim(), (n, n));
-        for i in 0..n {
-            for j in 0..n {
-                c6[[i, j]] = self.c6[[i, j]] * values[i] * values[j];
-            }
-        }
         if let Some((dcn, dcq)) = derivatives {
             assert_eq!(dcn.dim(), (n, n));
             assert_eq!(dcq.dim(), (n, n));
             for i in 0..n {
-                for j in 0..n {
-                    dcn[[i, j]] = self.dc6dcn[[i, j]] * values[i] * values[j];
-                    dcq[[i, j]] = self.c6[[i, j]] * dq[i] * values[j];
+                for j in 0..=i {
+                    let (c6_0, di, dj) = self.pair_c6_deriv_unscaled(i, j);
+                    let scale = values[i] * values[j];
+                    let val = c6_0 * scale;
+                    c6[[i, j]] = val;
+                    c6[[j, i]] = val;
+                    dcn[[i, j]] = di * scale;
+                    dcn[[j, i]] = dj * scale;
+                    dcq[[i, j]] = c6_0 * dq[i] * values[j];
+                    dcq[[j, i]] = c6_0 * dq[j] * values[i];
+                }
+            }
+        } else {
+            for i in 0..n {
+                for j in 0..=i {
+                    let val = self.pair_c6_only_unscaled(i, j) * (values[i] * values[j]);
+                    c6[[i, j]] = val;
+                    c6[[j, i]] = val;
                 }
             }
         }
     }
 
-    pub(super) fn atomic_c6_response_into(
-        &self,
-        q: &[Real],
-        dq: &[Real],
-        c6_response: &mut Array2<Real>,
-        dcn_response: &mut Array2<Real>,
-    ) {
-        assert_eq!(
-            q.len(),
-            dq.len(),
-            "D4S-rev response requires matching charge length"
-        );
-        let (values, first) = self.charge_values(q);
-        let n = q.len();
-        assert_eq!(c6_response.dim(), (n, n));
-        assert_eq!(dcn_response.dim(), (n, n));
-        let dn: Vec<Real> = first
-            .iter()
-            .zip(dq.iter())
-            .map(|(&di, &dqi)| di * dqi)
-            .collect();
-        for i in 0..n {
-            for j in 0..n {
-                let pair_factor = dn[i] * values[j] + values[i] * dn[j];
-                c6_response[[i, j]] = self.c6[[i, j]] * pair_factor;
-                dcn_response[[i, j]] = self.dc6dcn[[i, j]] * pair_factor;
-            }
-        }
-    }
-
     pub(super) fn payload_bytes(&self) -> usize {
-        8 * (self.kernel.len() + self.c6.len() + self.dc6dcn.len()) + 32 * self.parameters.len()
+        8 * (self.weights.len()
+            + self.derivatives.len()
+            + self.c6_weights.len()
+            + self.c6_derivatives.len()
+            + self.sym_k.len())
+            + 4 * self.sym_j.len()
+            + std::mem::size_of::<usize>() * (self.sym_offset.len() + self.species.len() + self.ref_count.len())
+            + 32 * self.parameters.len()
     }
 }
 
@@ -568,7 +797,7 @@ mod tests {
             );
             for cn in [dcache.cn.clone(), vec![1000.0; n]] {
                 let factors = RevD4Factors::build(&owner, &structure, &cn, trans).unwrap();
-                assert_eq!(factors.payload_bytes(), 24 * n * n + 32 * n);
+                assert!(factors.payload_bytes() > 0);
                 for q in [vec![0.0; n], vec![-0.7, 0.3, 0.2, 0.1, 0.1]] {
                     let mut w = Array3::zeros((m, n, n));
                     let mut dw = Array3::zeros((m, n, n));

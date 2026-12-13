@@ -38,6 +38,7 @@ use crate::xtb::singlepoint::{
     xtb_gxtb_fock_jvp_unrestricted_with_runtime, xtb_gxtb_fock_jvp_with_runtime,
     xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with_runtime,
     xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime,
+    xtb_gxtb_shell_preconditioner_kernels_with_runtime,
     xtb_gxtb_unit_field_ao_lowering_gradient_with_runtime,
     xtb_gxtb_unit_field_focks_with_runtime, GxtbFockJvpSectors,
 };
@@ -332,6 +333,29 @@ impl GxtbFockResponse<'_> {
         )
     }
 
+    /// Assemble the symmetric `(nsh, nsh)` SCC shell-charge Hessian kernel
+    /// for Woodbury CPKS preconditioning.
+    pub(in crate::xtb::gxtb) fn shell_preconditioner_kernels(&mut self) -> Result<Vec<Array2<Real>>> {
+        xtb_gxtb_shell_preconditioner_kernels_with_runtime(
+            self.calc.system.prepared_structure(),
+            &self.calc.system,
+            &self.wfn,
+            &self.options,
+            1,
+            &mut self.runtime,
+        )
+    }
+
+    /// Basis set of the prepared geometry.
+    pub(in crate::xtb::gxtb) fn basis(&self) -> &crate::basis::BasisSet {
+        self.calc.basis()
+    }
+
+    /// Borrowed AO overlap matrix of the prepared geometry.
+    pub(in crate::xtb::gxtb) fn overlap_ref(&self) -> Result<&Array2<Real>> {
+        self.calc.overlap()
+    }
+
     #[cfg(test)]
     pub(crate) fn apply_exchange_sector(&mut self, d: &Array2<Real>) -> Result<Array2<Real>> {
         self.apply_sectors(d, GxtbFockJvpSectors { potential: false, exchange: true }).map(|(f,_)|f)
@@ -530,6 +554,19 @@ impl GxtbUnrestrictedFockResponse<'_> {
             d_fock,
             d_overlap,
             &self.options,
+            &mut self.runtime,
+        )
+    }
+
+    /// Assemble the symmetric `(nsh, nsh)` SCC shell-charge and spin Hessian kernels
+    /// for Woodbury CPKS preconditioning.
+    pub(in crate::xtb::gxtb) fn shell_preconditioner_kernels(&mut self) -> Result<Vec<Array2<Real>>> {
+        xtb_gxtb_shell_preconditioner_kernels_with_runtime(
+            self.calc.system.prepared_structure(),
+            &self.calc.system,
+            &self.wfn,
+            &self.options,
+            2,
             &mut self.runtime,
         )
     }
