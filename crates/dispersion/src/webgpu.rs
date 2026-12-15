@@ -109,6 +109,28 @@ pub(crate) use shader_module;
 #[cfg(any(feature = "external-shader-pack", all(test, feature = "precompiled-shaders")))]
 mod pack;
 
+static SHADER_DIR_OVERRIDE: std::sync::RwLock<Option<std::path::PathBuf>> =
+    std::sync::RwLock::new(None);
+
+/// Override the external dispersion shader pack directory (takes precedence over env vars).
+pub fn set_shader_dir_override(path: std::path::PathBuf) {
+    if let Ok(mut guard) = SHADER_DIR_OVERRIDE.write() {
+        *guard = Some(path);
+    }
+}
+
+#[cfg(feature = "external-shader-pack")]
+fn external_shader_dir() -> Option<std::path::PathBuf> {
+    if let Ok(guard) = SHADER_DIR_OVERRIDE.read() {
+        if let Some(path) = guard.as_ref() {
+            return Some(path.clone());
+        }
+    }
+    std::env::var_os("ATOMLI_DISPERSION_SHADER_DIR")
+        .or_else(|| std::env::var_os("DISPERSION_SHADER_PACK_DIR"))
+        .map(std::path::PathBuf::from)
+}
+
 /// Load the complete validated inventory before constructing any device contexts.
 #[cfg(feature = "external-shader-pack")]
 pub fn prepare_shader_pack() -> Result<(), String> {
@@ -123,12 +145,9 @@ pub(crate) fn pack_entry(name: &str) -> Result<&'static [u8], String> {
     }
     impl ParsedPack {
         fn load() -> Result<Self, String> {
-            let dir = std::env::var_os("ATOMLI_DISPERSION_SHADER_DIR")
-                .or_else(|| std::env::var_os("DISPERSION_SHADER_PACK_DIR"))
-                .map(std::path::PathBuf::from)
-                .ok_or_else(|| {
-                    "Dispersion GPU shader pack not configured; run `python -m atomli.shaders download` or set ATOMLI_DISPERSION_SHADER_DIR".to_owned()
-                })?;
+            let dir = external_shader_dir().ok_or_else(|| {
+                "Dispersion GPU shader pack not configured; run `python -m atomli.shaders download` or set ATOMLI_DISPERSION_SHADER_DIR".to_owned()
+            })?;
             let path = dir.join("dispersion-shaders.spvpack");
             let bytes = std::fs::read(&path).map_err(|err| {
                 format!(
@@ -141,9 +160,20 @@ pub(crate) fn pack_entry(name: &str) -> Result<&'static [u8], String> {
             Ok(Self { data: bytes, entries })
         }
     }
-    static PACK: OnceLock<Result<ParsedPack, String>> = OnceLock::new();
-    let parsed = PACK.get_or_init(ParsedPack::load);
-    let pack = parsed.as_ref().map_err(Clone::clone)?;
+    static PACK: OnceLock<&'static ParsedPack> = OnceLock::new();
+    static LOAD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let pack = if let Some(pack) = PACK.get() {
+        *pack
+    } else {
+        let _guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pack) = PACK.get() {
+            *pack
+        } else {
+            let leaked: &'static ParsedPack = Box::leak(Box::new(ParsedPack::load()?));
+            let _ = PACK.set(leaked);
+            leaked
+        }
+    };
     let range = pack
         .entries
         .get(name)

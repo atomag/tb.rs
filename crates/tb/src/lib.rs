@@ -188,6 +188,12 @@ pub use xtb::{
 #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
 mod browser;
 
+/// Override the external TB shader pack directory (takes precedence over env vars).
+#[cfg(feature = "webgpu")]
+pub fn set_shader_dir_override(path: std::path::PathBuf) {
+    tb_shaders::set_shader_dir_override(path);
+}
+
 /// Compile resident g-xTB pipelines and return their device and queue for density setup.
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 pub fn prepare_gpu(

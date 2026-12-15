@@ -6,6 +6,9 @@
 #[cfg(any(feature = "external-shader-pack", all(test, feature = "precompiled-shaders")))]
 #[path = "../spirv_flow.rs"]
 mod spirv_flow;
+#[cfg(test)]
+#[path = "../spirv_compat.rs"]
+mod spirv_compat;
 
 /// Input to the shared shader module API.
 #[derive(Debug, Clone, Copy)]
@@ -66,33 +69,61 @@ impl WgslKernelSource {
     }
 }
 
+static SHADER_DIR_OVERRIDE: std::sync::RwLock<Option<std::path::PathBuf>> =
+    std::sync::RwLock::new(None);
+
+/// Override the external TB shader pack directory (takes precedence over env vars).
+pub fn set_shader_dir_override(path: std::path::PathBuf) {
+    if let Ok(mut guard) = SHADER_DIR_OVERRIDE.write() {
+        *guard = Some(path);
+    }
+}
+
+#[cfg(feature = "external-shader-pack")]
+fn external_shader_dir() -> Option<std::path::PathBuf> {
+    if let Ok(guard) = SHADER_DIR_OVERRIDE.read() {
+        if let Some(path) = guard.as_ref() {
+            return Some(path.clone());
+        }
+    }
+    std::env::var_os("ATOMLI_TB_SHADER_DIR")
+        .or_else(|| std::env::var_os("TB_SHADER_PACK_DIR"))
+        .map(std::path::PathBuf::from)
+}
+
 #[cfg(feature = "external-shader-pack")]
 fn external_pack_entry(index: usize) -> Result<&'static [u8], String> {
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
     struct ParsedPack {
         data: Vec<u8>,
         ranges: Vec<(usize, usize)>,
     }
-    static PACK: OnceLock<Result<ParsedPack, String>> = OnceLock::new();
-    let parsed = PACK.get_or_init(|| {
-        let dir = std::env::var_os("ATOMLI_TB_SHADER_DIR")
-            .or_else(|| std::env::var_os("TB_SHADER_PACK_DIR"))
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| {
+    static PACK: OnceLock<&'static ParsedPack> = OnceLock::new();
+    static LOAD_LOCK: Mutex<()> = Mutex::new(());
+    let pack = if let Some(pack) = PACK.get() {
+        *pack
+    } else {
+        let _guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pack) = PACK.get() {
+            *pack
+        } else {
+            let dir = external_shader_dir().ok_or_else(|| {
                 "TB GPU shader pack not configured; run `python -m atomli.shaders download` or set ATOMLI_TB_SHADER_DIR".to_owned()
             })?;
-        let path = dir.join("tb-shaders.spvpack");
-        let bytes = std::fs::read(&path).map_err(|err| {
-            format!(
-                "Failed to read TB GPU shader pack '{}': {err}. Install `atomli-tb-gpu-vulkan` or `atomli-tb-gpu-metal`.",
-                path.display()
-            )
-        })?;
-        let ranges = pack_ranges(&bytes, KERNELS)
-            .map_err(|error| format!("Invalid TB shader pack '{}': {error}", path.display()))?;
-        Ok(ParsedPack { data: bytes, ranges })
-    });
-    let pack = parsed.as_ref().map_err(Clone::clone)?;
+            let path = dir.join("tb-shaders.spvpack");
+            let bytes = std::fs::read(&path).map_err(|err| {
+                format!(
+                    "Failed to read TB GPU shader pack '{}': {err}. Install `atomli-tb-gpu-vulkan` or `atomli-tb-gpu-metal`.",
+                    path.display()
+                )
+            })?;
+            let ranges = pack_ranges(&bytes, KERNELS)
+                .map_err(|error| format!("Invalid TB shader pack '{}': {error}", path.display()))?;
+            let leaked: &'static ParsedPack = Box::leak(Box::new(ParsedPack { data: bytes, ranges }));
+            let _ = PACK.set(leaked);
+            leaked
+        }
+    };
     let &(start, end) = pack
         .ranges
         .get(index)
@@ -402,4 +433,104 @@ fn gxtb_slang_manifest_matches_runtime_catalog() {
             "{entry}"
         );
     }
+}
+
+#[cfg(feature = "precompiled-shaders")]
+#[test]
+fn release_pack_has_no_workgroup_layout_decorations() {
+    let bytes = include_bytes!(concat!(env!("ATOMLI_SHADER_DIR"), "/tb-shaders.spvpack"));
+    let ranges = pack_ranges(bytes, KERNELS).unwrap();
+    for (kernel, (start, end)) in wgsl_kernels().zip(ranges) {
+        spirv_compat::validate_workgroup_layouts(&bytes[start..end]).unwrap_or_else(|error| {
+            panic!(
+                "slot {} ({}::{}): {error}",
+                kernel.kernel_index, kernel.source_name, kernel.entry_point
+            )
+        });
+    }
+}
+
+#[cfg(not(feature = "precompiled-shaders"))]
+#[test]
+fn emitted_spirv_has_no_workgroup_layout_decorations() {
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+
+    let mut checked_modules = std::collections::BTreeSet::new();
+    for kernel in wgsl_kernels() {
+        let (module, info) = match kernel.shader_source().unwrap() {
+            ShaderSource::SpirV(bytes) => {
+                if checked_modules.insert(kernel.module_index) {
+                    spirv_compat::validate_workgroup_layouts(bytes).unwrap_or_else(|error| {
+                        panic!("native {}::{}: {error}", kernel.source_name, kernel.entry_point)
+                    });
+                }
+                let options = naga::front::spv::Options {
+                    adjust_coordinate_space: false,
+                    strict_capabilities: true,
+                    block_ctx_dump_prefix: None,
+                };
+                let module = naga::front::spv::parse_u8_slice(bytes, &options).unwrap();
+                let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+                    .validate(&module)
+                    .unwrap();
+                (module, info)
+            }
+            ShaderSource::Wgsl(source) => {
+                let module = naga::front::wgsl::parse_str(source).unwrap();
+                let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+                    .validate(&module)
+                    .unwrap();
+                (module, info)
+            }
+        };
+        let pipeline = naga::back::spv::PipelineOptions {
+            shader_stage: naga::ShaderStage::Compute,
+            entry_point: kernel.entry_point.to_owned(),
+        };
+        let words = naga::back::spv::write_vec(
+            &module,
+            &info,
+            &naga::back::spv::Options::default(),
+            Some(&pipeline),
+        )
+        .unwrap();
+        let compat = spirv_compat::vulkan_module(&words).unwrap();
+        let bytes: Vec<u8> = compat.into_iter().flat_map(u32::to_le_bytes).collect();
+        spirv_compat::validate_workgroup_layouts(&bytes).unwrap_or_else(|error| {
+            panic!("emitted {}::{}: {error}", kernel.source_name, kernel.entry_point)
+        });
+    }
+}
+
+#[test]
+fn vulkan_module_strips_workgroup_only_layout_decorations() {
+    // Minimal module with a Workgroup array carrying ArrayStride (must be stripped)
+    // and a StorageBuffer array carrying ArrayStride (must be preserved).
+    let words: &[u32] = &[
+        0x0723_0203, 0x0001_0300, 0, 16, 0,
+        0x0002_0011, 1,             // OpCapability Shader
+        0x0003_000e, 0, 1,          // OpMemoryModel Logical GLSL450
+        0x0004_0047, 5, 6, 4,       // OpDecorate %5 ArrayStride 4 (workgroup-only)
+        0x0004_0047, 10, 6, 4,      // OpDecorate %10 ArrayStride 4 (storage-only)
+        0x0003_0047, 11, 2,         // OpDecorate %11 Block
+        0x0005_0048, 11, 0, 35, 0,  // OpMemberDecorate %11 0 Offset 0
+        0x0004_0015, 1, 32, 0,      // %1 = OpTypeInt 32 0
+        0x0004_002b, 1, 2, 4,       // %2 = OpConstant %1 4
+        0x0004_001c, 5, 1, 2,       // %5 = OpTypeArray %1 %2
+        0x0004_0020, 6, 4, 5,       // %6 = OpTypePointer Workgroup %5
+        0x0004_003b, 6, 7, 4,       // %7 = OpVariable %6 Workgroup
+        0x0003_001d, 10, 1,         // %10 = OpTypeRuntimeArray %1
+        0x0003_001e, 11, 10,        // %11 = OpTypeStruct %10
+        0x0004_0020, 12, 12, 11,    // %12 = OpTypePointer StorageBuffer %11
+        0x0004_003b, 12, 13, 12,    // %13 = OpVariable %12 StorageBuffer
+    ];
+    let raw_bytes: Vec<u8> = words.iter().copied().flat_map(u32::to_le_bytes).collect();
+    assert!(spirv_compat::validate_workgroup_layouts(&raw_bytes).is_err());
+
+    let stripped = spirv_compat::vulkan_module(words).unwrap();
+    let stripped_bytes: Vec<u8> = stripped.iter().copied().flat_map(u32::to_le_bytes).collect();
+    spirv_compat::validate_workgroup_layouts(&stripped_bytes).unwrap();
+    assert!(stripped.windows(4).any(|w| w == [0x0004_0047, 10, 6, 4]));
+    assert!(stripped.windows(5).any(|w| w == [0x0005_0048, 11, 0, 35, 0]));
+    assert!(!stripped.windows(4).any(|w| w == [0x0004_0047, 5, 6, 4]));
 }
