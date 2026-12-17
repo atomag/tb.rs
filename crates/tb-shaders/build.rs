@@ -1,4 +1,6 @@
 mod native;
+#[cfg(feature = "precompiled-shaders")]
+mod spirv_compat;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -306,6 +308,8 @@ impl Catalog {
                     let words = naga::back::spv::write_vec(
                         &module, &info, &options, Some(&pipeline),
                     ).unwrap_or_else(|error| panic!("SPIR-V {}::{}: {error}", path.display(), entry.name));
+                    let words = spirv_compat::vulkan_module(&words)
+                        .unwrap_or_else(|error| panic!("SPIR-V compat {}::{}: {error}", path.display(), entry.name));
                     words.into_iter().flat_map(u32::to_le_bytes).collect()
                 } else {
                     bytes.clone()

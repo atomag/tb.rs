@@ -172,13 +172,15 @@ fn adjoint_0( atom_0 : u32) -> vec3<f32>
     return result_0;
 }
 
-struct Response_0
+struct WorkgroupResponse_0
 {
-     grad_0 : vec4<f32>,
-     sigma_0 : array<vec4<f32>, i32(3)>,
+     grad_1 : vec4<f32>,
+     sigma0_0 : vec4<f32>,
+     sigma1_0 : vec4<f32>,
+     sigma2_0 : vec4<f32>,
 };
 
-var<workgroup> partial_0 : array<Response_0, i32(64)>;
+var<workgroup> partial_0 : array<WorkgroupResponse_0, i32(64)>;
 
 fn finite_0( value_1 : vec4<f32>) -> bool
 {
@@ -191,12 +193,17 @@ struct computeInput_1
     @builtin(num_workgroups) grid_1 : vec3<u32>,
 };
 
+struct Response_0
+{
+     grad_0 : vec4<f32>,
+     sigma_0 : array<vec4<f32>, i32(3)>,
+};
+
 @compute
 @workgroup_size(64, 1, 1)
 fn gxtb_periodic_h1_field_gradient_main( _S23 : computeInput_1, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
 {
     var image_1 : u32;
-    var axis_1 : u32;
     var _S24 : bool;
     var _S25 : u32 = group_0.x + group_0.y * _S23.grid_1.x;
     if(_S25 >= (params_0.atom_count_0))
@@ -279,7 +286,7 @@ fn gxtb_periodic_h1_field_gradient_main( _S23 : computeInput_1, @builtin(workgro
             }
             if(_S44)
             {
-                axis_1 = u32(0);
+                var axis_1 : u32 = u32(0);
                 for(;;)
                 {
                     if(axis_1 < u32(3))
@@ -297,7 +304,10 @@ fn gxtb_periodic_h1_field_gradient_main( _S23 : computeInput_1, @builtin(workgro
         }
         other_1 = other_1 + u32(1);
     }
-    partial_0[lane_0] = result_1;
+    partial_0[lane_0].grad_1 = result_1.grad_0;
+    partial_0[lane_0].sigma0_0 = result_1.sigma_0[i32(0)];
+    partial_0[lane_0].sigma1_0 = result_1.sigma_0[i32(1)];
+    partial_0[lane_0].sigma2_0 = result_1.sigma_0[i32(2)];
     workgroupBarrier();
     image_1 = u32(32);
     for(;;)
@@ -311,34 +321,24 @@ fn gxtb_periodic_h1_field_gradient_main( _S23 : computeInput_1, @builtin(workgro
         }
         if(lane_0 < image_1)
         {
-            partial_0[lane_0].grad_0 = partial_0[lane_0].grad_0 + partial_0[lane_0 + image_1].grad_0;
-            axis_1 = u32(0);
-            for(;;)
-            {
-                if(axis_1 < u32(3))
-                {
-                }
-                else
-                {
-                    break;
-                }
-                partial_0[lane_0].sigma_0[axis_1] = partial_0[lane_0].sigma_0[axis_1] + partial_0[lane_0 + image_1].sigma_0[axis_1];
-                axis_1 = axis_1 + u32(1);
-            }
+            partial_0[lane_0].grad_1 = partial_0[lane_0].grad_1 + partial_0[lane_0 + image_1].grad_1;
+            partial_0[lane_0].sigma0_0 = partial_0[lane_0].sigma0_0 + partial_0[lane_0 + image_1].sigma0_0;
+            partial_0[lane_0].sigma1_0 = partial_0[lane_0].sigma1_0 + partial_0[lane_0 + image_1].sigma1_0;
+            partial_0[lane_0].sigma2_0 = partial_0[lane_0].sigma2_0 + partial_0[lane_0 + image_1].sigma2_0;
         }
         workgroupBarrier();
         image_1 = image_1 / u32(2);
     }
     if(lane_0 == u32(0))
     {
-        var _S45 : Response_0 = partial_0[i32(0)];
-        if(!finite_0(partial_0[i32(0)].grad_0))
+        var _S45 : WorkgroupResponse_0 = partial_0[i32(0)];
+        if(!finite_0(partial_0[i32(0)].grad_1))
         {
             _S24 = true;
         }
         else
         {
-            _S24 = !finite_0(_S45.sigma_0[i32(0)]);
+            _S24 = !finite_0(_S45.sigma0_0);
         }
         if(_S24)
         {
@@ -346,7 +346,7 @@ fn gxtb_periodic_h1_field_gradient_main( _S23 : computeInput_1, @builtin(workgro
         }
         else
         {
-            _S24 = !finite_0(_S45.sigma_0[i32(1)]);
+            _S24 = !finite_0(_S45.sigma1_0);
         }
         if(_S24)
         {
@@ -354,15 +354,20 @@ fn gxtb_periodic_h1_field_gradient_main( _S23 : computeInput_1, @builtin(workgro
         }
         else
         {
-            _S24 = !finite_0(_S45.sigma_0[i32(2)]);
+            _S24 = !finite_0(_S45.sigma2_0);
         }
         if(_S24)
         {
             var _S46 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
             return;
         }
-        records_0[_S25].grad_0 = _S45.grad_0;
-        records_0[_S25].sigma_0 = _S45.sigma_0;
+        var record_0 : Response_0;
+        record_0.grad_0 = _S45.grad_1;
+        record_0.sigma_0[i32(0)] = _S45.sigma0_0;
+        record_0.sigma_0[i32(1)] = _S45.sigma1_0;
+        record_0.sigma_0[i32(2)] = _S45.sigma2_0;
+        records_0[_S25].grad_0 = record_0.grad_0;
+        records_0[_S25].sigma_0 = record_0.sigma_0;
     }
     return;
 }

@@ -68,7 +68,9 @@ use linalg::{GeneralizedEigenOutputF32, ScfSpectralOutputF32};
 pub(crate) use special::*;
 pub(crate) use webgpu::*;
 
-pub(crate) use tb_shaders::{wgsl_kernels, WgslKernelSource};
+#[cfg(test)]
+pub(crate) use tb_shaders::wgsl_kernels;
+pub(crate) use tb_shaders::WgslKernelSource;
 
 #[cfg(test)]
 mod tests;

@@ -126,7 +126,7 @@ impl PseudoDiagonalization {
             && !self.unprofitable
             && fock_error_rmsd.is_some_and(|rmsd| rmsd < ENGAGE_RESIDUAL);
         let rmsd = fock_error_rmsd.unwrap_or(f64::NAN);
-        let started = std::time::Instant::now();
+        let started = crate::time::Instant::now();
         let elapsed_ms = || 1e3 * started.elapsed().as_secs_f64();
         if engaged && self.subspace.is_ready(n, nocc) {
             let values = emo.as_slice_mut().ok_or_else(|| {

@@ -4,6 +4,9 @@ mod manifest;
 #[cfg(feature = "webgpu")]
 #[path = "../tb-shaders/native.rs"]
 mod native;
+#[cfg(all(feature = "webgpu", feature = "precompiled-shaders"))]
+#[path = "../tb-shaders/spirv_compat.rs"]
+mod spirv_compat;
 
 #[cfg(feature = "webgpu")]
 use std::{fs, path::Path};
@@ -71,6 +74,8 @@ fn compile_wgsl(path: &Path) -> Vec<u8> {
         ..Default::default()
     };
     let words = naga::back::spv::write_vec(&module, &info, &options, None)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    let words = spirv_compat::vulkan_module(&words)
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     words.into_iter().flat_map(u32::to_le_bytes).collect()
 }

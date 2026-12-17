@@ -48,6 +48,39 @@ Separation separation(uint left, uint right, uint image)
     return result;
 }
 
+// Molecular lanes can return independently before the bulk reduction.
+void molecular_repulsion(uint k, uint nat)
+{
+    let i = k / nat;
+    let j = k % nat;
+    if (i >= nat || j > i)
+    {
+        return;
+    }
+    if (i == j)
+    {
+        matrix_value[k] = 0.0;
+        return;
+    }
+    let a0 = 1u + nat + 2u * i;
+    let b0 = 1u + nat + 2u * j;
+    let d2 = separation(a0, b0, 0u).square;
+    var energy = 0.0;
+    if (padd(d2, -params.cutoff).x <= 0.0 && d2.x >= 1.0e-12)
+    {
+        let ai = atomic_alpha(i, geometry[a0].w + geometry[a0 + 1u].w);
+        let aj = atomic_alpha(j, geometry[b0].w + geometry[b0 + 1u].w);
+        let law = pairs[species[j].type_id * params.dims.z + species[i].type_id];
+        energy = radial(sqrt(d2.x), ai * aj / (ai + aj), law).x;
+    }
+    if ((asuint(energy) & 0x7f800000u) == 0x7f800000u)
+    {
+        status[0].or (8u);
+    }
+    matrix_value[k] = energy;
+    matrix_value[j * nat + i] = energy;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void gxtb_periodic_repulsion_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORKGROUPS,
@@ -57,35 +90,7 @@ void gxtb_periodic_repulsion_main(uint3 group : SV_GroupID, uint3 grid : NUM_WOR
     let index = group.x + grid.x * group.y;
     if (params.finite_layout != 0u)
     {
-        let k = 64u * index + lane;
-        let i = k / nat;
-        let j = k % nat;
-        if (i >= nat || j > i)
-        {
-            return;
-        }
-        if (i == j)
-        {
-            matrix_value[k] = 0.0;
-            return;
-        }
-        let a0 = 1u + nat + 2u * i;
-        let b0 = 1u + nat + 2u * j;
-        let d2 = separation(a0, b0, 0u).square;
-        var energy = 0.0;
-        if (padd(d2, -params.cutoff).x <= 0.0 && d2.x >= 1.0e-12)
-        {
-            let ai = atomic_alpha(i, geometry[a0].w + geometry[a0 + 1u].w);
-            let aj = atomic_alpha(j, geometry[b0].w + geometry[b0 + 1u].w);
-            let law = pairs[species[j].type_id * params.dims.z + species[i].type_id];
-            energy = radial(sqrt(d2.x), ai * aj / (ai + aj), law).x;
-        }
-        if ((asuint(energy) & 0x7f800000u) == 0x7f800000u)
-        {
-            status[0].or (8u);
-        }
-        matrix_value[k] = energy;
-        matrix_value[j * nat + i] = energy;
+        molecular_repulsion(64u * index + lane, nat);
         return;
     }
     let row = index / nat;
@@ -155,9 +160,17 @@ struct Response
     float4 sigma[3];
 };
 
+struct WorkgroupResponse
+{
+    float4 grad_cn;
+    float4 sigma0;
+    float4 sigma1;
+    float4 sigma2;
+};
+
 [[vk::binding(7, 0)]] StructuredBuffer<Atom> atoms;
 [[vk::binding(8, 0)]] RWStructuredBuffer<Response> records;
-groupshared Response workspace[64];
+groupshared WorkgroupResponse workspace[64];
 
 float zeff(Atom atom)
 {
@@ -227,29 +240,36 @@ void gxtb_periodic_repulsion_gradient_main(uint3 group : SV_GroupID, uint3 grid 
             }
         }
     }
-    workspace[lane] = total;
+    workspace[lane].grad_cn = total.grad_cn;
+    workspace[lane].sigma0 = total.sigma[0];
+    workspace[lane].sigma1 = total.sigma[1];
+    workspace[lane].sigma2 = total.sigma[2];
     GroupMemoryBarrierWithGroupSync();
     for (var stride = 32u; stride != 0u; stride /= 2u)
     {
         if (lane < stride)
         {
             workspace[lane].grad_cn += workspace[lane + stride].grad_cn;
-            for (var axis = 0u; axis < 3u; axis++)
-            {
-                workspace[lane].sigma[axis] += workspace[lane + stride].sigma[axis];
-            }
+            workspace[lane].sigma0 += workspace[lane + stride].sigma0;
+            workspace[lane].sigma1 += workspace[lane + stride].sigma1;
+            workspace[lane].sigma2 += workspace[lane + stride].sigma2;
         }
         GroupMemoryBarrierWithGroupSync();
     }
     if (lane == 0u)
     {
         let value = workspace[0];
-        if (!valid(value.grad_cn) || !valid(value.sigma[0]) || !valid(value.sigma[1]) ||
-            !valid(value.sigma[2]))
+        if (!valid(value.grad_cn) || !valid(value.sigma0) || !valid(value.sigma1) ||
+            !valid(value.sigma2))
         {
             status[0].or (8u);
             return;
         }
-        records[owner] = value;
+        Response record;
+        record.grad_cn = value.grad_cn;
+        record.sigma[0] = value.sigma0;
+        record.sigma[1] = value.sigma1;
+        record.sigma[2] = value.sigma2;
+        records[owner] = record;
     }
 }

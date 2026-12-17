@@ -91,82 +91,23 @@ fn add_pair_0( left_0 : vec4<f32>,  right_0 : vec4<f32>) -> vec4<f32>
     return vec4<f32>(_S19, _S18 - rounded_0(_S19 - _S16));
 }
 
-var<workgroup> partial_0 : array<vec4<f32>, i32(64)>;
-
-struct computeInput_0
+fn molecular_coordination_0( i_0 : u32)
 {
-    @builtin(num_workgroups) grid_0 : vec3<u32>,
-};
-
-@compute
-@workgroup_size(64, 1, 1)
-fn gxtb_geometry_coordination_main( _S20 : computeInput_0, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
-{
-    var image_0 : u32;
-    var _S21 : u32 = group_0.x + _S20.grid_0.x * group_0.y;
-    var total_0 : vec4<f32>;
-    var j_0 : u32;
-    if((params_0.mode_0) != u32(0))
-    {
-        var _S22 : u32 = _S21 * u32(64) + lane_0;
-        if(_S22 >= (params_0.atoms_0))
-        {
-            return;
-        }
-        var _S23 : u32 = u32(4) * (u32(1) + params_0.atoms_0);
-        var _S24 : u32 = _S23 + u32(8) * _S22;
-        if((params_0.mode_0) == u32(2))
-        {
-            center_atom_0(_S22, _S24);
-            return;
-        }
-        var _S25 : vec3<f32> = coordinate_0(_S24);
-        var _S26 : vec3<f32> = coordinate_0(_S24 + u32(4));
-        total_0 = vec4<f32>(0.0f);
-        j_0 = u32(0);
-        for(;;)
-        {
-            if(j_0 < (params_0.atoms_0))
-            {
-            }
-            else
-            {
-                break;
-            }
-            if(j_0 == _S22)
-            {
-                j_0 = j_0 + u32(1);
-                continue;
-            }
-            var _S27 : u32 = _S23 + u32(8) * j_0;
-            var _S28 : vec3<f32> = _S25 - coordinate_0(_S27) + (_S26 - coordinate_0(_S27 + u32(4)));
-            var _S29 : f32 = dot(_S28, _S28);
-            if(_S29 < 9.999999960041972e-13f)
-            {
-                j_0 = j_0 + u32(1);
-                continue;
-            }
-            var _S30 : vec2<f32> = radius_0[_S22] + radius_0[j_0];
-            var term_0 : vec2<f32> = counts_0(vec2<f32>(-2.06800007820129395f, -3.75f) * (vec2<f32>(sqrt(_S29)) - _S30) / _S30);
-            if(_S29 > 625.0f)
-            {
-                term_0[i32(0)] = 0.0f;
-            }
-            total_0 = add_pair_0(total_0, vec4<f32>(term_0, 0.0f, 0.0f));
-            j_0 = j_0 + u32(1);
-        }
-        geometry_0[_S24 + u32(3)] = total_0.x;
-        geometry_0[_S24 + u32(7)] = total_0.z;
-        basis_cn_0[_S22] = total_0.yw;
-        return;
-    }
-    if(_S21 >= (params_0.atoms_0))
+    if(i_0 >= (params_0.atoms_0))
     {
         return;
     }
-    var _S31 : u32 = u32(4) * (u32(1) + params_0.atoms_0);
-    total_0 = vec4<f32>(0.0f);
-    j_0 = u32(0);
+    var _S20 : u32 = u32(4) * (u32(1) + params_0.atoms_0);
+    var _S21 : u32 = _S20 + u32(8) * i_0;
+    if((params_0.mode_0) == u32(2))
+    {
+        center_atom_0(i_0, _S21);
+        return;
+    }
+    var _S22 : vec3<f32> = coordinate_0(_S21);
+    var _S23 : vec3<f32> = coordinate_0(_S21 + u32(4));
+    var total_0 : vec4<f32> = vec4<f32>(0.0f);
+    var j_0 : u32 = u32(0);
     for(;;)
     {
         if(j_0 < (params_0.atoms_0))
@@ -176,12 +117,74 @@ fn gxtb_geometry_coordination_main( _S20 : computeInput_0, @builtin(workgroup_id
         {
             break;
         }
-        var _S32 : u32 = _S31 + u32(8) * max(_S21, j_0);
-        var _S33 : u32 = _S31 + u32(8) * min(_S21, j_0);
-        var _S34 : vec3<f32> = coordinate_0(_S32) - coordinate_0(_S33);
-        var _S35 : vec3<f32> = coordinate_0(_S32 + u32(4)) - coordinate_0(_S33 + u32(4));
-        var _S36 : vec2<f32> = radius_0[_S21] + radius_0[j_0];
-        var sum_0 : vec4<f32> = total_0;
+        if(j_0 == i_0)
+        {
+            j_0 = j_0 + u32(1);
+            continue;
+        }
+        var _S24 : u32 = _S20 + u32(8) * j_0;
+        var _S25 : vec3<f32> = _S22 - coordinate_0(_S24) + (_S23 - coordinate_0(_S24 + u32(4)));
+        var _S26 : f32 = dot(_S25, _S25);
+        if(_S26 < 9.999999960041972e-13f)
+        {
+            j_0 = j_0 + u32(1);
+            continue;
+        }
+        var _S27 : vec2<f32> = radius_0[i_0] + radius_0[j_0];
+        var term_0 : vec2<f32> = counts_0(vec2<f32>(-2.06800007820129395f, -3.75f) * (vec2<f32>(sqrt(_S26)) - _S27) / _S27);
+        if(_S26 > 625.0f)
+        {
+            term_0[i32(0)] = 0.0f;
+        }
+        total_0 = add_pair_0(total_0, vec4<f32>(term_0, 0.0f, 0.0f));
+        j_0 = j_0 + u32(1);
+    }
+    geometry_0[_S21 + u32(3)] = total_0.x;
+    geometry_0[_S21 + u32(7)] = total_0.z;
+    basis_cn_0[i_0] = total_0.yw;
+    return;
+}
+
+var<workgroup> partial_0 : array<vec4<f32>, i32(64)>;
+
+struct computeInput_0
+{
+    @builtin(num_workgroups) grid_0 : vec3<u32>,
+};
+
+@compute
+@workgroup_size(64, 1, 1)
+fn gxtb_geometry_coordination_main( _S28 : computeInput_0, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+{
+    var image_0 : u32;
+    var _S29 : u32 = group_0.x + _S28.grid_0.x * group_0.y;
+    if((params_0.mode_0) != u32(0))
+    {
+        molecular_coordination_0(_S29 * u32(64) + lane_0);
+        return;
+    }
+    if(_S29 >= (params_0.atoms_0))
+    {
+        return;
+    }
+    var _S30 : u32 = u32(4) * (u32(1) + params_0.atoms_0);
+    var sum_0 : vec4<f32> = vec4<f32>(0.0f);
+    var other_0 : u32 = u32(0);
+    for(;;)
+    {
+        if(other_0 < (params_0.atoms_0))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var _S31 : u32 = _S30 + u32(8) * max(_S29, other_0);
+        var _S32 : u32 = _S30 + u32(8) * min(_S29, other_0);
+        var _S33 : vec3<f32> = coordinate_0(_S31) - coordinate_0(_S32);
+        var _S34 : vec3<f32> = coordinate_0(_S31 + u32(4)) - coordinate_0(_S32 + u32(4));
+        var _S35 : vec2<f32> = radius_0[_S29] + radius_0[other_0];
+        var sum_1 : vec4<f32> = sum_0;
         image_0 = lane_0;
         for(;;)
         {
@@ -192,32 +195,32 @@ fn gxtb_geometry_coordination_main( _S20 : computeInput_0, @builtin(workgroup_id
             {
                 break;
             }
-            var _S37 : u32 = u32(2) * image_0;
-            if((shifts_0[_S37].w) < 0.0f)
+            var _S36 : u32 = u32(2) * image_0;
+            if((shifts_0[_S36].w) < 0.0f)
             {
                 image_0 = image_0 + u32(64);
                 continue;
             }
-            var _S38 : vec3<f32> = _S34 - shifts_0[_S37].xyz + (_S35 - shifts_0[_S37 + u32(1)].xyz);
-            var _S39 : f32 = dot(_S38, _S38);
-            if(_S39 < 9.999999960041972e-13f)
+            var _S37 : vec3<f32> = _S33 - shifts_0[_S36].xyz + (_S34 - shifts_0[_S36 + u32(1)].xyz);
+            var _S38 : f32 = dot(_S37, _S37);
+            if(_S38 < 9.999999960041972e-13f)
             {
                 image_0 = image_0 + u32(64);
                 continue;
             }
-            var count_0 : vec2<f32> = counts_0(vec2<f32>(-2.06800007820129395f, -3.75f) * (vec2<f32>(sqrt(_S39)) - _S36) / _S36);
-            if(_S39 > 625.0f)
+            var count_0 : vec2<f32> = counts_0(vec2<f32>(-2.06800007820129395f, -3.75f) * (vec2<f32>(sqrt(_S38)) - _S35) / _S35);
+            if(_S38 > 625.0f)
             {
                 count_0[i32(0)] = 0.0f;
             }
-            sum_0 = add_pair_0(sum_0, vec4<f32>(count_0, 0.0f, 0.0f));
+            sum_1 = add_pair_0(sum_1, vec4<f32>(count_0, 0.0f, 0.0f));
             image_0 = image_0 + u32(64);
         }
-        var _S40 : u32 = j_0 + u32(1);
-        total_0 = sum_0;
-        j_0 = _S40;
+        var _S39 : u32 = other_0 + u32(1);
+        sum_0 = sum_1;
+        other_0 = _S39;
     }
-    partial_0[lane_0] = total_0;
+    partial_0[lane_0] = sum_0;
     workgroupBarrier();
     image_0 = u32(32);
     for(;;)
@@ -238,10 +241,10 @@ fn gxtb_geometry_coordination_main( _S20 : computeInput_0, @builtin(workgroup_id
     }
     if(lane_0 == u32(0))
     {
-        var _S41 : u32 = _S31 + u32(8) * _S21;
-        geometry_0[_S41 + u32(3)] = partial_0[i32(0)].x;
-        geometry_0[_S41 + u32(7)] = partial_0[i32(0)].z;
-        basis_cn_0[_S21] = partial_0[i32(0)].yw;
+        var _S40 : u32 = _S30 + u32(8) * _S29;
+        geometry_0[_S40 + u32(3)] = partial_0[i32(0)].x;
+        geometry_0[_S40 + u32(7)] = partial_0[i32(0)].z;
+        basis_cn_0[_S29] = partial_0[i32(0)].yw;
     }
     return;
 }

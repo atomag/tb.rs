@@ -67,6 +67,49 @@ float2 counts(float2 argument)
     return select(argument >= float2(0.0), 1.0 - tail, tail);
 }
 
+// Keep partial molecular workgroups separate from the bulk reduction barriers.
+void molecular_coordination(uint i)
+{
+    if (i >= params.atoms)
+    {
+        return;
+    }
+    let start = 4u * (1u + params.atoms);
+    let offset = start + 8u * i;
+    if (params.mode == 2u)
+    {
+        center_atom(i, offset);
+        return;
+    }
+    let hi = coordinate(offset);
+    let lo = coordinate(offset + 4u);
+    var total = float4(0.0);
+    for (var j = 0u; j < params.atoms; j++)
+    {
+        if (j == i)
+        {
+            continue;
+        }
+        let other = start + 8u * j;
+        let delta = (hi - coordinate(other)) + (lo - coordinate(other + 4u));
+        let squared = dot(delta, delta);
+        if (squared < 1.0e-12)
+        {
+            continue;
+        }
+        let radii = radius[i] + radius[j];
+        var term = counts(float2(-2.068, -3.75) * (sqrt(squared) - radii) / radii);
+        if (squared > 625.0)
+        {
+            term.x = 0.0;
+        }
+        total = add_pair(total, float4(term, 0.0, 0.0));
+    }
+    geometry[offset + 3u] = total.x;
+    geometry[offset + 7u] = total.z;
+    basis_cn[i] = total.yw;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void gxtb_geometry_coordination_main(uint3 group : SV_GroupID, uint3 grid : NUM_WORKGROUPS,
@@ -75,45 +118,7 @@ void gxtb_geometry_coordination_main(uint3 group : SV_GroupID, uint3 grid : NUM_
     let atom = group.x + grid.x * group.y;
     if (params.mode != 0u)
     {
-        let i = atom * 64u + lane;
-        if (i >= params.atoms)
-        {
-            return;
-        }
-        let start = 4u * (1u + params.atoms);
-        let offset = start + 8u * i;
-        if (params.mode == 2u)
-        {
-            center_atom(i, offset);
-            return;
-        }
-        let hi = coordinate(offset);
-        let lo = coordinate(offset + 4u);
-        var total = float4(0.0);
-        for (var j = 0u; j < params.atoms; j++)
-        {
-            if (j == i)
-            {
-                continue;
-            }
-            let other = start + 8u * j;
-            let delta = (hi - coordinate(other)) + (lo - coordinate(other + 4u));
-            let squared = dot(delta, delta);
-            if (squared < 1.0e-12)
-            {
-                continue;
-            }
-            let radii = radius[i] + radius[j];
-            var term = counts(float2(-2.068, -3.75) * (sqrt(squared) - radii) / radii);
-            if (squared > 625.0)
-            {
-                term.x = 0.0;
-            }
-            total = add_pair(total, float4(term, 0.0, 0.0));
-        }
-        geometry[offset + 3u] = total.x;
-        geometry[offset + 7u] = total.z;
-        basis_cn[i] = total.yw;
+        molecular_coordination(atom * 64u + lane);
         return;
     }
     if (atom >= params.atoms)

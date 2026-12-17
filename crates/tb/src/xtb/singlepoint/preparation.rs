@@ -191,7 +191,10 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
                 &components.acp_basis,
                 components.device_one_electron.as_ref().expect("validated device geometry"),
             )?;
-            if overlap_host_integrals && gxtb_scf_policy.uses_resident_scf() {
+            #[cfg(not(target_arch = "wasm32"))]
+            let spawn_overlapped = overlap_host_integrals && gxtb_scf_policy.uses_resident_scf();
+            #[cfg(not(target_arch = "wasm32"))]
+            let components = if spawn_overlapped {
                 // The resident SCF reads only the device buffers. The staging copy
                 // is already queued ahead of the SCF; decode it and clone the
                 // prepared system with its host integrals while the GPU iterates.
@@ -248,7 +251,33 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
                     );
                 }
                 host_components
-            }
+            };
+            #[cfg(target_arch = "wasm32")]
+            let components = {
+                let _ = overlap_host_integrals;
+                let integrals = readback.finish(
+                    &components.acp_basis,
+                    components.device_one_electron.as_ref().expect("validated device geometry"),
+                )?;
+                if let Some(started) = materialize_started {
+                    eprintln!(
+                        "DBG_RUNTIME_TIMING name=gxtb_components.materialize total_ms={:.3}",
+                        1.0e3 * started.elapsed().as_secs_f64()
+                    );
+                }
+                let clone_started = collect_timing.then(Instant::now);
+                let mut host_components = (*components).clone();
+                host_components.scf_integrals = integrals;
+                let host_components = Arc::new(host_components);
+                if let Some(started) = clone_started {
+                    eprintln!(
+                        "DBG_RUNTIME_TIMING name=gxtb_components.clone total_ms={:.3}",
+                        1.0e3 * started.elapsed().as_secs_f64()
+                    );
+                }
+                host_components
+            };
+            components
         } else {
             components
         };
@@ -341,21 +370,26 @@ pub(super) fn prepare_singlepoint_runtime_overlapped(
             #[cfg(feature = "webgpu")]
             if host_d4 { host_model(dispersion_cache)? } else { None }
         } else {
-            std::thread::scope(|scope| -> Result<_> {
-                let d4 = (calc.h0.is_gxtb() && host_d4)
-                    .then(|| scope.spawn(move || host_model(dispersion_cache)));
+            let mut prepare = || {
                 let (basis, h0) = calc.host_hamiltonian()?;
                 #[cfg(feature = "webgpu")]
                 let basis = response_geometry.as_ref().map_or(basis, |p| &p.acp_basis);
-                scf.prepare_with_dispersion(mol, basis, h0, calc.gfn2_coulomb(), || None)?;
-                match d4 {
-                    Some(handle) => match handle.join() {
-                        Ok(result) => result,
-                        Err(payload) => std::panic::resume_unwind(payload),
-                    },
-                    None => Ok(None),
-                }
-            })?
+                scf.prepare_with_dispersion(mol, basis, h0, calc.gfn2_coulomb(), || None)
+            };
+            if !calc.h0.is_gxtb() || !host_d4 {
+                prepare()?;
+                None
+            } else if cfg!(target_arch = "wasm32") {
+                // Browser workers cannot spawn native threads for D4 preparation.
+                prepare()?;
+                host_model(dispersion_cache)?
+            } else {
+                std::thread::scope(|scope| -> Result<_> {
+                    let d4 = scope.spawn(move || host_model(dispersion_cache));
+                    prepare()?;
+                    d4.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                })?
+            }
         }
     };
     if calc.h0.is_gxtb() {

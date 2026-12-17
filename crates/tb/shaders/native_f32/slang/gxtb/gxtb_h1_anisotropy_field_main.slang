@@ -102,11 +102,19 @@ struct Response
     float4 sigma[3];
 };
 
+struct WorkgroupResponse
+{
+    float4 grad;
+    float4 sigma0;
+    float4 sigma1;
+    float4 sigma2;
+};
+
 [[vk::binding(6, 0)]] StructuredBuffer<float2> adjoints;
 [[vk::binding(7, 0)]] RWStructuredBuffer<Response> records;
 [[vk::binding(8, 0)]] ConstantBuffer<uint4> layout_offset;
 [[vk::binding(9, 0)]] RWStructuredBuffer<Atomic<uint>> status;
-groupshared Response partial[64];
+groupshared WorkgroupResponse partial[64];
 
 float3 adjoint(uint atom)
 {
@@ -177,29 +185,36 @@ void gxtb_periodic_h1_field_gradient_main(uint3 group : SV_GroupID, uint3 grid :
             }
         }
     }
-    partial[lane] = result;
+    partial[lane].grad = result.grad;
+    partial[lane].sigma0 = result.sigma[0];
+    partial[lane].sigma1 = result.sigma[1];
+    partial[lane].sigma2 = result.sigma[2];
     GroupMemoryBarrierWithGroupSync();
     for (var stride = 32u; stride != 0u; stride /= 2u)
     {
         if (lane < stride)
         {
             partial[lane].grad += partial[lane + stride].grad;
-            for (var axis = 0u; axis < 3u; axis++)
-            {
-                partial[lane].sigma[axis] += partial[lane + stride].sigma[axis];
-            }
+            partial[lane].sigma0 += partial[lane + stride].sigma0;
+            partial[lane].sigma1 += partial[lane + stride].sigma1;
+            partial[lane].sigma2 += partial[lane + stride].sigma2;
         }
         GroupMemoryBarrierWithGroupSync();
     }
     if (lane == 0u)
     {
         let value = partial[0];
-        if (!finite(value.grad) || !finite(value.sigma[0]) || !finite(value.sigma[1]) ||
-            !finite(value.sigma[2]))
+        if (!finite(value.grad) || !finite(value.sigma0) || !finite(value.sigma1) ||
+            !finite(value.sigma2))
         {
             status[0].or (8u);
             return;
         }
-        records[owner] = value;
+        Response record;
+        record.grad = value.grad;
+        record.sigma[0] = value.sigma0;
+        record.sigma[1] = value.sigma1;
+        record.sigma[2] = value.sigma2;
+        records[owner] = record;
     }
 }

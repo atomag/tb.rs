@@ -35,9 +35,9 @@ struct CompensatedF32 {
 @group(0) @binding(7) var<storage, read_write> coefficients: array<f32>;
 @group(0) @binding(8) var<storage, read_write> gram_history: array<CompensatedF32>;
 
-var<workgroup> reduction: array<CompensatedF32, 256>;
-var<workgroup> augmented: array<CompensatedF32, 64>;
-var<workgroup> rhs: array<CompensatedF32, 8>;
+var<workgroup> reduction: array<vec2<f32>, 256>;
+var<workgroup> augmented: array<vec2<f32>, 64>;
+var<workgroup> rhs: array<vec2<f32>, 8>;
 var<workgroup> one_based_cycle_shared: u32;
 
 fn previous_low_index(element: u32) -> u32 {
@@ -73,6 +73,14 @@ fn make_ds(hi: f32, lo: f32) -> CompensatedF32 {
     result.hi = hi;
     result.lo = lo;
     return result;
+}
+
+fn pack_wg(value: CompensatedF32) -> vec2<f32> {
+    return vec2<f32>(value.hi, value.lo);
+}
+
+fn unpack_wg(value: vec2<f32>) -> CompensatedF32 {
+    return make_ds(value.x, value.y);
 }
 
 // reserved0 is initialized to zero. The data-dependent bit operation preserves
@@ -206,14 +214,16 @@ fn resident_fock_diis_error_main(
         }
     }
     for (var slot = 0u; slot < PARTIAL_SLOTS; slot += 1u) {
-        reduction[lane] = sums[slot];
+        reduction[lane] = pack_wg(sums[slot]);
         workgroupBarrier();
         for (var stride = 128u; stride > 0u; stride /= 2u) {
-            if lane < stride { reduction[lane] = add_ds(reduction[lane], reduction[lane + stride]); }
+            if lane < stride {
+                reduction[lane] = pack_wg(add_ds(unpack_wg(reduction[lane]), unpack_wg(reduction[lane + stride])));
+            }
             workgroupBarrier();
         }
         if lane == 0u && linear * PARTIAL_SLOTS + slot < arrayLength(&partials) {
-            partials[linear * PARTIAL_SLOTS + slot] = reduction[0];
+            partials[linear * PARTIAL_SLOTS + slot] = unpack_wg(reduction[0]);
         }
         workgroupBarrier();
     }
@@ -258,21 +268,24 @@ fn resident_fock_diis_main(@builtin(local_invocation_id) local: vec3<u32>) {
         for (var g = lane; g < group_count; g += 256u) {
             sum = add_ds(sum, partials[g * PARTIAL_SLOTS + slot]);
         }
-        reduction[lane] = sum;
+        reduction[lane] = pack_wg(sum);
         workgroupBarrier();
         for (var stride = 128u; stride > 0u; stride /= 2u) {
-            if lane < stride { reduction[lane] = add_ds(reduction[lane], reduction[lane + stride]); }
+            if lane < stride {
+                reduction[lane] = pack_wg(add_ds(unpack_wg(reduction[lane]), unpack_wg(reduction[lane + stride])));
+            }
             workgroupBarrier();
         }
         if lane == 0u { rhs[slot] = reduction[0]; }
         workgroupBarrier();
     }
     if lane != 0u { return; }
-    state.error_rmsd = sqrt(max(0.0, value_ds(rhs[destination])) / f32(params.vector_len));
+    state.error_rmsd = sqrt(max(0.0, value_ds(unpack_wg(rhs[destination]))) / f32(params.vector_len));
     if commit {
         for (var slot = 0u; slot < history_len; slot += 1u) {
-            gram_history[destination * params.max_vectors + slot] = rhs[slot];
-            gram_history[slot * params.max_vectors + destination] = rhs[slot];
+            let entry = unpack_wg(rhs[slot]);
+            gram_history[destination * params.max_vectors + slot] = entry;
+            gram_history[slot * params.max_vectors + destination] = entry;
         }
     }
     state.cycle = cycle;
@@ -291,7 +304,7 @@ fn resident_fock_diis_main(@builtin(local_invocation_id) local: vec3<u32>) {
     }
     for (var i = 0u; i < history_len; i = i + 1u) {
         var coefficient = make_ds(0.0, 0.0);
-        if i >= first { coefficient = rhs[i - first]; }
+        if i >= first { coefficient = unpack_wg(rhs[i - first]); }
         gram_history[params.max_vectors * params.max_vectors + i] = coefficient;
         coefficients[i] = value_ds(coefficient);
     }
@@ -302,26 +315,26 @@ fn solve_window(first: u32, len: u32, head: u32) -> bool {
     let size = len - first;
     let dimension = size + 1u;
     for (var row = 0u; row < 8u; row = row + 1u) {
-        rhs[row] = make_ds(0.0, 0.0);
+        rhs[row] = vec2<f32>(0.0, 0.0);
         for (var col = 0u; col < 8u; col = col + 1u) {
-            augmented[row * 8u + col] = make_ds(0.0, 0.0);
+            augmented[row * 8u + col] = vec2<f32>(0.0, 0.0);
         }
     }
     for (var i = 0u; i < size; i = i + 1u) {
         let physical_i = (head + first + i) % params.max_vectors;
         for (var j = 0u; j < size; j = j + 1u) {
             let physical_j = (head + first + j) % params.max_vectors;
-            augmented[i * 8u + j] = gram_history[physical_i * params.max_vectors + physical_j];
+            augmented[i * 8u + j] = pack_wg(gram_history[physical_i * params.max_vectors + physical_j]);
         }
-        augmented[i * 8u + size] = make_ds(1.0, 0.0);
-        augmented[size * 8u + i] = make_ds(1.0, 0.0);
+        augmented[i * 8u + size] = vec2<f32>(1.0, 0.0);
+        augmented[size * 8u + i] = vec2<f32>(1.0, 0.0);
     }
-    rhs[size] = make_ds(1.0, 0.0);
+    rhs[size] = vec2<f32>(1.0, 0.0);
     for (var pivot_col = 0u; pivot_col < dimension; pivot_col = pivot_col + 1u) {
         var pivot_row = pivot_col;
-        var pivot_abs = abs(value_ds(augmented[pivot_col * 8u + pivot_col]));
+        var pivot_abs = abs(value_ds(unpack_wg(augmented[pivot_col * 8u + pivot_col])));
         for (var candidate = pivot_col + 1u; candidate < dimension; candidate = candidate + 1u) {
-            let candidate_abs = abs(value_ds(augmented[candidate * 8u + pivot_col]));
+            let candidate_abs = abs(value_ds(unpack_wg(augmented[candidate * 8u + pivot_col])));
             if (candidate_abs > pivot_abs) {
                 pivot_abs = candidate_abs;
                 pivot_row = candidate;
@@ -342,17 +355,17 @@ fn solve_window(first: u32, len: u32, head: u32) -> bool {
             rhs[pivot_col] = rhs[pivot_row];
             rhs[pivot_row] = rhs_temporary;
         }
-        let diagonal = augmented[pivot_col * 8u + pivot_col];
+        let diagonal = unpack_wg(augmented[pivot_col * 8u + pivot_col]);
         for (var row = pivot_col + 1u; row < dimension; row = row + 1u) {
-            let factor = div_ds(augmented[row * 8u + pivot_col], diagonal);
-            augmented[row * 8u + pivot_col] = make_ds(0.0, 0.0);
+            let factor = div_ds(unpack_wg(augmented[row * 8u + pivot_col]), diagonal);
+            augmented[row * 8u + pivot_col] = vec2<f32>(0.0, 0.0);
             for (var col = pivot_col + 1u; col < dimension; col = col + 1u) {
-                augmented[row * 8u + col] = sub_ds(
-                    augmented[row * 8u + col],
-                    mul_ds(factor, augmented[pivot_col * 8u + col]),
-                );
+                augmented[row * 8u + col] = pack_wg(sub_ds(
+                    unpack_wg(augmented[row * 8u + col]),
+                    mul_ds(factor, unpack_wg(augmented[pivot_col * 8u + col])),
+                ));
             }
-            rhs[row] = sub_ds(rhs[row], mul_ds(factor, rhs[pivot_col]));
+            rhs[row] = pack_wg(sub_ds(unpack_wg(rhs[row]), mul_ds(factor, unpack_wg(rhs[pivot_col]))));
         }
     }
     var reverse = dimension;
@@ -361,11 +374,11 @@ fn solve_window(first: u32, len: u32, head: u32) -> bool {
             break;
         }
         let row = reverse - 1u;
-        var value = rhs[row];
+        var value = unpack_wg(rhs[row]);
         for (var col = row + 1u; col < dimension; col = col + 1u) {
-            value = sub_ds(value, mul_ds(augmented[row * 8u + col], rhs[col]));
+            value = sub_ds(value, mul_ds(unpack_wg(augmented[row * 8u + col]), unpack_wg(rhs[col])));
         }
-        rhs[row] = div_ds(value, augmented[row * 8u + row]);
+        rhs[row] = pack_wg(div_ds(value, unpack_wg(augmented[row * 8u + row])));
         reverse = row;
     }
     return true;

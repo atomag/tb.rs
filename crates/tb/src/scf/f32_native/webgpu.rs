@@ -1,4 +1,6 @@
-use super::{wgsl_kernels, WgslKernelSource};
+#[cfg(test)]
+use super::wgsl_kernels;
+use super::WgslKernelSource;
 use crate::error::{Error, Result};
 use crate::xtb::gxtb;
 use bytemuck::{Pod, Zeroable};

@@ -528,26 +528,24 @@ impl PreparedSinglepointScfState {
                     // independent functions of the geometry. Build the exchange owner
                     // (the longest at large atom counts) on a scoped thread.
                     let components_ref = pre_scf_components.as_deref();
-                    let (shell_tb_runtime, model, exchange) = std::thread::scope(|scope| {
-                        let exchange = dense_override.is_none().then(|| {
-                            scope.spawn(|| -> Result<ExchangeFock> {
-                                let started = std::time::Instant::now();
-                                let owner = ExchangeFock::from_gxtb_tables_with_gxtb_production_defaults_and_truncation(
-                                    structure, basis,
-                                    components_ref.and_then(|p| p.gamma_exchange_truncation),
-                                )?.with_local_response(
-                                    components_ref.and_then(|p| p.local_response_table.as_ref()), basis, structure,
-                                    components_ref.map(|p| p.state.qvszp_effective_charges()).unwrap_or(&[]),
-                                )?;
-                                if diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some() {
-                                    eprintln!(
-                                        "DBG_RUNTIME_TIMING name=scf_prepare.exchange_thread total_ms={:.3}",
-                                        1.0e3 * started.elapsed().as_secs_f64()
-                                    );
-                                }
-                                Ok(owner)
-                            })
-                        });
+                    let build_exchange = || -> Result<ExchangeFock> {
+                        let started = crate::time::Instant::now();
+                        let owner = ExchangeFock::from_gxtb_tables_with_gxtb_production_defaults_and_truncation(
+                            structure, basis,
+                            components_ref.and_then(|p| p.gamma_exchange_truncation),
+                        )?.with_local_response(
+                            components_ref.and_then(|p| p.local_response_table.as_ref()), basis, structure,
+                            components_ref.map(|p| p.state.qvszp_effective_charges()).unwrap_or(&[]),
+                        )?;
+                        if diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some() {
+                            eprintln!(
+                                "DBG_RUNTIME_TIMING name=scf_prepare.exchange_thread total_ms={:.3}",
+                                1.0e3 * started.elapsed().as_secs_f64()
+                            );
+                        }
+                        Ok(owner)
+                    };
+                    let build_local = || {
                         let shell_tb_runtime = match pre_scf_components.as_ref() {
                             Some(components) if defer_second_order_cache => {
                                 Expansion::from_gxtb_tables_with_translations_deferred_periodic_static(
@@ -575,12 +573,24 @@ impl PreparedSinglepointScfState {
                             Some(components) => Model::from_prepared_source(structure, components),
                             None => Model::from_gxtb_tables(structure),
                         };
+                        (shell_tb_runtime, model)
+                    };
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let (shell_tb_runtime, model, exchange) = std::thread::scope(|scope| {
+                        let exchange = dense_override.is_none().then(|| scope.spawn(build_exchange));
+                        let (shell_tb_runtime, model) = build_local();
                         let exchange = exchange.map(|handle| match handle.join() {
                             Ok(result) => result,
                             Err(payload) => std::panic::resume_unwind(payload),
                         });
                         (shell_tb_runtime, model, exchange)
                     });
+                    #[cfg(target_arch = "wasm32")]
+                    let (shell_tb_runtime, model, exchange) = {
+                        let exchange = dense_override.is_none().then(build_exchange);
+                        let (shell_tb_runtime, model) = build_local();
+                        (shell_tb_runtime, model, exchange)
+                    };
                     let shell_tb_runtime = shell_tb_runtime?;
                     let model = model?;
                     let model_cache = model.new_cache();

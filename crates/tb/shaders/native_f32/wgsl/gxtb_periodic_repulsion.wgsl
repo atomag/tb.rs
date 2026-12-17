@@ -139,6 +139,84 @@ fn radial_0( distance_0 : f32,  alpha_1 : f32,  pair_0 : ptr<function, Pair_std4
     return vec3<f32>(_S17 * _S26, - _S10 * (_S15 + 2.0f * _S16 * _S12 + 3.0f * _S13 + 4.0f * _S14) * _S26 - _S17 * alpha_1 / _S18 * (_S19 * _S20 * _S24 + _S21 * _S22 * _S25), - _S17 * (_S20 * _S24 + _S22 * _S25));
 }
 
+fn radial_1( distance_1 : f32,  alpha_2 : f32,  pair_1 : ptr<function, Pair_std430_0>) -> vec3<f32>
+{
+    var _S27 : f32 = 1.0f / distance_1;
+    var _S28 : f32 = (*pair_1).first_0.z * _S27;
+    var _S29 : f32 = _S28 * _S28;
+    var _S30 : f32 = (*pair_1).second_0.x * _S28 * _S29;
+    var _S31 : f32 = (*pair_1).second_0.y * _S29 * _S29;
+    var _S32 : f32 = (*pair_1).first_0.y * _S27;
+    var _S33 : f32 = (*pair_1).first_0.w;
+    var _S34 : f32 = 1.0f + _S32 + _S33 * _S29 + _S30 + _S31;
+    var _S35 : f32 = distance_1 + (*pair_1).first_0.x;
+    var _S36 : f32 = (*pair_1).second_0.z;
+    var _S37 : f32 = pow(_S35, _S36);
+    var _S38 : f32 = (*pair_1).second_0.w;
+    var _S39 : f32 = (*pair_1).damping_0.x * pow(_S35, _S38);
+    var _S40 : f32 = - alpha_2;
+    var _S41 : f32 = exp(_S40 * _S37);
+    var _S42 : f32 = (*pair_1).damping_0.y * exp(_S40 * _S39);
+    var _S43 : f32 = _S41 + _S42;
+    return vec3<f32>(_S34 * _S43, - _S27 * (_S32 + 2.0f * _S33 * _S29 + 3.0f * _S30 + 4.0f * _S31) * _S43 - _S34 * alpha_2 / _S35 * (_S36 * _S37 * _S41 + _S38 * _S39 * _S42), - _S34 * (_S37 * _S41 + _S39 * _S42));
+}
+
+fn molecular_repulsion_0( k_0 : u32,  nat_0 : u32)
+{
+    var _S44 : u32 = k_0 / nat_0;
+    var _S45 : u32 = k_0 % nat_0;
+    var _S46 : bool;
+    if(_S44 >= nat_0)
+    {
+        _S46 = true;
+    }
+    else
+    {
+        _S46 = _S45 > _S44;
+    }
+    if(_S46)
+    {
+        return;
+    }
+    if(_S44 == _S45)
+    {
+        matrix_value_0[k_0] = 0.0f;
+        return;
+    }
+    var _S47 : u32 = u32(1) + nat_0;
+    var _S48 : u32 = _S47 + u32(2) * _S44;
+    var _S49 : u32 = _S47 + u32(2) * _S45;
+    var _S50 : Separation_0 = separation_0(_S48, _S49, u32(0));
+    if((padd_0(_S50.square_0, (vec2<f32>(0) - params_0.cutoff_0)).x) <= 0.0f)
+    {
+        _S46 = (_S50.square_0.x) >= 9.999999960041972e-13f;
+    }
+    else
+    {
+        _S46 = false;
+    }
+    var energy_0 : f32;
+    if(_S46)
+    {
+        var _S51 : f32 = atomic_alpha_0(_S44, geometry_0[_S48].w + geometry_0[_S48 + u32(1)].w);
+        var _S52 : f32 = atomic_alpha_0(_S45, geometry_0[_S49].w + geometry_0[_S49 + u32(1)].w);
+        var _S53 : Pair_std430_0 = pairs_0[species_0[_S45].type_id_0 * params_0.dims_0.z + species_0[_S44].type_id_0];
+        var _S54 : vec3<f32> = radial_0(sqrt(_S50.square_0.x), _S51 * _S52 / (_S51 + _S52), &(_S53));
+        energy_0 = _S54.x;
+    }
+    else
+    {
+        energy_0 = 0.0f;
+    }
+    if((((bitcast<u32>((energy_0))) & (u32(2139095040)))) == u32(2139095040))
+    {
+        var _S55 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
+    }
+    matrix_value_0[k_0] = energy_0;
+    matrix_value_0[_S45 * nat_0 + _S44] = energy_0;
+    return;
+}
+
 var<workgroup> partial_0 : array<vec2<f32>, i32(64)>;
 
 struct computeInput_0
@@ -148,87 +226,37 @@ struct computeInput_0
 
 @compute
 @workgroup_size(64, 1, 1)
-fn gxtb_periodic_repulsion_main( _S27 : computeInput_0, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
+fn gxtb_periodic_repulsion_main( _S56 : computeInput_0, @builtin(workgroup_id) group_0 : vec3<u32>, @builtin(local_invocation_index) lane_0 : u32)
 {
-    var _S28 : u32 = params_0.dims_0.x;
-    var _S29 : u32 = group_0.x + _S27.grid_0.x * group_0.y;
-    var _S30 : bool;
+    var _S57 : u32 = params_0.dims_0.x;
+    var _S58 : u32 = group_0.x + _S56.grid_0.x * group_0.y;
     if((params_0.finite_layout_0) != u32(0))
     {
-        var _S31 : u32 = u32(64) * _S29 + lane_0;
-        var _S32 : u32 = _S31 / _S28;
-        var _S33 : u32 = _S31 % _S28;
-        if(_S32 >= _S28)
-        {
-            _S30 = true;
-        }
-        else
-        {
-            _S30 = _S33 > _S32;
-        }
-        if(_S30)
-        {
-            return;
-        }
-        if(_S32 == _S33)
-        {
-            matrix_value_0[_S31] = 0.0f;
-            return;
-        }
-        var _S34 : u32 = u32(1) + _S28;
-        var _S35 : u32 = _S34 + u32(2) * _S32;
-        var _S36 : u32 = _S34 + u32(2) * _S33;
-        var _S37 : Separation_0 = separation_0(_S35, _S36, u32(0));
-        if((padd_0(_S37.square_0, (vec2<f32>(0) - params_0.cutoff_0)).x) <= 0.0f)
-        {
-            _S30 = (_S37.square_0.x) >= 9.999999960041972e-13f;
-        }
-        else
-        {
-            _S30 = false;
-        }
-        var energy_0 : f32;
-        if(_S30)
-        {
-            var _S38 : f32 = atomic_alpha_0(_S32, geometry_0[_S35].w + geometry_0[_S35 + u32(1)].w);
-            var _S39 : f32 = atomic_alpha_0(_S33, geometry_0[_S36].w + geometry_0[_S36 + u32(1)].w);
-            var _S40 : Pair_std430_0 = pairs_0[species_0[_S33].type_id_0 * params_0.dims_0.z + species_0[_S32].type_id_0];
-            var _S41 : vec3<f32> = radial_0(sqrt(_S37.square_0.x), _S38 * _S39 / (_S38 + _S39), &(_S40));
-            energy_0 = _S41.x;
-        }
-        else
-        {
-            energy_0 = 0.0f;
-        }
-        if((((bitcast<u32>((energy_0))) & (u32(2139095040)))) == u32(2139095040))
-        {
-            var _S42 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
-        }
-        matrix_value_0[_S31] = energy_0;
-        matrix_value_0[_S33 * _S28 + _S32] = energy_0;
+        molecular_repulsion_0(u32(64) * _S58 + lane_0, _S57);
         return;
     }
-    var _S43 : u32 = _S29 / _S28;
-    var _S44 : u32 = _S29 % _S28;
-    if(_S43 >= _S28)
+    var _S59 : u32 = _S58 / _S57;
+    var _S60 : u32 = _S58 % _S57;
+    var _S61 : bool;
+    if(_S59 >= _S57)
     {
-        _S30 = true;
+        _S61 = true;
     }
     else
     {
-        _S30 = _S44 > _S43;
+        _S61 = _S60 > _S59;
     }
-    if(_S30)
+    if(_S61)
     {
         return;
     }
-    var _S45 : u32 = u32(1) + _S28;
-    var _S46 : u32 = _S45 + u32(2) * _S43;
-    var _S47 : u32 = _S45 + u32(2) * _S44;
-    var _S48 : f32 = atomic_alpha_0(_S43, geometry_0[_S46].w + geometry_0[_S46 + u32(1)].w);
-    var _S49 : f32 = atomic_alpha_0(_S44, geometry_0[_S47].w + geometry_0[_S47 + u32(1)].w);
-    var _S50 : f32 = _S48 * _S49 / (_S48 + _S49);
-    var _S51 : Pair_std430_0 = pairs_0[species_0[_S44].type_id_0 * params_0.dims_0.z + species_0[_S43].type_id_0];
+    var _S62 : u32 = u32(1) + _S57;
+    var _S63 : u32 = _S62 + u32(2) * _S59;
+    var _S64 : u32 = _S62 + u32(2) * _S60;
+    var _S65 : f32 = atomic_alpha_0(_S59, geometry_0[_S63].w + geometry_0[_S63 + u32(1)].w);
+    var _S66 : f32 = atomic_alpha_0(_S60, geometry_0[_S64].w + geometry_0[_S64 + u32(1)].w);
+    var _S67 : f32 = _S65 * _S66 / (_S65 + _S66);
+    var _S68 : Pair_std430_0 = pairs_0[species_0[_S60].type_id_0 * params_0.dims_0.z + species_0[_S59].type_id_0];
     var sum_0 : vec2<f32> = vec2<f32>(0.0f);
     var image_1 : u32 = lane_0;
     for(;;)
@@ -245,22 +273,22 @@ fn gxtb_periodic_repulsion_main( _S27 : computeInput_0, @builtin(workgroup_id) g
             image_1 = image_1 + u32(64);
             continue;
         }
-        var _S52 : Separation_0 = separation_0(_S46, _S47, image_1);
-        if((padd_0(_S52.square_0, (vec2<f32>(0) - params_0.cutoff_0)).x) > 0.0f)
+        var _S69 : Separation_0 = separation_0(_S63, _S64, image_1);
+        if((padd_0(_S69.square_0, (vec2<f32>(0) - params_0.cutoff_0)).x) > 0.0f)
         {
-            _S30 = true;
+            _S61 = true;
         }
         else
         {
-            _S30 = (_S52.square_0.x) < 9.999999960041972e-13f;
+            _S61 = (_S69.square_0.x) < 9.999999960041972e-13f;
         }
-        if(_S30)
+        if(_S61)
         {
             image_1 = image_1 + u32(64);
             continue;
         }
-        var _S53 : vec3<f32> = radial_0(sqrt(_S52.square_0.x), _S50, &(_S51));
-        sum_0 = padd_0(sum_0, vec2<f32>(_S53.x, 0.0f));
+        var _S70 : vec3<f32> = radial_1(sqrt(_S69.square_0.x), _S67, &(_S68));
+        sum_0 = padd_0(sum_0, vec2<f32>(_S70.x, 0.0f));
         image_1 = image_1 + u32(64);
     }
     partial_0[lane_0] = sum_0;
@@ -284,16 +312,16 @@ fn gxtb_periodic_repulsion_main( _S27 : computeInput_0, @builtin(workgroup_id) g
     }
     if(lane_0 == u32(0))
     {
-        var _S54 : f32 = partial_0[i32(0)].x + partial_0[i32(0)].y;
-        if((((bitcast<u32>((_S54))) & (u32(2139095040)))) == u32(2139095040))
+        var _S71 : f32 = partial_0[i32(0)].x + partial_0[i32(0)].y;
+        if((((bitcast<u32>((_S71))) & (u32(2139095040)))) == u32(2139095040))
         {
-            var _S55 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
+            var _S72 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
             return;
         }
-        matrix_value_0[_S29] = _S54;
-        if(_S43 != _S44)
+        matrix_value_0[_S58] = _S71;
+        if(_S59 != _S60)
         {
-            matrix_value_0[_S44 * _S28 + _S43] = _S54;
+            matrix_value_0[_S60 * _S57 + _S59] = _S71;
         }
     }
     return;
@@ -301,22 +329,24 @@ fn gxtb_periodic_repulsion_main( _S27 : computeInput_0, @builtin(workgroup_id) g
 
 fn zeff_0( atom_0 : ptr<function, Atom_std430_0>) -> f32
 {
-    var _S56 : f32 = (*atom_0).descriptor_0.y;
-    return (*atom_0).coefficients_0.x * (1.0f - (*atom_0).coefficients_0.y * _S56 + (*atom_0).coefficients_0.z * _S56 * _S56);
+    var _S73 : f32 = (*atom_0).descriptor_0.y;
+    return (*atom_0).coefficients_0.x * (1.0f - (*atom_0).coefficients_0.y * _S73 + (*atom_0).coefficients_0.z * _S73 * _S73);
 }
 
-struct Response_0
+struct WorkgroupResponse_0
 {
-     grad_cn_0 : vec4<f32>,
-     sigma_0 : array<vec4<f32>, i32(3)>,
+     grad_cn_1 : vec4<f32>,
+     sigma0_0 : vec4<f32>,
+     sigma1_0 : vec4<f32>,
+     sigma2_0 : vec4<f32>,
 };
 
-var<workgroup> workspace_0 : array<Response_0, i32(64)>;
+var<workgroup> workspace_0 : array<WorkgroupResponse_0, i32(64)>;
 
 fn valid_0( value_1 : vec4<f32>) -> bool
 {
-    var _S57 : vec4<u32> = vec4<u32>(u32(2139095040));
-    return (all(((((bitcast<vec4<u32>>((value_1))) & (_S57))) != _S57)));
+    var _S74 : vec4<u32> = vec4<u32>(u32(2139095040));
+    return (all(((((bitcast<vec4<u32>>((value_1))) & (_S74))) != _S74)));
 }
 
 struct computeInput_1
@@ -324,53 +354,58 @@ struct computeInput_1
     @builtin(num_workgroups) grid_1 : vec3<u32>,
 };
 
+struct Response_0
+{
+     grad_cn_0 : vec4<f32>,
+     sigma_0 : array<vec4<f32>, i32(3)>,
+};
+
 @compute
 @workgroup_size(64, 1, 1)
-fn gxtb_periodic_repulsion_gradient_main( _S58 : computeInput_1, @builtin(workgroup_id) group_1 : vec3<u32>, @builtin(local_invocation_index) lane_1 : u32)
+fn gxtb_periodic_repulsion_gradient_main( _S75 : computeInput_1, @builtin(workgroup_id) group_1 : vec3<u32>, @builtin(local_invocation_index) lane_1 : u32)
 {
     var image_2 : u32;
-    var axis_1 : u32;
-    var _S59 : bool;
-    var _S60 : u32 = group_1.x + group_1.y * _S58.grid_1.x;
-    var _S61 : u32 = params_0.dims_0.x;
-    if(_S60 >= _S61)
+    var _S76 : bool;
+    var _S77 : u32 = group_1.x + group_1.y * _S75.grid_1.x;
+    var _S78 : u32 = params_0.dims_0.x;
+    if(_S77 >= _S78)
     {
         return;
     }
-    var _S62 : vec4<f32> = vec4<f32>(0.0f);
-    var _S63 : array<vec4<f32>, i32(3)> = array<vec4<f32>, i32(3)>(_S62, _S62, _S62);
+    var _S79 : vec4<f32> = vec4<f32>(0.0f);
+    var _S80 : array<vec4<f32>, i32(3)> = array<vec4<f32>, i32(3)>(_S79, _S79, _S79);
     var total_0 : Response_0;
-    total_0.grad_cn_0 = _S62;
-    total_0.sigma_0 = _S63;
-    var _S64 : u32 = u32(1) + _S61;
-    var _S65 : u32 = _S64 + u32(2) * _S60;
-    var _S66 : f32 = species_0[_S60].alpha_0 * species_0[_S60].scale_0 * 0.5f / sqrt(geometry_0[_S65].w + geometry_0[_S65 + u32(1)].w + 9.999999960041972e-13f);
+    total_0.grad_cn_0 = _S79;
+    total_0.sigma_0 = _S80;
+    var _S81 : u32 = u32(1) + _S78;
+    var _S82 : u32 = _S81 + u32(2) * _S77;
+    var _S83 : f32 = species_0[_S77].alpha_0 * species_0[_S77].scale_0 * 0.5f / sqrt(geometry_0[_S82].w + geometry_0[_S82 + u32(1)].w + 9.999999960041972e-13f);
     var other_0 : u32 = u32(0);
     for(;;)
     {
-        if(other_0 < _S61)
+        if(other_0 < _S78)
         {
         }
         else
         {
             break;
         }
-        var _S67 : u32 = max(_S60, other_0);
-        var _S68 : u32 = min(_S60, other_0);
-        var _S69 : u32 = _S64 + u32(2) * _S67;
-        var _S70 : u32 = _S64 + u32(2) * _S68;
-        var _S71 : f32 = atomic_alpha_0(_S67, geometry_0[_S69].w + geometry_0[_S69 + u32(1)].w);
-        var _S72 : f32 = atomic_alpha_0(_S68, geometry_0[_S70].w + geometry_0[_S70 + u32(1)].w);
-        var _S73 : f32 = _S71 + _S72;
-        var _S74 : f32 = _S71 * _S72 / _S73;
-        var _S75 : bool = _S60 == _S67;
-        var _S76 : f32 = select(_S71, _S72, _S75) / _S73;
-        var _S77 : Pair_std430_0 = pairs_0[species_0[_S68].type_id_0 * params_0.dims_0.z + species_0[_S67].type_id_0];
-        var _S78 : Atom_std430_0 = atoms_0[_S67];
-        var _S79 : f32 = zeff_0(&(_S78));
-        var _S80 : Atom_std430_0 = atoms_0[_S68];
-        var _S81 : f32 = zeff_0(&(_S80));
-        var _S82 : f32 = _S79 * _S81;
+        var _S84 : u32 = max(_S77, other_0);
+        var _S85 : u32 = min(_S77, other_0);
+        var _S86 : u32 = _S81 + u32(2) * _S84;
+        var _S87 : u32 = _S81 + u32(2) * _S85;
+        var _S88 : f32 = atomic_alpha_0(_S84, geometry_0[_S86].w + geometry_0[_S86 + u32(1)].w);
+        var _S89 : f32 = atomic_alpha_0(_S85, geometry_0[_S87].w + geometry_0[_S87 + u32(1)].w);
+        var _S90 : f32 = _S88 + _S89;
+        var _S91 : f32 = _S88 * _S89 / _S90;
+        var _S92 : bool = _S77 == _S84;
+        var _S93 : f32 = select(_S88, _S89, _S92) / _S90;
+        var _S94 : Pair_std430_0 = pairs_0[species_0[_S85].type_id_0 * params_0.dims_0.z + species_0[_S84].type_id_0];
+        var _S95 : Atom_std430_0 = atoms_0[_S84];
+        var _S96 : f32 = zeff_0(&(_S95));
+        var _S97 : Atom_std430_0 = atoms_0[_S85];
+        var _S98 : f32 = zeff_0(&(_S97));
+        var _S99 : f32 = _S96 * _S98;
         image_2 = lane_1;
         for(;;)
         {
@@ -386,32 +421,32 @@ fn gxtb_periodic_repulsion_gradient_main( _S58 : computeInput_1, @builtin(workgr
                 image_2 = image_2 + u32(64);
                 continue;
             }
-            var _S83 : Separation_0 = separation_0(_S69, _S70, image_2);
-            if((padd_0(_S83.square_0, (vec2<f32>(0) - params_0.cutoff_0)).x) > 0.0f)
+            var _S100 : Separation_0 = separation_0(_S86, _S87, image_2);
+            if((padd_0(_S100.square_0, (vec2<f32>(0) - params_0.cutoff_0)).x) > 0.0f)
             {
-                _S59 = true;
+                _S76 = true;
             }
             else
             {
-                _S59 = (_S83.square_0.x) < 9.999999960041972e-13f;
+                _S76 = (_S100.square_0.x) < 9.999999960041972e-13f;
             }
-            if(_S59)
+            if(_S76)
             {
                 image_2 = image_2 + u32(64);
                 continue;
             }
-            var _S84 : f32 = sqrt(_S83.square_0.x);
-            var _S85 : vec3<f32> = radial_0(_S84, _S74, &(_S77));
-            var _S86 : vec3<f32> = vec3<f32>((_S82 * _S85.y / _S84)) * _S83.r_0;
-            total_0.grad_cn_0[i32(3)] = total_0.grad_cn_0[i32(3)] + _S82 * _S85.z * _S76 * _S76 * _S66;
-            if(_S67 != _S68)
+            var _S101 : f32 = sqrt(_S100.square_0.x);
+            var _S102 : vec3<f32> = radial_1(_S101, _S91, &(_S94));
+            var _S103 : vec3<f32> = vec3<f32>((_S99 * _S102.y / _S101)) * _S100.r_0;
+            total_0.grad_cn_0[i32(3)] = total_0.grad_cn_0[i32(3)] + _S99 * _S102.z * _S93 * _S93 * _S83;
+            if(_S84 != _S85)
             {
-                total_0.grad_cn_0 = total_0.grad_cn_0 + vec4<f32>(select((vec3<f32>(0) - _S86), _S86, _S75), 0.0f);
+                total_0.grad_cn_0 = total_0.grad_cn_0 + vec4<f32>(select((vec3<f32>(0) - _S103), _S103, _S92), 0.0f);
             }
-            if(_S75)
+            if(_S92)
             {
-                var _S87 : vec3<f32> = vec3<f32>(select(1.0f, 0.5f, _S67 == _S68)) * _S83.r_0;
-                axis_1 = u32(0);
+                var _S104 : vec3<f32> = vec3<f32>(select(1.0f, 0.5f, _S84 == _S85)) * _S100.r_0;
+                var axis_1 : u32 = u32(0);
                 for(;;)
                 {
                     if(axis_1 < u32(3))
@@ -421,7 +456,7 @@ fn gxtb_periodic_repulsion_gradient_main( _S58 : computeInput_1, @builtin(workgr
                     {
                         break;
                     }
-                    total_0.sigma_0[axis_1] = total_0.sigma_0[axis_1] + vec4<f32>(vec3<f32>(_S86[axis_1]) * _S87, 0.0f);
+                    total_0.sigma_0[axis_1] = total_0.sigma_0[axis_1] + vec4<f32>(vec3<f32>(_S103[axis_1]) * _S104, 0.0f);
                     axis_1 = axis_1 + u32(1);
                 }
             }
@@ -429,7 +464,10 @@ fn gxtb_periodic_repulsion_gradient_main( _S58 : computeInput_1, @builtin(workgr
         }
         other_0 = other_0 + u32(1);
     }
-    workspace_0[lane_1] = total_0;
+    workspace_0[lane_1].grad_cn_1 = total_0.grad_cn_0;
+    workspace_0[lane_1].sigma0_0 = total_0.sigma_0[i32(0)];
+    workspace_0[lane_1].sigma1_0 = total_0.sigma_0[i32(1)];
+    workspace_0[lane_1].sigma2_0 = total_0.sigma_0[i32(2)];
     workgroupBarrier();
     image_2 = u32(32);
     for(;;)
@@ -443,58 +481,53 @@ fn gxtb_periodic_repulsion_gradient_main( _S58 : computeInput_1, @builtin(workgr
         }
         if(lane_1 < image_2)
         {
-            workspace_0[lane_1].grad_cn_0 = workspace_0[lane_1].grad_cn_0 + workspace_0[lane_1 + image_2].grad_cn_0;
-            axis_1 = u32(0);
-            for(;;)
-            {
-                if(axis_1 < u32(3))
-                {
-                }
-                else
-                {
-                    break;
-                }
-                workspace_0[lane_1].sigma_0[axis_1] = workspace_0[lane_1].sigma_0[axis_1] + workspace_0[lane_1 + image_2].sigma_0[axis_1];
-                axis_1 = axis_1 + u32(1);
-            }
+            workspace_0[lane_1].grad_cn_1 = workspace_0[lane_1].grad_cn_1 + workspace_0[lane_1 + image_2].grad_cn_1;
+            workspace_0[lane_1].sigma0_0 = workspace_0[lane_1].sigma0_0 + workspace_0[lane_1 + image_2].sigma0_0;
+            workspace_0[lane_1].sigma1_0 = workspace_0[lane_1].sigma1_0 + workspace_0[lane_1 + image_2].sigma1_0;
+            workspace_0[lane_1].sigma2_0 = workspace_0[lane_1].sigma2_0 + workspace_0[lane_1 + image_2].sigma2_0;
         }
         workgroupBarrier();
         image_2 = image_2 / u32(2);
     }
     if(lane_1 == u32(0))
     {
-        var _S88 : Response_0 = workspace_0[i32(0)];
-        if(!valid_0(workspace_0[i32(0)].grad_cn_0))
+        var _S105 : WorkgroupResponse_0 = workspace_0[i32(0)];
+        if(!valid_0(workspace_0[i32(0)].grad_cn_1))
         {
-            _S59 = true;
+            _S76 = true;
         }
         else
         {
-            _S59 = !valid_0(_S88.sigma_0[i32(0)]);
+            _S76 = !valid_0(_S105.sigma0_0);
         }
-        if(_S59)
+        if(_S76)
         {
-            _S59 = true;
-        }
-        else
-        {
-            _S59 = !valid_0(_S88.sigma_0[i32(1)]);
-        }
-        if(_S59)
-        {
-            _S59 = true;
+            _S76 = true;
         }
         else
         {
-            _S59 = !valid_0(_S88.sigma_0[i32(2)]);
+            _S76 = !valid_0(_S105.sigma1_0);
         }
-        if(_S59)
+        if(_S76)
         {
-            var _S89 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
+            _S76 = true;
+        }
+        else
+        {
+            _S76 = !valid_0(_S105.sigma2_0);
+        }
+        if(_S76)
+        {
+            var _S106 : u32 = atomicOr(&(status_0[i32(0)]), u32(8));
             return;
         }
-        records_0[_S60].grad_cn_0 = _S88.grad_cn_0;
-        records_0[_S60].sigma_0 = _S88.sigma_0;
+        var record_0 : Response_0;
+        record_0.grad_cn_0 = _S105.grad_cn_1;
+        record_0.sigma_0[i32(0)] = _S105.sigma0_0;
+        record_0.sigma_0[i32(1)] = _S105.sigma1_0;
+        record_0.sigma_0[i32(2)] = _S105.sigma2_0;
+        records_0[_S77].grad_cn_0 = record_0.grad_cn_0;
+        records_0[_S77].sigma_0 = record_0.sigma_0;
     }
     return;
 }
