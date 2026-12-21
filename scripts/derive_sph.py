@@ -1,4 +1,4 @@
-"""Run with atomli_sym installed. Verify the blocks used in optimization/sph.rs."""
+"""Run with atomli_sym installed. Verify the blocks used in crates/mctc/src/sph.rs."""
 from atomli_sym import S, Expression
 
 x = S("x0", "x1", "x2")  # centered mobile point
