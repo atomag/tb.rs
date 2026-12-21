@@ -665,6 +665,23 @@ impl GxtbCalculation {
         Ok(self.nuclear_orbital_response(options)?.into_derivatives().0)
     }
 
+    /// Relax against an aligned Gaussian restraint and return the biased
+    /// Cartesian Hessian. Leaves this session at the relaxed geometry.
+    /// The target RMSD is in Å. No frequency scaling is applied.
+    pub fn single_point_hessian(
+        &mut self,
+        options: &ScfOptions,
+        target: f64,
+    ) -> Result<crate::xtb::optimization::sph::SphResult> {
+        self.require_gamma_state()?;
+        let (geometry, mut result) = crate::xtb::optimization::sph::optimize(
+            &self.system, self.structure(), self.options(options), target,
+        )?;
+        self.replace_structure(geometry, StateReuse::Reset)?;
+        result.hessian += &self.nuclear_hessian(options)?;
+        Ok(result)
+    }
+
     pub(super) fn cpu_nuclear_response(&self) -> bool {
         use super::scf::IterationPolicy;
         self.structure().periodic == mctc::io::PeriodicBoundary::None

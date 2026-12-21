@@ -121,6 +121,8 @@ dependencies = [
  "ash",
  "libc",
  "naga",
+ "objc2",
+ "objc2-foundation",
  "objc2-metal",
  "wgpu",
  "wgpu-naga-bridge",

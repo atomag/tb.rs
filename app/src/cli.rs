@@ -65,6 +65,7 @@ pub(super) enum Commands {
     },
 
     Frequencies {
+        sph_target: Option<f64>,
         input: PathBuf,
         method: Method,
         backend: tb::xtb::gxtb::scf::ExecutionPolicy,
@@ -253,6 +254,9 @@ impl Cli {
                 output: opt_path(matches, "output"),
             },
             "frequencies" => Commands::Frequencies {
+                sph_target: matches.get_flag("sph").then(|| {
+                    matches.get_one::<f64>("sph-rmsd").copied().unwrap_or(0.10)
+                }),
                 input: path_arg(matches, "input"),
                 method: Method::parse(str_arg(matches, "method")),
                 backend: match str_arg(matches, "backend") {
@@ -644,6 +648,20 @@ pub(super) fn opt_cmd() -> ClapCommand {
 pub(super) fn freq_cmd() -> ClapCommand {
     ClapCommand::new("frequencies")
         .about("Calculate the analytical nuclear Hessian")
+        .arg(
+            Arg::new("sph")
+                .long("sph")
+                .action(ArgAction::SetTrue)
+                .help("Relax with an RMSD restraint and compute the biased Hessian (molecular g-xTB)"),
+        )
+        .arg(
+            Arg::new("sph-rmsd")
+                .long("sph-rmsd")
+                .requires("sph")
+                .value_name("ANGSTROM")
+                .value_parser(value_parser!(f64))
+                .help("Target aligned RMSD in Å for SPH (default 0.10)"),
+        )
         .arg(input_arg())
         .arg(method_arg())
         .arg(

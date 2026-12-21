@@ -284,6 +284,7 @@ pub(super) fn run() -> Result<()> {
         }
 
         Commands::Frequencies {
+            sph_target,
             input,
             method,
             backend,
@@ -305,7 +306,23 @@ pub(super) fn run() -> Result<()> {
                 gamma_exchange_radii,
                 backend,
             )?;
-            let hessian = calculation.nuclear_hessian(&accuracy_settings(Accuracy::Tight))?;
+            let options = accuracy_settings(Accuracy::Tight);
+            let hessian = if let Some(target) = sph_target {
+                let AppCalculation::Xtb(tb::xtb::XtbCalculation::Gxtb(session)) = &mut calculation else {
+                    anyhow::bail!("--sph requires -m gxtb");
+                };
+                let result = session.single_point_hessian(&options, target)?;
+                println!(
+                    "SPH target {target:.6} Å, achieved {:.6} Å, kpush {:.8} Ha",
+                    result.rmsd, result.kpush
+                );
+                if result.rmsd > target + 0.001 {
+                    eprintln!("Warning: SPH exceeded the target RMSD after ten bias trials");
+                }
+                result.hessian
+            } else {
+                calculation.nuclear_hessian(&options)?
+            };
             print_hessian_summary(&hessian);
             if let Some(path) = output {
                 dump_matrix_text(&path, &hessian)?;

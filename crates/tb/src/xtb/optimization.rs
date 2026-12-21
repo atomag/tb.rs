@@ -2,6 +2,8 @@
 
 #![deny(missing_docs)]
 
+pub mod sph;
+
 use std::cell::RefCell;
 
 use mctc::env::Real;
@@ -784,6 +786,7 @@ fn evaluate_state_with_calculator_factory<S, F>(
     coordinates: &[Real],
     restart_wavefunction: Option<&ElectronicState>,
     settings: &OptimizationSettings,
+    bias: Option<sph::Bias<'_>>,
 ) -> Result<LbfgsEvaluation<ObjectiveState>>
 where
     S: PreparedXtbSystem,
@@ -804,7 +807,7 @@ where
     }
     let mut accuracy = settings.accuracy.clone();
     accuracy.compute_gradient = true;
-    let singlepoint = xtb_singlepoint(&structure, &calculator, &mut wavefunction, accuracy)?;
+    let mut singlepoint = xtb_singlepoint(&structure, &calculator, &mut wavefunction, accuracy)?;
     if !singlepoint.converged {
         return Err(Error::Convergence(
             "trial geometry SCF did not converge".to_string(),
@@ -812,8 +815,11 @@ where
     }
     let gradient = singlepoint
         .gradient
-        .as_ref()
+        .as_mut()
         .ok_or_else(|| Error::InvalidInput("missing gradient for optimization".to_string()))?;
+    if let Some(bias) = bias {
+        singlepoint.energy += bias.add_gradient(&structure.positions, gradient);
+    }
     let (metrics, force_norm, cell_norm) =
         mapper.metrics(&structure, gradient, singlepoint.stress.as_ref())?;
     let packed_gradient =
@@ -1076,6 +1082,7 @@ fn finish_optimization(
 fn xtb_optimize_with_calculator_factory<S, F>(
     structure: &mut Structure,
     settings: &OptimizationSettings,
+    bias: Option<sph::Bias<'_>>,
     mut calculator_factory: F,
 ) -> Result<OptimizationResult>
 where
@@ -1098,6 +1105,7 @@ where
         &x0,
         None,
         settings,
+        bias,
     )?;
     let accepted_wavefunction = RefCell::new(initial.aux.wavefunction.clone());
     let controller = XtbStepController {
@@ -1119,6 +1127,7 @@ where
                 coordinates,
                 Some(&accepted_wavefunction),
                 settings,
+                bias,
             )
         },
         |eval, step_norm, _| {
@@ -1141,7 +1150,7 @@ pub(crate) fn xtb_optimize<S: PreparedXtbSystem>(
 
     let xtb_calc = calculator;
     if xtb_calc.h0.is_gxtb() {
-        return xtb_optimize_with_calculator_factory(structure, settings, |geometry| {
+        return xtb_optimize_with_calculator_factory(structure, settings, None, |geometry| {
             xtb_calc.rebuild(geometry)
         });
     }

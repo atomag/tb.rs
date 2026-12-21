@@ -46,6 +46,31 @@ TB_THREADS=1 cargo nextest run --locked --offline --workspace --features tb/webg
 
 Calculations use all available cores unless `TB_THREADS=<n>` is set; `TB_THREADS=1` runs serially.
 
+## Molecular g-xTB single-point Hessian
+
+Generate an initial Hessian for geomeTRIC from the same XYZ geometry and atom order
+you will use for optimization.
+
+```sh
+target/release/tb frequencies -m gxtb input.xyz --sph --sph-rmsd 0.10 --output hessian.txt
+```
+
+Pass `--hessian file:hessian.txt` to geomeTRIC. The file contains the unweighted
+Cartesian matrix in Hartree/bohr², ordered by atom (x, y, z). The input XYZ stays
+unchanged. Without `--sph`, the Hessian is evaluated directly at the input geometry.
+
+Following [xTB's SPH procedure](https://xtb-docs.readthedocs.io/en/latest/hessian.html#single-point-hessian-sph-calculations),
+the first relaxation is unconstrained. If its aligned RMSD exceeds the target
+(default 0.10 Å), up to ten L-BFGS relaxations restart from the input, adjusting
+a Gaussian restraint by bisection. Check the reported RMSD and bias strength.
+The target applies to the whole molecule and does not constrain individual bonds.
+The final analytical Hessian includes restraint curvature. No thermochemical
+frequency scaling is applied.
+
+Rust callers can use `GxtbCalculation::single_point_hessian(&options, 0.10)`.
+The session retains the final geometry. The symbolic checks in
+`scripts/derive_sph.py` use atomli-sym only during development.
+
 ## Rust API
 
 ```rust
