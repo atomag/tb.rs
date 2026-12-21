@@ -46,53 +46,6 @@ TB_THREADS=1 cargo nextest run --locked --offline --workspace --features tb/webg
 
 Calculations use all available cores unless `TB_THREADS=<n>` is set; `TB_THREADS=1` runs serially.
 
-## Molecular g-xTB single-point Hessian
-
-Generate an initial Hessian for geomeTRIC from the same XYZ geometry and atom order
-you will use for optimization.
-
-```sh
-target/release/tb frequencies -m gxtb input.xyz --sph --sph-rmsd 0.10 --output hessian.txt
-```
-
-With a native WebGPU build, add `--backend webgpu` for molecular g-xTB.
-The resident SCF requires zero-temperature integer occupations. For a molecular
-Hessian, the host prepares orbital coefficients and sparse response weights.
-The GPU computes the overlap transform, transition densities, shell and
-multipole projections, exchange response and orbital operator. It solves the
-coupled-perturbed equations by diagonally preconditioned conjugate gradients
-using float-float arithmetic (two f32 words). Complete Cartesian panels also
-contract the orbital relaxation term before readback. Assembly and the first
-solve share a submission. The host checks the returned amplitudes against the
-original f64 operator at 1e-11. A failed check returns an error.
-
-For P orbital pairs and F response features, the dense operator needs 8P²
-bytes. Assembly also uses two 8PF-byte buffers. F includes three square AO
-matrices per spin plus shell and multipole channels. Each buffer must fit
-the device binding limit. Larger jobs can use the matrix-free CPU solver.
-Native builds using external shaders require the matching shader pack.
-
-The GPU also computes SPH relaxation forces. The optimizer, RMSD restraint,
-fixed-density curvature and symmetry-reduced or streamed relaxation contractions
-still use the CPU. Standalone electric response supplies AO Jacobian panels
-from the host for GPU projection and solution.
-
-Pass `--hessian file:hessian.txt` to geomeTRIC. The file contains the unweighted
-Cartesian matrix in Hartree/bohr², ordered by atom (x, y, z). The input XYZ stays
-unchanged. Without `--sph`, the Hessian is evaluated directly at the input geometry.
-
-Following [xTB's SPH procedure](https://xtb-docs.readthedocs.io/en/latest/hessian.html#single-point-hessian-sph-calculations),
-the first relaxation is unconstrained. If its aligned RMSD exceeds the target
-(default 0.10 Å), up to ten L-BFGS relaxations restart from the input, adjusting
-a Gaussian restraint by bisection. Check the reported RMSD and bias strength.
-The target applies to the whole molecule and does not constrain individual bonds.
-The final analytical Hessian includes restraint curvature. No thermochemical
-frequency scaling is applied.
-
-Rust callers can use `GxtbCalculation::single_point_hessian(&options, 0.10)`.
-The session retains the final geometry. The symbolic checks in
-`scripts/derive_sph.py` use atomli-sym only during development.
-
 ## Rust API
 
 ```rust
