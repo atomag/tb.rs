@@ -373,13 +373,13 @@ fn release_pack_rejects_previous_mulliken_binding_layout() {
 #[test]
 fn release_pack_requires_catalog_order_and_workgroups() {
     let bytes = include_bytes!(concat!(env!("ATOMLI_SHADER_DIR"), "/tb-shaders.spvpack"));
-    assert_eq!(pack_ranges(bytes, KERNELS).unwrap().len(), 252);
-    assert!(pack_ranges(b"TBSPVPK1\ncount=253\n\n", KERNELS)
+    assert_eq!(pack_ranges(bytes, KERNELS).unwrap().len(), KERNELS.len());
+    assert!(pack_ranges(b"TBSPVPK1\ncount=252\n\n", KERNELS)
         .unwrap_err()
-        .contains("expected 252 entries, found 253"));
+        .contains("expected 253 entries, found 252"));
     assert!(pack_ranges(b"TBSPVPK1\ncount=258\n\n", KERNELS)
         .unwrap_err()
-        .contains("expected 252 entries, found 258"));
+        .contains("expected 253 entries, found 258"));
     let mut catalog = KERNELS.to_vec();
     catalog.swap(0, 1);
     assert!(pack_ranges(bytes, &catalog).unwrap_err().contains("slot 0"));

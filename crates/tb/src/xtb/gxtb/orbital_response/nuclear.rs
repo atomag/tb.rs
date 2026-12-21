@@ -637,6 +637,8 @@ struct Susceptibility<const N: usize> {
     ranges: [Range<usize>; N],
     pairs: usize,
     shell_preconditioner: Option<ShellPreconditioner<N>>,
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    device: Option<crate::scf::f32_native::ResidentCp>,
 }
 
 impl<const N: usize> Susceptibility<N> {
@@ -652,7 +654,27 @@ impl<const N: usize> Susceptibility<N> {
             ranges,
             pairs: offset,
             shell_preconditioner: None,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            device: None,
         }
+    }
+
+    fn for_calculation(spins: [SpinOrbitals; N], _calc: &GxtbCalculation) -> Result<Self> {
+        #[allow(unused_mut)]
+        let mut response = Self::new(spins);
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if _calc.resident_nuclear_response_enabled() {
+            response.device = Some(crate::scf::f32_native::ResidentCp::new(
+                _calc.response_device()?, _calc.basis().nao(),
+            ));
+        }
+        Ok(response)
+    }
+
+    fn on_device(&self) -> bool {
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if self.device.is_some() { return true; }
+        false
     }
 
     /// Invert the positive shell-charge part with the Woodbury identity.
@@ -665,6 +687,7 @@ impl<const N: usize> Susceptibility<N> {
         overlap: &Matrix,
         kernels: &[Matrix],
     ) -> Result<()> {
+        if self.on_device() { return Ok(()); }
         let nsh = basis.nsh;
         let shells = kernels.len() * nsh;
         if self.pairs == 0 || shells == 0 {
@@ -1098,7 +1121,7 @@ impl<const N: usize> Susceptibility<N> {
         rhs: &Matrix,
         mut jacobian: impl FnMut(&[[Matrix; N]]) -> Result<Vec<[Matrix; N]>>,
     ) -> Result<(Matrix, f64)> {
-        solve_response_columns(rhs, |u| self.precondition(u), |u| {
+        let apply = |u: ArrayView2<'_, f64>| {
             let mut spin_density: [std::vec::IntoIter<Matrix>; N] = std::array::from_fn(|s| {
                 self.spins[s].response_density_panel(u.slice(s![self.ranges[s].clone(), ..]))
                     .into_iter()
@@ -1116,7 +1139,13 @@ impl<const N: usize> Susceptibility<N> {
                 }
             }
             Ok(result)
-        })
+        };
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if let Some(device) = &self.device {
+            let options = CpksOptions::default();
+            return device.solve(rhs, options.tolerance, options.max_iterations, apply);
+        }
+        solve_response_columns(rhs, |u| self.precondition(u), apply)
     }
 }
 
@@ -1203,7 +1232,7 @@ fn field_response<const N: usize>(
     spins: [SpinOrbitals; N],
     dipole: DipoleResponse,
 ) -> Result<(MolecularPolarizability, Matrix)> {
-    let mut response = Susceptibility::new(spins);
+    let mut response = Susceptibility::for_calculation(spins, calc)?;
     let shell_kernels = kernel.shell_preconditioner_kernels()?;
     if !shell_kernels.is_empty() {
         response.prepare_shell_preconditioner(calc.basis(), calc.overlap()?, &shell_kernels)?;
@@ -1257,7 +1286,7 @@ fn nuclear_properties<const N: usize>(
     links: Option<berry::Links>,
 ) -> Result<NuclearOrbitalResponse> {
     let spins = if let Some(mode) = raman {
-        let mut response = Susceptibility::new(spins);
+        let mut response = Susceptibility::for_calculation(spins, calculation)?;
         if let Some(mut links) = links {
             let overlap = calculation.overlap()?;
             let mut operators = links
@@ -1327,7 +1356,7 @@ fn nuclear_response<const N: usize>(
 ) -> Result<NuclearOrbitalResponse> {
     let dof = 3 * calculation.structure().natoms;
     let nao = calculation.basis().nao();
-    let mut response = Susceptibility::new(spins);
+    let mut response = Susceptibility::for_calculation(spins, calculation)?;
     let pairs = response.pairs;
     let (field_data, mut raman) = match dipole.as_mut().and_then(|d| d.fields.take()) {
         Some((alpha, u, w, mode)) => (Some((alpha, u, mode)), w),
@@ -1775,7 +1804,7 @@ fn nuclear_response<const N: usize>(
                     target.zip_mut_with(&source, |r, &s| *r = -s);
                     rows.store_geometry(row + lane, column);
                 }
-                let (amplitudes, residual) = if width == 1 {
+                let (amplitudes, residual) = if width == 1 && !response.on_device() {
                     response.solve(&rhs, |density| electronic.apply(density))?
                 } else {
                     response.solve_panel(&rhs, |density| electronic.apply_panel(density))?

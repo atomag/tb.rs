@@ -133,3 +133,4 @@ gxtb_scf_fock_main.slang gxtb_scf_fock_main gxtb_scf_fock_main.wgsl 8 8 1
 gxtb_scf_kfock_combine_main.slang gxtb_scf_kfock_combine_main gxtb_scf_kfock_combine_main.wgsl 64 1 1
 gxtb_scf_periodic_atom_potential_main.slang gxtb_scf_periodic_atom_potential_main gxtb_scf_periodic_atom_potential_main.wgsl 64 1 1
 gxtb_scf_shell_potential_resident_main.slang gxtb_scf_shell_potential_resident_main gxtb_scf_shell_potential_resident_main.wgsl 64 1 1
+gxtb_cp_solve.slang gxtb_cp_solve_main gxtb_cp_solve.wgsl 64 1 1

@@ -56,11 +56,19 @@ target/release/tb frequencies -m gxtb input.xyz --sph --sph-rmsd 0.10 --output h
 ```
 
 With a native WebGPU build, add `--backend webgpu` for molecular g-xTB.
-The GPU computes the SCF reference and relaxation forces. The analytical
-response uses that density with double-precision host derivatives and a
-host coupled-perturbed solve. Complete Cartesian panels contract the
-orbital relaxation term on the GPU. Symmetry-reduced or streamed panels
-use the host contraction. The optimizer and RMSD restraint run on the CPU.
+The GPU computes the SCF reference, relaxation forces and coupled-perturbed
+iterations. The host builds the orbital response operator in f64 and uploads it
+once per response. Each right-hand side is solved on the GPU using diagonally
+preconditioned conjugate gradients and float-float arithmetic (two f32 words).
+Only the completed amplitude panel returns for an independent f64 residual
+check at 1e-11. A failed check returns an error.
+
+The dense operator needs 8 bytes per pair of orbital-pair indices (8P² bytes
+for P response variables). Use the matrix-free CPU solver if this exceeds the
+device binding limit. Complete Cartesian panels contract the orbital relaxation
+term on the GPU. Symmetry-reduced or streamed panels use the host contraction.
+The optimizer and RMSD restraint run on the CPU. Native builds using external
+shaders require the matching shader pack with the CP kernel.
 
 Pass `--hessian file:hessian.txt` to geomeTRIC. The file contains the unweighted
 Cartesian matrix in Hartree/bohr², ordered by atom (x, y, z). The input XYZ stays
