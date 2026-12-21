@@ -1263,6 +1263,56 @@ impl GxtbKfockResident {
 
 impl WebGpuContext {
 
+    /// Contract the Cartesian mixed derivatives with their solved orbital
+    /// amplitudes, BᵀU. Inputs use (pair, displacement) row-major order.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn nuclear_relaxation(
+        &self,
+        mixed: &ndarray::Array2<f64>,
+        amplitudes: &ndarray::Array2<f64>,
+    ) -> Result<ndarray::Array2<f64>> {
+        let (pairs, dof) = mixed.dim();
+        if amplitudes.dim() != (pairs, dof) || pairs == 0 || dof == 0 {
+            return Err(Error::InvalidInput("invalid nuclear response panel".into()));
+        }
+        let mut params = square_params(dof)?;
+        params.n = to_u32(pairs, "orbital pair count")?;
+        let uniform = self.create_uniform("nuclear relaxation dimensions", &params);
+        let upload = |label, panel: &ndarray::Array2<f64>| {
+            let data: Vec<f32> = panel.iter().map(|&x| x as f32).collect();
+            self.create_storage(label, &data)
+        };
+        let left = upload("nuclear mixed derivatives", mixed)?;
+        let right = upload("nuclear orbital amplitudes", amplitudes)?;
+        let len = dof * dof;
+        let output = self.create_output::<f32>("orbital relaxation Hessian", len)?;
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("g-xTB nuclear relaxation"),
+        });
+        let groups = div_ceil(params.m, 8);
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("thin_gram_main")?,
+            &[(0, &uniform), (1, &left), (2, &right), (9, &output)],
+            [groups, groups, 1],
+        );
+        self.begin_readback_many(
+            encoder,
+            &[(&output, len * size_of::<f32>())],
+            "orbital relaxation Hessian",
+        )?.wait_decode(|slices| {
+            let values = pod_vec_from_bytes::<f32>(slices[0], len, "orbital relaxation Hessian")?;
+            if values.iter().any(|x| !x.is_finite()) {
+                return Err(Error::Numerical("nonfinite device orbital relaxation".into()));
+            }
+            // The stationary relaxation term is symmetric. Average the
+            // independent native-f32 reductions before adding the f64 terms.
+            Ok(ndarray::Array2::from_shape_fn((dof, dof), |(i, j)| {
+                0.5 * (f64::from(values[i * dof + j]) + f64::from(values[j * dof + i]))
+            }))
+        })
+    }
+
     #[cfg(all(test, not(target_arch = "wasm32")))]
     fn square_matmul_kernel_f32(
         &self,

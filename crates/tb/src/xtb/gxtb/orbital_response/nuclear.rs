@@ -1736,8 +1736,22 @@ fn nuclear_response<const N: usize>(
             let rhs = -mixed.slice(s![.., start..end]).to_owned();
             let (amplitudes, residual) = response.solve_panel(&rhs, |panel| electronic.apply_panel(panel))?;
             residual_max = residual_max.max(residual);
+            // A complete Cartesian panel maps directly to the device Gram kernel.
+            // Symmetry-reduced and streamed panels use their existing AO contraction.
+            #[cfg(not(all(feature = "webgpu", not(target_arch = "wasm32"))))]
+            let device_block: Option<Matrix> = None;
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            let device_block = if calculation.resident_nuclear_response_enabled() && pairs > 0 && end - start == dof {
+                Some(calculation.response_device()?.nuclear_relaxation(&mixed, &amplitudes)?)
+            } else {
+                None
+            };
             for (lane, amplitude) in amplitudes.columns().into_iter().enumerate() {
-                rows.store_relaxation(start + lane, mixed.t().dot(&amplitude), field_source.as_ref(), pair_source.as_ref(), amplitude);
+                let column = match &device_block {
+                    Some(block) => block.column(lane).to_owned(),
+                    None => mixed.t().dot(&amplitude),
+                };
+                rows.store_relaxation(start + lane, column, field_source.as_ref(), pair_source.as_ref(), amplitude);
             }
         }
     } else {

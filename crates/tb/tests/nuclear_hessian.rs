@@ -1476,3 +1476,57 @@ fn raman_polarizability_derivative_matches_finite_difference() {
         assert!(error < 3e-6 * scale, "{route}: max error {error:e} vs scale {scale:e}");
     }
 }
+
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a native WebGPU adapter"]
+fn resident_molecular_hessian_and_sph() {
+    use tb::xtb::gxtb::scf::ExecutionPolicy;
+    let options = ScfOptions {
+        electronic_temperature: ElectronicTemperature::Explicit(0.0),
+        ..Default::default()
+    };
+    // Planar water tests the reduced symmetry path and the near-zero
+    // coordinate handling in GPU relaxation. Distorted NH3 exercises BᵀU.
+    let planar = Structure::new(
+        vec![Element::O, Element::H, Element::H],
+        vec![
+            [0., 0., 0.].into(),
+            [2.04, 0., 0.].into(),
+            [-0.45, 1.76, 0.].into(),
+        ],
+    )
+    .unwrap();
+    let asymmetric = Structure::new(
+        vec![Element::N, Element::H, Element::H, Element::H],
+        vec![
+            [0., 0., 0.].into(),
+            [1.76, 0., 0.66].into(),
+            [-0.94, 1.51, 0.76].into(),
+            [-0.85, -1.55, 0.64].into(),
+        ],
+    )
+    .unwrap();
+    for (structure, target) in [(planar, 0.04), (asymmetric, 0.03)] {
+        let evaluate = |policy| {
+            let mut calc = Gxtb::default()
+                .with_execution(policy)
+                .prepare(structure.clone())
+                .unwrap();
+            let h = calc.nuclear_hessian(&options).unwrap();
+            let sph = calc.single_point_hessian(&options, target).unwrap();
+            (h, sph)
+        };
+        let (reference, cpu_sph) = evaluate(ExecutionPolicy::cpu_reference());
+        let (device, biased) = evaluate(ExecutionPolicy::resident_webgpu_required());
+        assert!((biased.kpush - cpu_sph.kpush).abs() < 1e-6);
+        assert!((biased.rmsd - cpu_sph.rmsd).abs() < 1e-4);
+        for (actual, expected) in [(device, reference), (biased.hessian, cpu_sph.hessian)] {
+            assert_eq!(actual.dim(), expected.dim());
+            assert!(actual
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| (a - b).abs() < 1e-4));
+        }
+    }
+}

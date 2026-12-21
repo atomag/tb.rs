@@ -55,6 +55,13 @@ you will use for optimization.
 target/release/tb frequencies -m gxtb input.xyz --sph --sph-rmsd 0.10 --output hessian.txt
 ```
 
+With a native WebGPU build, add `--backend webgpu` for molecular g-xTB.
+The GPU computes the SCF reference and relaxation forces. The analytical
+response uses that density with double-precision host derivatives and a
+host coupled-perturbed solve. Complete Cartesian panels contract the
+orbital relaxation term on the GPU. Symmetry-reduced or streamed panels
+use the host contraction. The optimizer and RMSD restraint run on the CPU.
+
 Pass `--hessian file:hessian.txt` to geomeTRIC. The file contains the unweighted
 Cartesian matrix in Hartree/bohr², ordered by atom (x, y, z). The input XYZ stays
 unchanged. Without `--sph`, the Hessian is evaluated directly at the input geometry.

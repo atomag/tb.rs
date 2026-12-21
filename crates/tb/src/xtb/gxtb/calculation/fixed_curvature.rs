@@ -303,8 +303,7 @@ impl GxtbCalculation {
 
     pub(in crate::xtb::gxtb) fn raman_weights<const N: usize>(&self, densities: [[Array2<Real>; N]; 3]) -> Result<RamanWeights> {
         let structure = self.system.prepared_structure();
-        let prepared = self.system.prepared_components(structure, super::super::ResponseLevel::Energy)?
-            .ok_or_else(|| Error::InvalidInput("missing molecular integral blocks".into()))?;
+        let prepared = self.response_geometry()?;
         let basis = &prepared.acp_basis;
         let sparse = SparseIntegralKernelCache::from_integrals(&prepared.scf_integrals);
         let projection = MullikenProjectionCache::from_basis(basis, basis.nsh, structure.natoms);
@@ -447,7 +446,7 @@ fn internal_cn_pair_curvature(
 impl GxtbCalculation {
     /// Report support for the analytical Hessian at the configured geometry.
     pub fn supports_nuclear_hessian(&self, options: &ScfOptions) -> bool {
-        (self.cpu_nuclear_response() || self.supports_gamma_nuclear_response())
+        (self.cpu_nuclear_response() || self.resident_nuclear_response_enabled() || self.supports_gamma_nuclear_response())
             && (!self.has_interactions()
                 || (self.structure().periodic == PeriodicBoundary::None
                     && self.system.interactions.supports_fixed_charge_curvature()))
@@ -456,6 +455,26 @@ impl GxtbCalculation {
             && options
                 .external_electric_field
                 .is_none_or(|field| field == [0.; 3])
+    }
+
+    pub(in crate::xtb::gxtb) fn resident_nuclear_response_enabled(&self) -> bool {
+        cfg!(all(feature = "webgpu", not(target_arch = "wasm32")))
+            && self.periodic.is_none()
+            && self.structure().periodic == PeriodicBoundary::None
+            && self.method.execution().scf.uses_resident_scf()
+    }
+
+    // Device preparations omit host integral and ACP blocks. Reuse the
+    // geometry cache validated against the accepted device overlap.
+    fn response_geometry(&self) -> Result<std::sync::Arc<PreparedSystem>> {
+        let structure = self.system.prepared_structure();
+        let prepared = self.system.prepared_components(structure, super::super::ResponseLevel::Energy)?
+            .ok_or_else(|| Error::InvalidInput("missing nuclear response geometry".into()))?;
+        if prepared.scf_integrals.overlap.is_empty() {
+            let model = self.method.model_for_structure(structure)?;
+            return Ok(self.density_component_geometry(&model)?.clone());
+        }
+        Ok(prepared)
     }
 
     fn supports_gamma_nuclear_response(&self) -> bool {
@@ -549,10 +568,7 @@ impl GxtbCalculation {
         NuclearDescriptorResponse,
     )> {
         let structure = self.system.prepared_structure();
-        let prepared = self
-            .system
-            .prepared_components(structure, super::super::ResponseLevel::Energy)?
-            .ok_or_else(|| Error::InvalidInput("missing g-xTB nuclear response geometry".into()))?;
+        let prepared = self.response_geometry()?;
         let model = self.method.model_for_structure(structure)?;
         if model.eeqbc_fragment_spec().is_some() {
             let property = if structure.periodic == PeriodicBoundary::Bulk {
@@ -671,10 +687,7 @@ impl GxtbCalculation {
         sites: &[algebra::orbit::SiteImage<'_>],
     ) -> Result<(Fock, NuclearExchange, NuclearBasisTangents)> {
         let structure = self.system.prepared_structure();
-        let prepared = self
-            .system
-            .prepared_components(structure, super::super::ResponseLevel::Energy)?
-            .ok_or_else(|| Error::InvalidInput("missing g-xTB ACP geometry".into()))?;
+        let prepared = self.response_geometry()?;
         let acp = AcpModel::new(AcpParameters::from_gxtb_tables())?;
         let source = prepared
             .acp_source

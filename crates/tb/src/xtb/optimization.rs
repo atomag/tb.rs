@@ -639,12 +639,15 @@ impl CoordinateMapper {
 
 #[derive(Debug, Clone)]
 struct XtbStepController {
+    integrate_slopes: bool,
     mapper: CoordinateMapper,
     max_atom_step: Real,
     max_cell_step_fraction: Real,
 }
 
 impl StepController for XtbStepController {
+    fn integrate_slopes(&self) -> bool { self.integrate_slopes }
+
     fn max_step_alpha(&self, x: &[Real], direction: &[Real]) -> Result<Real> {
         self.mapper.max_step_alpha(
             x,
@@ -1021,7 +1024,7 @@ pub(crate) fn optimize_sampled_periodic(
         Ok(LbfgsEvaluation {value:result.energy.total,gradient,aux:State {structure:trial,result,metrics,force_norm,cell_norm}})
     };
     let initial=evaluate(&x0)?;
-    let controller=XtbStepController {mapper:mapper.clone(),max_atom_step:settings.max_atom_step,max_cell_step_fraction:settings.max_cell_step_fraction};
+    let controller=XtbStepController {integrate_slopes:false,mapper:mapper.clone(),max_atom_step:settings.max_atom_step,max_cell_step_fraction:settings.max_cell_step_fraction};
     let result=minimize(&x0,initial,&lbfgs_settings(settings),&controller,evaluate,|eval,_,_|{
         let m=&eval.aux.metrics;
         m.force_rms<=settings.force_rms_tolerance && m.force_max<=settings.force_max_tolerance
@@ -1109,6 +1112,7 @@ where
     )?;
     let accepted_wavefunction = RefCell::new(initial.aux.wavefunction.clone());
     let controller = XtbStepController {
+        integrate_slopes: false,
         mapper: mapper.clone(),
         max_atom_step: settings.max_atom_step,
         max_cell_step_fraction: settings.max_cell_step_fraction,
@@ -1173,6 +1177,7 @@ pub(crate) fn xtb_optimize<S: PreparedXtbSystem>(
     });
     let lbfgs_settings = lbfgs_settings(settings);
     let controller = XtbStepController {
+        integrate_slopes: false,
         mapper: mapper.clone(),
         max_atom_step: settings.max_atom_step,
         max_cell_step_fraction: settings.max_cell_step_fraction,

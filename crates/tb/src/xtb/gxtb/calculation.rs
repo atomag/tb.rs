@@ -674,12 +674,24 @@ impl GxtbCalculation {
         target: f64,
     ) -> Result<crate::xtb::optimization::sph::SphResult> {
         self.require_gamma_state()?;
+        if self.has_interactions() || !self.supports_nuclear_hessian(options) {
+            return Err(Error::UnsupportedProperty(
+                "SPH requires an analytical Hessian and rebuildable molecular g-xTB geometry".into(),
+            ));
+        }
         let (geometry, mut result) = crate::xtb::optimization::sph::optimize(
-            &self.system, self.structure(), self.options(options), target,
+            &self.system, &self.method, self.structure(), self.options(options), target,
         )?;
         self.replace_structure(geometry, StateReuse::Reset)?;
         result.hessian += &self.nuclear_hessian(options)?;
         Ok(result)
+    }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(super) fn response_device(&self) -> Result<&crate::scf::f32_native::WebGpuContext> {
+        self.work.gxtb_preparation_context().ok_or_else(|| {
+            Error::InvalidInput("missing accepted g-xTB response device".into())
+        })
     }
 
     pub(super) fn cpu_nuclear_response(&self) -> bool {

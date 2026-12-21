@@ -79,6 +79,9 @@ pub struct LbfgsTraceEntry {
 }
 
 pub trait StepController {
+    /// Estimate work from endpoint slopes when energy differences lose precision.
+    fn integrate_slopes(&self) -> bool { false }
+
     fn max_step_alpha(&self, x: &[Real], direction: &[Real]) -> Result<Real>;
 
     fn scale_direction(&self, x: &[Real], direction: &mut [Real]) -> Result<()>;
@@ -203,6 +206,7 @@ fn armijo_line_search<T, F>(
     settings: &LbfgsSettings,
     max_alpha: Real,
     objective: &mut F,
+    integrate_slopes: bool,
     evaluations: &mut usize,
 ) -> Result<Option<LineSearchOutcome<T>>>
 where
@@ -235,8 +239,15 @@ where
         match objective(&trial_x) {
             Ok(trial) => {
                 *evaluations += 1;
-                let sufficient_decrease =
-                    trial.value <= value + settings.armijo * alpha * directional_derivative;
+                let sufficient_decrease = if integrate_slopes {
+                    // Trapezoidal work is exact for a quadratic. Avoid subtracting
+                    // extensive f32 energies at the force convergence threshold.
+                    let slope = dot(&trial.gradient, direction);
+                    trial.value.is_finite() && slope.is_finite()
+                        && 0.5 * (directional_derivative + slope) <= settings.armijo * directional_derivative
+                } else {
+                    trial.value <= value + settings.armijo * alpha * directional_derivative
+                };
                 if sufficient_decrease {
                     return Ok(Some(LineSearchOutcome {
                         x: trial_x,
@@ -690,6 +701,7 @@ where
             settings,
             max_alpha,
             objective,
+            controller.integrate_slopes(),
             evaluations,
         ),
         LineSearchMode::MoreThuente => more_thuente_line_search(
