@@ -376,10 +376,10 @@ fn release_pack_requires_catalog_order_and_workgroups() {
     assert_eq!(pack_ranges(bytes, KERNELS).unwrap().len(), KERNELS.len());
     assert!(pack_ranges(b"TBSPVPK1\ncount=252\n\n", KERNELS)
         .unwrap_err()
-        .contains("expected 253 entries, found 252"));
+        .contains("expected 257 entries, found 252"));
     assert!(pack_ranges(b"TBSPVPK1\ncount=258\n\n", KERNELS)
         .unwrap_err()
-        .contains("expected 253 entries, found 258"));
+        .contains("expected 257 entries, found 258"));
     let mut catalog = KERNELS.to_vec();
     catalog.swap(0, 1);
     assert!(pack_ranges(bytes, &catalog).unwrap_err().contains("slot 0"));

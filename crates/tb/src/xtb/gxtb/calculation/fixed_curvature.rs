@@ -66,6 +66,36 @@ pub(in crate::xtb::gxtb) struct NuclearPotentialResponse<'a> {
 }
 
 impl NuclearPotentialResponse<'_> {
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(in crate::xtb::gxtb) fn device_channels(&self) -> Vec<&Array2<Real>> {
+        self.charge.kernel.iter()
+            .chain(std::iter::once(self.core.multipole.density_kernel()))
+            .collect()
+    }
+
+    /// Transpose of the Mulliken projection for one shell or moment.
+    /// Reuse the integral cache's component ordering and spin conventions.
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(in crate::xtb::gxtb) fn device_field<const N: usize>(
+        &self,
+        structure: &Structure,
+        index: usize,
+    ) -> [Array2<Real>; N] {
+        let basis = &self.core.prepared.acp_basis;
+        let mut potential = ScfPotentialScratch::new(structure, basis, N);
+        if index < N * basis.nsh {
+            potential.vsh[[index % basis.nsh, index / basis.nsh]] = 1.;
+        } else {
+            let mut unit = Array1::zeros(self.core.multipole.density_kernel().nrows());
+            unit[index - N * basis.nsh] = 1.;
+            self.core.multipole.write_density_potential(unit.view(), &mut potential);
+        }
+        prepare_shell_potential_for_fock(&mut potential, basis, structure);
+        let mut field = std::array::from_fn(|_| Array2::zeros((basis.nao, basis.nao)));
+        self.add_fock(&mut field, Some(&potential));
+        field
+    }
+
     /// Prepare the fixed-geometry SCC tangent in shell and moment coordinates.
     pub(in crate::xtb::gxtb) fn prepare<const N: usize>(
         &mut self,

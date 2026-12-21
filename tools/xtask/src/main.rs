@@ -76,7 +76,7 @@ fn workspace_root() -> Result<PathBuf, String> {
 
 fn read_manifest(root: &Path) -> Result<Vec<ModuleSpec>, String> {
     let mut modules = read_modules(&root.join(MANIFEST_PATH), Catalog::SingleEntry, 32)?;
-    modules.extend(read_modules(&root.join(GXTB_MANIFEST), Catalog::Gxtb, 134)?);
+    modules.extend(read_modules(&root.join(GXTB_MANIFEST), Catalog::Gxtb, 138)?);
     modules.extend(read_modules(
         &root.join(DISPERSION_MANIFEST),
         Catalog::Dispersion,

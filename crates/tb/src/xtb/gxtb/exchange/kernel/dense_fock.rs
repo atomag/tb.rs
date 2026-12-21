@@ -74,9 +74,9 @@ pub(crate) struct KfockResponseSources<'a> {
 
 /// Fixed-reference Hadamard maps for the three exchange clusters.
 pub(crate) struct KfockResponseWeights {
-    overlap_density: Array2<Real>,
-    density_overlap: Array2<Real>,
-    invariant: Array2<Real>,
+    pub(crate) overlap_density: Array2<Real>,
+    pub(crate) density_overlap: Array2<Real>,
+    pub(crate) invariant: Array2<Real>,
 }
 
 impl KfockResponseWeights {

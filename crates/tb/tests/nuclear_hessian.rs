@@ -1530,3 +1530,30 @@ fn resident_molecular_hessian_and_sph() {
         }
     }
 }
+
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a native WebGPU adapter"]
+fn resident_molecular_unrestricted_response() {
+    use tb::xtb::gxtb::scf::ExecutionPolicy;
+    let mut atoms = water();
+    atoms.total_charge = 1.;
+    atoms.num_unpaired = 1;
+    let options = ScfOptions {
+        electronic_temperature: ElectronicTemperature::Explicit(0.0),
+        ..Default::default()
+    };
+    let hessian = |policy| {
+        Gxtb::default()
+            .with_spin_polarization()
+            .with_execution(policy)
+            .prepare(atoms.clone())
+            .unwrap()
+            .nuclear_hessian(&options)
+            .unwrap()
+    };
+    let reference = hessian(ExecutionPolicy::cpu_reference());
+    let device = hessian(ExecutionPolicy::resident_webgpu_required());
+    assert_eq!(device.dim(), reference.dim());
+    assert!(device.iter().zip(&reference).all(|(x, y)| (x - y).abs() < 1e-4));
+}

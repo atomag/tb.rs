@@ -56,19 +56,26 @@ target/release/tb frequencies -m gxtb input.xyz --sph --sph-rmsd 0.10 --output h
 ```
 
 With a native WebGPU build, add `--backend webgpu` for molecular g-xTB.
-The GPU computes the SCF reference, relaxation forces and coupled-perturbed
-iterations. The host builds the orbital response operator in f64 and uploads it
-once per response. Each right-hand side is solved on the GPU using diagonally
-preconditioned conjugate gradients and float-float arithmetic (two f32 words).
-Only the completed amplitude panel returns for an independent f64 residual
-check at 1e-11. A failed check returns an error.
+The resident SCF requires zero-temperature integer occupations. For a molecular
+Hessian, the host prepares orbital coefficients and sparse response weights.
+The GPU computes the overlap transform, transition densities, shell and
+multipole projections, exchange response and orbital operator. It solves the
+coupled-perturbed equations by diagonally preconditioned conjugate gradients
+using float-float arithmetic (two f32 words). Complete Cartesian panels also
+contract the orbital relaxation term before readback. Assembly and the first
+solve share a submission. The host checks the returned amplitudes against the
+original f64 operator at 1e-11. A failed check returns an error.
 
-The dense operator needs 8 bytes per pair of orbital-pair indices (8P² bytes
-for P response variables). Use the matrix-free CPU solver if this exceeds the
-device binding limit. Complete Cartesian panels contract the orbital relaxation
-term on the GPU. Symmetry-reduced or streamed panels use the host contraction.
-The optimizer and RMSD restraint run on the CPU. Native builds using external
-shaders require the matching shader pack with the CP kernel.
+For P orbital pairs and F response features, the dense operator needs 8P²
+bytes. Assembly also uses two 8PF-byte buffers. F includes three square AO
+matrices per spin plus shell and multipole channels. Each buffer must fit
+the device binding limit. Larger jobs can use the matrix-free CPU solver.
+Native builds using external shaders require the matching shader pack.
+
+The GPU also computes SPH relaxation forces. The optimizer, RMSD restraint,
+fixed-density curvature and symmetry-reduced or streamed relaxation contractions
+still use the CPU. Standalone electric response supplies AO Jacobian panels
+from the host for GPU projection and solution.
 
 Pass `--hessian file:hessian.txt` to geomeTRIC. The file contains the unweighted
 Cartesian matrix in Hartree/bohr², ordered by atom (x, y, z). The input XYZ stays

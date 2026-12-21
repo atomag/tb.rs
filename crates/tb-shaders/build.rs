@@ -89,7 +89,7 @@ fn generate(out: &Path) {
     watch(&d4);
     watch(&dispersion.join("shader_math.slang"));
     let gxtb = manifest(include_str!("../tb/shaders/native_f32/gxtb.txt"));
-    assert_eq!(gxtb.len(), 134, "g-xTB shader inventory changed");
+    assert_eq!(gxtb.len(), 138, "g-xTB shader inventory changed");
     let mut modules = BTreeMap::<PathBuf, Vec<Kernel>>::new();
     for row in gxtb {
         modules.entry(direct.join(row.output)).or_default().push(row);
@@ -140,7 +140,7 @@ fn generate(out: &Path) {
     #[cfg(feature = "precompiled-shaders")]
     let modules = catalog.identities.len();
     writeln!(catalog.rust, "pub const MODULE_COUNT: usize = {modules};").unwrap();
-    let expected = if cfg!(feature = "precompiled-shaders") { 253 } else { 249 };
+    let expected = if cfg!(feature = "precompiled-shaders") { 257 } else { 253 };
     assert_eq!(catalog.identities.len(), expected, "shader inventory changed");
     #[cfg(feature = "precompiled-shaders")]
     {

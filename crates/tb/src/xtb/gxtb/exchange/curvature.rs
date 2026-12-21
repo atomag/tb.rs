@@ -12,7 +12,7 @@ use nalgebra::Vector3;
 pub(crate) struct ElectronicExchange {
     density: Vec<NuclearSpinExchange>,
     reference_overlap_support: Option<MetricProductSupport>,
-    response_weights: KfockResponseWeights,
+    pub(crate) response_weights: KfockResponseWeights,
 }
 
 pub(crate) struct NuclearExchange {
@@ -79,6 +79,12 @@ type ExchangeSources = (KfockCacheSources, Arc<GxtbExactAoBlocks>);
 mod field_pair;
 
 impl ElectronicExchange {
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) fn reference_products(&self, spin: usize) -> (&Array2<Real>, &Array2<Real>) {
+        let reference = &self.density[spin];
+        (&reference.ps, &reference.half_sps)
+    }
+
     /// Differentiate the fixed-geometry cache with the reference fields intact.
     pub(crate) fn jacobian<const N: usize>(
         &self,

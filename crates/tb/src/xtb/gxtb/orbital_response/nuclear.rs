@@ -21,6 +21,8 @@ use ndarray::{s, Array1, Array2, ArrayView1, ArrayView2, ArrayViewMut1, ArrayVie
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+mod device;
 mod field_pair;
 mod berry;
 mod symmetry;
@@ -910,7 +912,7 @@ impl<const N: usize> Susceptibility<N> {
         let rhs = -sources.select(Axis(1), &group.fields.0);
         let (owner, exchange) = calc.field_exchange()?;
         let input = calc.exchange_input()?;
-        let (reps, _) = self.solve_panel(&rhs, |panel| {
+        let jacobian = |panel: &[[Matrix; N]]| {
             let potentials = panel
                 .iter()
                 .map(|p| kernel.potential_jacobian(p))
@@ -923,7 +925,36 @@ impl<const N: usize> Susceptibility<N> {
                 }
             }
             Ok(result)
-        })?;
+        };
+        // Standalone electric response has no nuclear curvature cache.
+        // Supply its AO panels explicitly, keeping the molecular Hessian
+        // path independent of the host Jacobian until certification.
+        #[allow(unused_mut)]
+        let mut jacobian = jacobian;
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if let Some(device) = &self.device {
+            let nao = self.spins[0].coefficients.nrows();
+            device.assemble(self.pairs, nao, |index| std::array::from_fn(|s| {
+                let spin = &self.spins[s];
+                if !self.ranges[s].contains(&index) {
+                    return Matrix::zeros((nao, nao));
+                }
+                let k = index - self.ranges[s].start;
+                let pair = &spin.pairs[k];
+                if pair.i == pair.j {
+                    // Preserve the trace correction for Fermi occupations.
+                    let mut unit = Array1::zeros(spin.pairs.len());
+                    unit[k] = 1.0;
+                    return spin.response_density_ao(unit.view());
+                }
+                let a = spin.coefficients.column(pair.i);
+                let b = spin.coefficients.column(pair.j);
+                Matrix::from_shape_fn((nao, nao), |(i, j)| {
+                    pair.factor * (a[i] * b[j] + b[i] * a[j])
+                })
+            }), &mut jacobian)?;
+        }
+        let (reps, _) = self.solve_panel(&rhs, None, jacobian)?;
         let mut amplitudes = Matrix::zeros((self.pairs, 3).f());
         for (axis, terms) in group.fields.1.iter().enumerate() {
             for &(slot, g, w) in terms {
@@ -1119,6 +1150,7 @@ impl<const N: usize> Susceptibility<N> {
     fn solve_panel(
         &self,
         rhs: &Matrix,
+        _relaxation: Option<&mut Matrix>,
         mut jacobian: impl FnMut(&[[Matrix; N]]) -> Result<Vec<[Matrix; N]>>,
     ) -> Result<(Matrix, f64)> {
         let apply = |u: ArrayView2<'_, f64>| {
@@ -1143,7 +1175,7 @@ impl<const N: usize> Susceptibility<N> {
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         if let Some(device) = &self.device {
             let options = CpksOptions::default();
-            return device.solve(rhs, options.tolerance, options.max_iterations, apply);
+            return device.solve(rhs, options.tolerance, options.max_iterations, _relaxation, apply);
         }
         solve_response_columns(rhs, |u| self.precondition(u), apply)
     }
@@ -1476,6 +1508,10 @@ fn nuclear_response<const N: usize>(
         exchange_owner: &exchange_owner,
         input: exchange_input,
     };
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    if response.on_device() {
+        response.assemble_molecular(build_kernel())?;
+    }
     let field_mo: Option<[[Matrix; 3]; N]> = dipole.as_ref().map(|dipole| {
         std::array::from_fn(|s| std::array::from_fn(|b| spins[s].to_mo(dipole.operator(s,b))))
     });
@@ -1730,7 +1766,7 @@ fn nuclear_response<const N: usize>(
         let mut electronic = build_kernel();
         if let (Some(w),Some(projection))=(raman.as_mut(),pair_source.as_ref()) {
             let rhs=projection.select(Axis(1),&group.pairs.0);
-            let (adjoints,residual)=response.solve_panel(&rhs,|p|electronic.apply_panel(p))?;
+            let (adjoints,residual)=response.solve_panel(&rhs,None,|p|electronic.apply_panel(p))?;
             residual_max=residual;
             let gradients=adjoints.columns().into_iter().map(|a|contract(a,&mut electronic)).collect::<Result<Vec<_>>>()?;
             for (lane,terms) in group.pairs.1.iter().enumerate() {
@@ -1763,18 +1799,12 @@ fn nuclear_response<const N: usize>(
         for start in (0..dof).step_by(panel_width) {
             let end = (start + panel_width).min(dof);
             let rhs = -mixed.slice(s![.., start..end]).to_owned();
-            let (amplitudes, residual) = response.solve_panel(&rhs, |panel| electronic.apply_panel(panel))?;
+            let mut device_block = (response.on_device() && pairs > 0 && end - start == dof)
+                .then(|| Matrix::zeros((0, 0)));
+            let (amplitudes, residual) = response.solve_panel(
+                &rhs, device_block.as_mut(), |panel| electronic.apply_panel(panel),
+            )?;
             residual_max = residual_max.max(residual);
-            // A complete Cartesian panel maps directly to the device Gram kernel.
-            // Symmetry-reduced and streamed panels use their existing AO contraction.
-            #[cfg(not(all(feature = "webgpu", not(target_arch = "wasm32"))))]
-            let device_block: Option<Matrix> = None;
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-            let device_block = if calculation.resident_nuclear_response_enabled() && pairs > 0 && end - start == dof {
-                Some(calculation.response_device()?.nuclear_relaxation(&mixed, &amplitudes)?)
-            } else {
-                None
-            };
             for (lane, amplitude) in amplitudes.columns().into_iter().enumerate() {
                 let column = match &device_block {
                     Some(block) => block.column(lane).to_owned(),
@@ -1807,7 +1837,7 @@ fn nuclear_response<const N: usize>(
                 let (amplitudes, residual) = if width == 1 && !response.on_device() {
                     response.solve(&rhs, |density| electronic.apply(density))?
                 } else {
-                    response.solve_panel(&rhs, |density| electronic.apply_panel(density))?
+                    response.solve_panel(&rhs, None, |density| electronic.apply_panel(density))?
                 };
                 residual_max = residual_max.max(residual);
                 for (lane, amplitude) in amplitudes.columns().into_iter().enumerate() {

@@ -1906,7 +1906,7 @@ mod block_jacobi;
 #[cfg(not(target_arch = "wasm32"))]
 mod cp;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use cp::ResidentCp;
+pub(crate) use cp::{CpFeatures, ResidentCp};
 pub(crate) use block_jacobi::resident_block_jacobi_sweep_budget;
 mod diis;
 mod eigensolver;
